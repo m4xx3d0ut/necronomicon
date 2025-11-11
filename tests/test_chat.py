@@ -1,10 +1,12 @@
 import json
-from server.app import app
-from httpx import AsyncClient
+
+import httpx
 import pytest
 
+from server.app import app
 
-@pytest.mark.anyio
+
+@pytest.mark.anyio("asyncio")
 async def test_chat_send_persists_message(tmp_path, monkeypatch):
     # Redirect transcripts to temp dir
     monkeypatch.setenv("PYTHONHASHSEED", "0")
@@ -12,7 +14,10 @@ async def test_chat_send_persists_message(tmp_path, monkeypatch):
 
     appmod.TRANSCRIPTS_DIR = tmp_path
 
-    async with AsyncClient(app=app, base_url="http://testserver") as ac:
+    transport = httpx.ASGITransport(app=app)
+    async with httpx.AsyncClient(
+        transport=transport, base_url="http://testserver"
+    ) as ac:
         resp = await ac.post("/chat/room1", json={"message": "hello", "role": "user"})
     assert resp.status_code == 200
 
@@ -22,4 +27,3 @@ async def test_chat_send_persists_message(tmp_path, monkeypatch):
     rec = json.loads(content[-1])
     assert rec["message"] == "hello"
     assert rec["room"] == "room1"
-

@@ -9,7 +9,7 @@ from typing import AsyncIterator
 
 from starlette.applications import Starlette
 from starlette.requests import Request
-from starlette.responses import JSONResponse, PlainTextResponse, StreamingResponse
+from starlette.responses import JSONResponse, StreamingResponse
 from starlette.routing import Route
 
 TRANSCRIPTS_DIR = Path("agents/transcripts")
@@ -45,10 +45,13 @@ async def chat_send(request: Request) -> JSONResponse:
 
 async def sse_events(request: Request) -> StreamingResponse:
     room = request.path_params.get("room", "default")
+    once = request.query_params.get("once") == "1"
 
     async def event_gen() -> AsyncIterator[bytes]:
         # Initial hello event
         yield _sse_data({"type": "hello", "room": room}).encode()
+        if once:
+            return
         # Heartbeats every 15s to keep connection alive
         try:
             while True:
@@ -62,7 +65,9 @@ async def sse_events(request: Request) -> StreamingResponse:
         "Connection": "keep-alive",
         "X-Accel-Buffering": "no",
     }
-    return StreamingResponse(event_gen(), media_type="text/event-stream", headers=headers)
+    return StreamingResponse(
+        event_gen(), media_type="text/event-stream", headers=headers
+    )
 
 
 def _sse_data(obj: dict) -> str:
@@ -83,4 +88,3 @@ routes = [
 ]
 
 app = Starlette(debug=os.getenv("DEBUG", "0") == "1", routes=routes)
-

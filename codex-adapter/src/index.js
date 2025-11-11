@@ -54,4 +54,3 @@ const server = http.createServer((req, res) => {
 server.listen(PORT, () => {
   console.log(`[codex-adapter] listening on :${PORT}`);
 });
-
