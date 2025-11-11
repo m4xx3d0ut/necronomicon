@@ -1,0 +1,43 @@
+<!doctype html>
+<html lang="en">
+<head>
+  <meta charset="utf-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1" />
+  <title>HTMX SSE Chat – Mobile</title>
+  <link rel="stylesheet" href="./styles.css" />
+</head>
+<body>
+  <header class="app-bar">
+    <div class="app-title">Core Dev/PM Chat</div>
+    <div class="chip"><span class="dot"></span> Mobile Preview</div>
+  </header>
+
+  <main class="content" style="grid-template-columns:1fr; height: calc(100vh - 56px - 56px);">
+    <section class="pane">
+      <div class="pane-header">
+        <div class="tabs">
+          <div class="tab active">PM Agent</div>
+          <div class="tab">Transcript</div>
+        </div>
+        <div style="color:#8f8f8f; font-size:12px;">planning</div>
+      </div>
+      <div class="messages">
+        <div class="msg from-pm">Upload specs here to triage.<div class="timestamp">PM • 2m</div></div>
+        <div class="msg">Here’s CONCEPT.md<div class="timestamp">You • 2m</div></div>
+      </div>
+      <div class="input-bar">
+        <input class="input" placeholder="Message PM…" />
+        <button class="btn">Send</button>
+      </div>
+    </section>
+  </main>
+
+  <nav class="bottom-nav">
+    <button class="icon-btn">PM</button>
+    <button class="icon-btn">Dev</button>
+    <button class="icon-btn">Files</button>
+    <button class="icon-btn">Rooms</button>
+  </nav>
+</body>
+</html>
+

@@ -1,0 +1,75 @@
+<!doctype html>
+<html lang="en">
+<head>
+  <meta charset="utf-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1" />
+  <title>HTMX SSE Chat – Components</title>
+  <link rel="stylesheet" href="./styles.css" />
+</head>
+<body>
+  <header class="app-bar">
+    <div class="app-title">Component Gallery</div>
+    <div class="chip"><span class="dot"></span> Material Dark</div>
+  </header>
+
+  <main style="padding:16px; display:grid; gap:16px; grid-template-columns: repeat(auto-fit, minmax(280px, 1fr));">
+    <section class="pane" style="min-height: 180px;">
+      <div class="pane-header"><strong>Message Bubbles</strong></div>
+      <div class="messages" style="height:auto;">
+        <div class="msg">User message default</div>
+        <div class="msg from-dev">Dev agent response</div>
+        <div class="msg from-pm">PM agent response</div>
+      </div>
+    </section>
+
+    <section class="pane" style="min-height: 180px;">
+      <div class="pane-header"><strong>Input Bar</strong></div>
+      <div class="input-bar">
+        <button class="icon-btn">/</button>
+        <input class="input" placeholder="Commands: /fs /open /apply" />
+        <button class="btn">Send</button>
+      </div>
+    </section>
+
+    <section class="pane" style="min-height: 220px;">
+      <div class="pane-header"><strong>Tabs & States</strong></div>
+      <div style="padding:14px; display:flex; gap:10px; align-items:center;">
+        <div class="tab active">Active</div>
+        <div class="tab">Idle</div>
+        <div class="tab" style="border-color: var(--color-error); color: var(--color-error);">Error</div>
+        <div class="msg from-dev" style="margin:0;">Streaming <span class="dots"><span></span><span></span><span></span></span></div>
+      </div>
+    </section>
+
+    <section class="pane" style="min-height: 220px;">
+      <div class="pane-header"><strong>File Browser</strong></div>
+      <div style="padding:12px;">
+        <div class="section-title">Directory</div>
+        <ul class="tree">
+          <li>CONCEPT.md</li>
+          <li>FEAT.md</li>
+          <li>web/
+            <ul class="tree">
+              <li>mockups/
+                <ul class="tree">
+                  <li>index.html</li>
+                  <li>mobile.html</li>
+                  <li>components.html</li>
+                </ul>
+              </li>
+            </ul>
+          </li>
+        </ul>
+      </div>
+    </section>
+
+    <section class="pane" style="min-height: 180px;">
+      <div class="pane-header"><strong>Toasts</strong></div>
+      <div style="padding:14px;">
+        <div class="toast">Saved FEAT.md • 2s ago</div>
+      </div>
+    </section>
+  </main>
+</body>
+</html>
+

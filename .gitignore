@@ -1,0 +1,16 @@
+__pycache__/
+.pytest_cache/
+.mypy_cache/
+.ruff_cache/
+.venv/
+dist/
+node_modules/
+.DS_Store
+*.log
+coverage.xml
+htmlcov/
+*.pyc
+*.pyo
+*.pyd
+*.egg-info/
+codex-adapter/build/
