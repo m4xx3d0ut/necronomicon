@@ -1,0 +1,7 @@
+{% for m in messages %}
+  <div class="msg {% if m['role']=='you' %}from-user{% elif room=='dev' %}from-dev{% else %}from-pm{% endif %}">
+    {{ m['message'] }}
+    <div class="timestamp">{{ m['role'] }} • earlier</div>
+  </div>
+{% endfor %}
+<input id="mcount-{{ room }}" name="skip" value="{{ skip + messages|length }}" hx-swap-oob="true" hidden />

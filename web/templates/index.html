@@ -22,6 +22,15 @@
         <div style="color:#8f8f8f; font-size:12px;">Room: {{ room }}</div>
       </div>
       <div class="messages" id="msgs-{{ room }}">
+        <div style="display:flex; gap:8px; margin-bottom:8px;">
+          <form hx-get="/ui/history/{{ room }}/messages" hx-target="#msgs-{{ room }}" hx-swap="afterbegin" hx-include="#mcount-{{ room }}">
+            <input type="hidden" id="mcount-{{ room }}" name="skip" value="{{ history[room].messages|length }}" />
+            <button class="icon-btn" type="submit">Load older</button>
+          </form>
+          <form hx-post="/ui/clear/{{ room }}" hx-target="#msgs-{{ room }}" hx-swap="innerHTML">
+            <button class="icon-btn" type="submit" onclick="return confirm('Clear history for {{ room }}?')">Clear</button>
+          </form>
+        </div>
         {% for m in history[room].messages %}
           <div class="msg {% if m['role']=='you' %}from-user{% elif room=='dev' %}from-dev{% else %}from-pm{% endif %}">
             {{ m['message'] }}

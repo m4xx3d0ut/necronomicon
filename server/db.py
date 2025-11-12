@@ -91,3 +91,30 @@ def recent_events(room: str, limit: int = 50) -> List[sqlite3.Row]:
         (room, limit),
     )
     return list(reversed(cur.fetchall()))
+
+
+def message_count(room: str) -> int:
+    cx = _get_conn()
+    cur = cx.execute("SELECT COUNT(1) FROM messages WHERE room=?", (room,))
+    return int(cur.fetchone()[0])
+
+
+def messages_chunk(room: str, skip: int, limit: int = 20) -> List[sqlite3.Row]:
+    cx = _get_conn()
+    # select newest first with offset, then reverse for display order
+    cur = cx.execute(
+        (
+            "SELECT id, ts, room, role, message FROM messages "
+            "WHERE room=? ORDER BY id DESC LIMIT ? OFFSET ?"
+        ),
+        (room, limit, skip),
+    )
+    rows = cur.fetchall()
+    return list(reversed(rows))
+
+
+def clear_history(room: str) -> None:
+    cx = _get_conn()
+    cx.execute("DELETE FROM messages WHERE room=?", (room,))
+    cx.execute("DELETE FROM events WHERE room=?", (room,))
+    cx.commit()

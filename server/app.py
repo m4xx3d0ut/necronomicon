@@ -18,7 +18,15 @@ from starlette.templating import Jinja2Templates
 
 from .broker import broadcast
 from .codex_client import get_codex_client
-from .db import add_event, add_message, init_db, recent_events, recent_messages
+from .db import (
+    add_event,
+    add_message,
+    clear_history,
+    init_db,
+    messages_chunk,
+    recent_events,
+    recent_messages,
+)
 from .fs import list_tree, read_snippet
 from .providers import default_provider
 
@@ -230,3 +238,25 @@ from .security import BasicAuthMiddleware, RateLimitMiddleware  # noqa: E402
 
 app.add_middleware(BasicAuthMiddleware)
 app.add_middleware(RateLimitMiddleware)
+
+
+async def ui_history_messages(request: Request) -> HTMLResponse:
+    room = request.path_params.get("room", "default")
+    try:
+        skip = int(request.query_params.get("skip", "0"))
+    except ValueError:
+        skip = 0
+    chunk = messages_chunk(room, skip=skip, limit=20)
+    return TEMPLATES.TemplateResponse(
+        request, "_messages.html", {"messages": chunk, "room": room, "skip": skip}
+    )
+
+
+async def ui_clear(request: Request) -> HTMLResponse:
+    room = request.path_params.get("room", "default")
+    clear_history(room)
+    return HTMLResponse("")
+
+
+app.add_route("/ui/history/{room}/messages", ui_history_messages, methods=["GET"])
+app.add_route("/ui/clear/{room}", ui_clear, methods=["POST"])
