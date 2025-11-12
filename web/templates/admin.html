@@ -40,5 +40,33 @@
     <div class="chip"><span class="dot"></span> Webhook: On</div>
     {% endif %}
   </div>
+  {% if pm_failed and pm_failed|length > 0 %}
+  <div style="margin-top:8px;">
+    <div style="font-size:12px; color:var(--color-muted); margin-bottom:4px;">Recent Failed Tasks</div>
+    <table style="width:100%; border-collapse: collapse;">
+      <thead>
+        <tr style="text-align:left; border-bottom:1px solid var(--color-outline);">
+          <th>ID</th><th>Seq</th><th>Title</th><th>Action</th>
+        </tr>
+      </thead>
+      <tbody>
+        {% for ft in pm_failed %}
+        <tr style="border-bottom:1px solid var(--color-outline);">
+          <td>{{ ft['id'] }}</td>
+          <td>{{ ft['seq'] }}</td>
+          <td>{{ ft['title'] }}</td>
+          <td>
+            <form hx-post="/ui/task/status" hx-swap="none">
+              <input type="hidden" name="task_id" value="{{ ft['id'] }}" />
+              <input type="hidden" name="action" value="todo" />
+              <button class="icon-btn" type="submit">Reopen</button>
+            </form>
+          </td>
+        </tr>
+        {% endfor %}
+      </tbody>
+    </table>
+  </div>
+  {% endif %}
 </main>
 {% endblock %}

@@ -679,7 +679,9 @@ app.add_route("/tasks", ui_tasks_page, methods=["GET"])
 
 async def ui_admin(request: Request) -> HTMLResponse:
     rooms = ["pm", "dev"]
+    from .db import failed_tasks as _failed_tasks
     from .db import get_setting as _get_setting
+    from .db import tasks_counts as _tasks_counts
 
     counts = {room: timeline_count(room) for room in rooms}
     providers = {
@@ -688,6 +690,8 @@ async def ui_admin(request: Request) -> HTMLResponse:
     }
     # pm settings
     pm_max_retry = _get_setting("pm", "pm_max_retry") or os.getenv("PM_MAX_RETRY", "2")
+    pm_task_counts = _tasks_counts("pm")
+    pm_failed = _failed_tasks("pm", limit=5)
     adapter_status = {"up": False, "version": None}
     try:
         import httpx  # type: ignore
@@ -710,6 +714,9 @@ async def ui_admin(request: Request) -> HTMLResponse:
             "real_apply_enabled": os.getenv("APPLY_REAL", "0") == "1",
             "adapter_status": adapter_status,
             "pm_max_retry": pm_max_retry,
+            "pm_task_counts": pm_task_counts,
+            "pm_failed": pm_failed,
+            "webhook_on": bool(os.getenv("WEBHOOK_URL")),
         },
     )
 

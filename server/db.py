@@ -313,6 +313,18 @@ def tasks_counts(room: str) -> dict:
     return out
 
 
+def failed_tasks(room: str, limit: int = 5) -> List[sqlite3.Row]:
+    cx = _get_conn()
+    cur = cx.execute(
+        (
+            "SELECT id, seq, title, status FROM tasks "
+            "WHERE room=? AND status='failed' ORDER BY updated_ts DESC LIMIT ?"
+        ),
+        (room, limit),
+    )
+    return cur.fetchall()
+
+
 def last_message(room: str) -> Optional[sqlite3.Row]:
     cx = _get_conn()
     cur = cx.execute(
