@@ -9,6 +9,8 @@ node_modules/
 *.log
 coverage.xml
 htmlcov/
+.coverage
+.coverage.*
 *.pyc
 *.pyo
 *.pyd
