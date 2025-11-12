@@ -12,7 +12,7 @@ async def test_index_renders():
     ) as ac:
         r = await ac.get("/")
     assert r.status_code == 200
-    assert "Core Dev/PM Chat" in r.text
+    assert "Necronomicon" in r.text
     assert "msgs-pm" in r.text and "msgs-dev" in r.text
 
 

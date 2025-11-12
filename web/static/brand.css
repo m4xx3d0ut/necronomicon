@@ -23,3 +23,11 @@
   display: inline-block;
   vertical-align: middle;
 }
+
+/* Hidden scrollbars for cleaner look */
+.messages, .sidebar, textarea.input-textarea {
+  scrollbar-width: none; /* Firefox */
+}
+.messages::-webkit-scrollbar, .sidebar::-webkit-scrollbar, textarea.input-textarea::-webkit-scrollbar {
+  width: 0; height: 0; display: none; /* Chrome/Safari */
+}

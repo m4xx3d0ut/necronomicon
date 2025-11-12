@@ -60,6 +60,47 @@
   }
 })();
 
+// Agents UI: add menu and pane toggling
+window.agentAddMenu = function () {
+  showToast("Add Agent coming soon: PM or DEV with repo path");
+};
+
+window.toggleSinglePane = function (room) {
+  const pmPane = document.getElementById("pane-pm");
+  const devPane = document.getElementById("pane-dev");
+  if (!pmPane || !devPane) return;
+  const onlyPm = room === "pm";
+  pmPane.style.display = onlyPm ? "block" : "none";
+  devPane.style.display = onlyPm ? "none" : "block";
+};
+
+// Hover actions for files already handled via CSS; provide stubs
+window.newDevAgent = function (path) {
+  showToast(`New DEV agent in repo: ${path} (todo)`);
+};
+
+// Multiline input behavior: Enter to send; Ctrl+Enter to newline
+document.addEventListener("keydown", (e) => {
+  const ta = e.target;
+  if (!(ta instanceof HTMLTextAreaElement)) return;
+  if (e.key === "Enter") {
+    if (e.ctrlKey || e.metaKey || e.shiftKey) {
+      // insert newline at cursor
+      e.preventDefault();
+      const start = ta.selectionStart;
+      const end = ta.selectionEnd;
+      const v = ta.value;
+      ta.value = v.slice(0, start) + "\n" + v.slice(end);
+      ta.selectionStart = ta.selectionEnd = start + 1;
+    } else {
+      // submit the enclosing form
+      e.preventDefault();
+      const form = ta.closest("form");
+      if (form && form.requestSubmit) form.requestSubmit();
+    }
+  }
+});
+
 function appendPatchBubble(container, room, patchText) {
   const div = document.createElement("div");
   div.className = `msg ${room === "dev" ? "from-dev" : "from-pm"}`;
