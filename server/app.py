@@ -25,6 +25,7 @@ from .db import (
     add_message,
     clear_history,
     init_db,
+    ensure_default_agents,
     recent_timeline,
     timeline_chunk,
     timeline_count,
@@ -38,6 +39,7 @@ from .providers import get_provider_by_name
 TRANSCRIPTS_DIR = Path("agents/transcripts")
 TRANSCRIPTS_DIR.mkdir(parents=True, exist_ok=True)
 init_db()
+ensure_default_agents()
 
 
 async def health(request: Request) -> JSONResponse:
@@ -355,7 +357,12 @@ async def _pm_watch_loop():
 
 
 async def ui_index(request: Request) -> HTMLResponse:
-    rooms = ["pm", "dev"]
+    from .db import list_agents as _list_agents
+
+    agents = [row["room"] for row in _list_agents()]
+    pref = [r for r in ["pm", "dev"] if r in agents]
+    others = [r for r in agents if r not in pref]
+    rooms = (pref + others)[:2] or ["pm", "dev"]
     history = {room: {"timeline": recent_timeline(room, limit=100)} for room in rooms}
     counts = {room: timeline_count(room) for room in rooms}
     # current provider per room
@@ -383,6 +390,7 @@ async def ui_index(request: Request) -> HTMLResponse:
         "index.html",
         {
             "rooms": rooms,
+            "agents": agents,
             "history": history,
             "counts": counts,
             "real_apply_enabled": os.getenv("APPLY_REAL", "0") == "1",
@@ -406,6 +414,30 @@ async def ui_send(request: Request) -> HTMLResponse:
 
 app.add_route("/", ui_index, methods=["GET"])
 app.add_route("/ui/send/{room}", ui_send, methods=["POST"])
+
+
+async def ui_pane(request: Request) -> HTMLResponse:
+    room = request.path_params.get("room", "pm")
+    from .db import get_setting as _get_setting
+
+    provider = (
+        _get_setting(room, "provider") or os.getenv("PROVIDER", "echo")
+    ).lower()
+    history = {"timeline": recent_timeline(room, limit=100)}
+    count = timeline_count(room)
+    return TEMPLATES.TemplateResponse(
+        request,
+        "partials/_pane.html",
+        {
+            "room": room,
+            "provider": provider,
+            "history": history,
+            "count": count,
+        },
+    )
+
+
+app.add_route("/ui/pane/{room}", ui_pane, methods=["GET"])
 
 
 async def ui_tree(request: Request) -> HTMLResponse:
@@ -648,6 +680,33 @@ async def ui_tasks_export(request: Request) -> HTMLResponse:
 
 
 app.add_route("/ui/tasks/{room}/export", ui_tasks_export, methods=["GET"])
+
+
+async def ui_agents_list(request: Request) -> HTMLResponse:
+    from .db import list_agents as _list_agents
+
+    agents = [row["room"] for row in _list_agents()]
+    return TEMPLATES.TemplateResponse(
+        request,
+        "partials/_agents.html",
+        {"agents": agents},
+    )
+
+
+async def ui_agents_add(request: Request) -> HTMLResponse:
+    form = await request.form()
+    kind = str(form.get("kind", "dev")).lower()
+    label = (form.get("label") or None)
+    path = (form.get("path") or None)
+    from .db import add_agent as _add_agent
+
+    room = _add_agent(kind=kind, room=None, label=label, path=path)
+    # return refreshed list
+    return await ui_agents_list(request)
+
+
+app.add_route("/ui/agents", ui_agents_list, methods=["GET"])
+app.add_route("/ui/agents/add", ui_agents_add, methods=["POST"])
 
 
 async def ui_login_form(request: Request) -> HTMLResponse:

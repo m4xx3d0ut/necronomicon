@@ -15,6 +15,9 @@
 .tab.active { background: var(--color-primary); }
 .btn { background: var(--color-primary); }
 
+/* File list hover actions */
+.file-row:hover .file-actions { opacity: 1 !important; }
+
 /* Header logo: double size and remove any visible background edge */
 .brand-logo {
   width: 48px;

@@ -35,6 +35,17 @@ def init_db() -> None:
     )
     cx.execute(
         """
+        CREATE TABLE IF NOT EXISTS agents(
+          room TEXT PRIMARY KEY,
+          kind TEXT NOT NULL, -- 'pm'|'dev'
+          label TEXT,
+          path TEXT,
+          created_ts TEXT NOT NULL
+        )
+        """
+    )
+    cx.execute(
+        """
         CREATE TABLE IF NOT EXISTS events(
           id INTEGER PRIMARY KEY AUTOINCREMENT,
           ts TEXT NOT NULL,
@@ -89,6 +100,64 @@ def init_db() -> None:
 
 def now_iso() -> str:
     return datetime.now(timezone.utc).isoformat()
+
+
+def ensure_default_agents() -> None:
+    """Ensure baseline 'pm' and 'dev' agents exist."""
+    cx = _get_conn()
+    ts = now_iso()
+    cx.execute(
+        "INSERT OR IGNORE INTO agents(room,kind,label,path,created_ts) VALUES(?,?,?,?,?)",
+        ("pm", "pm", "PM Agent", None, ts),
+    )
+    cx.execute(
+        "INSERT OR IGNORE INTO agents(room,kind,label,path,created_ts) VALUES(?,?,?,?,?)",
+        ("dev", "dev", "DEV Agent", None, ts),
+    )
+    cx.commit()
+
+
+def list_agents() -> List[sqlite3.Row]:
+    cx = _get_conn()
+    cur = cx.execute(
+        "SELECT room, kind, label, path FROM agents ORDER BY created_ts ASC"
+    )
+    return cur.fetchall()
+
+
+def _room_exists(room: str) -> bool:
+    cx = _get_conn()
+    cur = cx.execute("SELECT 1 FROM agents WHERE room=?", (room,))
+    return cur.fetchone() is not None
+
+
+def next_dev_room() -> str:
+    i = 0
+    while True:
+        room = "dev" if i == 0 else f"dev{i}"
+        if not _room_exists(room):
+            return room
+        i += 1
+
+
+def add_agent(kind: str = "dev", room: str | None = None, label: str | None = None, path: str | None = None) -> str:
+    kind = kind if kind in {"pm", "dev"} else "dev"
+    if not room:
+        room = next_dev_room() if kind == "dev" else "pm"
+        if _room_exists(room):
+            # Ensure uniqueness for pm as well
+            j = 1
+            while _room_exists(f"{room}{j}"):
+                j += 1
+            room = f"{room}{j}"
+    ts = now_iso()
+    cx = _get_conn()
+    cx.execute(
+        "INSERT INTO agents(room,kind,label,path,created_ts) VALUES(?,?,?,?,?)",
+        (room, kind, label, path, ts),
+    )
+    cx.commit()
+    return room
 
 
 def add_message(room: str, role: str, message: str) -> None:

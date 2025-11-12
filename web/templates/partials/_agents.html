@@ -1,0 +1,4 @@
+{% for a in agents %}
+  <div class="list-item agent-card active" data-room="{{ a }}" ondblclick="window.toggleSinglePane('{{ a }}')">{{ a }}</div>
+{% endfor %}
+

@@ -5,8 +5,9 @@
     <div>
       <div class="section-title">Agents <button class="icon-btn" type="button" onclick="window.agentAddMenu && window.agentAddMenu()" title="Add agent">+</button></div>
       <div class="list" id="agents-list">
-        <div class="list-item agent-card active" data-room="pm" ondblclick="window.toggleSinglePane('pm')">pm</div>
-        <div class="list-item agent-card active" data-room="dev" ondblclick="window.toggleSinglePane('dev')">dev</div>
+        {% for a in agents %}
+        <div class="list-item agent-card active" data-room="{{ a }}" ondblclick="window.toggleSinglePane('{{ a }}')">{{ a }}</div>
+        {% endfor %}
       </div>
     </div>
     <div>

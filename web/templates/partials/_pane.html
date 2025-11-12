@@ -1,0 +1,71 @@
+<section class="pane" id="pane-{{ room }}">
+  <div class="pane-header">
+    <div class="tabs"><div class="tab active">{{ room|upper }} Agent</div>
+      <div class="tab">{{ provider|upper }}</div>
+    </div>
+    <form hx-post="/ui/provider/{{ room }}" hx-swap="none" style="display:flex; gap:8px; align-items:center;">
+      <label style="font-size:12px; color:#9aa0a6;">Provider</label>
+      <select name="provider" class="icon-btn" onchange="this.form.requestSubmit()">
+        <option value="echo" {% if provider=='echo' %}selected{% endif %}>Echo</option>
+        <option value="openai" {% if provider=='openai' %}selected{% endif %}>OpenAI</option>
+      </select>
+    </form>
+    <div style="color:#8f8f8f; font-size:12px;">Room: {{ room }}</div>
+  </div>
+  {% if room == 'pm' %}
+  <details class="collapsible">
+    <summary>Run Spec</summary>
+    <div class="input-bar">
+      <form hx-post="/ui/upload/{{ room }}" hx-target="#tasks-{{ room }}-inner" hx-swap="innerHTML" enctype="multipart/form-data" style="display:flex; gap:8px; width:100%;">
+        <input type="file" name="file" accept=".md,text/markdown" class="icon-btn" />
+        <button class="btn" type="submit">Run Spec</button>
+      </form>
+    </div>
+  </details>
+  <details class="collapsible" id="tasks-{{ room }}">
+    <summary>Tasks</summary>
+    <div id="tasks-{{ room }}-inner" hx-get="/ui/tasks/{{ room }}" hx-trigger="revealed" hx-swap="innerHTML" class="messages"></div>
+  </details>
+  {% endif %}
+  <div class="messages" id="msgs-{{ room }}">
+    <div style="display:flex; gap:8px; margin-bottom:8px;">
+      <form hx-get="/ui/history/{{ room }}/messages" hx-target="#msgs-{{ room }}" hx-swap="afterbegin" hx-include="#mcount-{{ room }}">
+        <input type="hidden" id="mcount-{{ room }}" name="skip" value="{{ history.timeline|length }}" />
+        <button id="btn-more-{{ room }}" class="icon-btn" type="submit" {% if count - history.timeline|length <= 0 %}disabled{% endif %}>Load older (<span id="remaining-{{ room }}">{{ count - history.timeline|length }}</span>)</button>
+      </form>
+      <form hx-post="/ui/clear/{{ room }}" hx-target="#msgs-{{ room }}" hx-swap="innerHTML">
+        <button class="icon-btn" type="submit" onclick="return confirm('Clear history for {{ room }}?')">Clear</button>
+      </form>
+    </div>
+    {% for item in history.timeline %}
+      {% if item['kind']=='msg' %}
+        <div class="msg {% if item['role']=='you' %}from-user{% elif room=='dev' %}from-dev{% else %}from-pm{% endif %}">
+          {{ item['text'] }}
+          <div class="timestamp">{{ item['role'] or room }} • {{ item['ts']|time_hm }}</div>
+        </div>
+      {% elif item['kind']=='evt' %}
+        {% if item['type'] == 'patch' %}
+          <div class="msg {{ 'from-dev' if room == 'dev' else 'from-pm' }}">
+            <div class="diff">{{ item['text'] }}</div>
+            <div class="timestamp">{{ room }} • patch • {{ item['ts']|time_hm }}</div>
+          </div>
+        {% elif item['type'] in ['error','log','done'] %}
+          <div class="msg {{ 'from-dev' if room == 'dev' else 'from-pm' }}">
+            {{ item['text'] }}
+            <div class="timestamp">{{ room }} • {{ item['type'] }} • {{ item['ts']|time_hm }}</div>
+          </div>
+        {% endif %}
+      {% endif %}
+    {% endfor %}
+  </div>
+  <div class="input-bar">
+    <form hx-post="/ui/send/{{ room }}" hx-target="#msgs-{{ room }}" hx-swap="beforeend" style="display:flex; gap:8px; width:100%;">
+      <textarea id="input-{{ room }}" class="input input-textarea" rows="4" name="message" placeholder="Message {{ room }}… (use /open FEAT.md; include [task:N] if replying to a task)"></textarea>
+      {% if room == 'pm' %}
+        <button class="icon-btn" type="button" onclick="window.sendToDev && window.sendToDev('{{ room }}')">Send to Dev</button>
+      {% endif %}
+      <button class="btn" type="submit">Send</button>
+    </form>
+  </div>
+</section>
+
