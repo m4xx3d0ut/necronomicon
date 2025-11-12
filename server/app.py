@@ -30,6 +30,7 @@ from .db import (
 )
 from .fs import list_tree, read_snippet
 from .pm_agent import PMAgent
+from .pm_orchestrator import next_and_dispatch as pm_next_and_dispatch
 from .providers import get_provider_by_name
 
 TRANSCRIPTS_DIR = Path("agents/transcripts")
@@ -203,6 +204,34 @@ def _filter_time_hm(value: str) -> str:
 TEMPLATES.env.filters["time_hm"] = _filter_time_hm
 
 
+@app.on_event("startup")
+async def _startup():
+    # Background watcher: on dev 'done', complete current task and dispatch next
+    async def _watch():
+        from .db import get_setting as _get
+        from .db import set_task_status as _set_status
+
+        async for evt in broadcast.stream("dev"):
+            if evt.get("type") == "done" and (_get("pm", "pm_active") == "1"):
+                # mark first in_progress as done and dispatch next
+                from .db import _get_conn
+
+                cx = _get_conn()
+                cur = cx.execute(
+                    (
+                        "SELECT id FROM tasks WHERE room=? AND status='in_progress' "
+                        "ORDER BY seq ASC LIMIT 1"
+                    ),
+                    ("pm",),
+                )
+                row = cur.fetchone()
+                if row:
+                    _set_status(row[0], "done")
+                    await pm_next_and_dispatch(_enqueue_message, "pm")
+
+    asyncio.create_task(_watch())
+
+
 async def ui_index(request: Request) -> HTMLResponse:
     rooms = ["pm", "dev"]
     history = {room: {"timeline": recent_timeline(room, limit=100)} for room in rooms}
@@ -288,6 +317,39 @@ async def ui_snippet(request: Request) -> HTMLResponse:
 
 app.add_route("/ui/tree", ui_tree, methods=["GET"])
 app.add_route("/ui/snippet", ui_snippet, methods=["GET"])
+
+
+async def ui_upload(request: Request) -> HTMLResponse:
+    _ = request.path_params.get("room", "pm")
+    form = await request.form()
+    file = form.get("file")
+    if not file:
+        return HTMLResponse("", status_code=400)
+    data = await file.read()  # type: ignore[attr-defined]
+    text = data.decode("utf-8", errors="ignore")
+    # save
+    updir = Path("uploads")
+    updir.mkdir(exist_ok=True)
+    name = getattr(file, "filename", "spec.md")  # type: ignore[attr-defined]
+    path = updir / name
+    path.write_text(text, encoding="utf-8")
+    # kick off extraction and first dispatch
+    from .pm_orchestrator import start_from_markdown as _start
+
+    await _start("pm", str(path), text)
+    # Return tasks partial
+    return await ui_tasks(request)
+
+
+async def ui_tasks(request: Request) -> HTMLResponse:
+    room = request.path_params.get("room", "pm")
+    from .db import list_tasks as _list
+
+    tasks = _list(room)
+    return TEMPLATES.TemplateResponse(
+        request, "tasks.html", {"tasks": tasks, "room": room}
+    )
+
 
 # Custom security middlewares loaded after routes to keep things simple
 from .security import BasicAuthMiddleware, RateLimitMiddleware  # noqa: E402
@@ -384,6 +446,8 @@ async def ui_set_provider(request: Request) -> HTMLResponse:
 
 
 app.add_route("/ui/provider/{room}", ui_set_provider, methods=["POST"])
+app.add_route("/ui/upload/{room}", ui_upload, methods=["POST"])
+app.add_route("/ui/tasks/{room}", ui_tasks, methods=["GET"])
 
 
 async def ui_login_form(request: Request) -> HTMLResponse:

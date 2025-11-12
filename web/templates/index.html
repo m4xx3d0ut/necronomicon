@@ -30,6 +30,14 @@
         </form>
         <div style="color:#8f8f8f; font-size:12px;">Room: {{ room }}</div>
       </div>
+      {% if room == 'pm' %}
+      <div class="input-bar">
+        <form hx-post="/ui/upload/{{ room }}" hx-target="#tasks-{{ room }}" hx-swap="innerHTML" enctype="multipart/form-data" style="display:flex; gap:8px; width:100%;">
+          <input type="file" name="file" accept=".md,text/markdown" class="icon-btn" />
+          <button class="btn" type="submit">Run Spec</button>
+        </form>
+      </div>
+      {% endif %}
       <div class="messages" id="msgs-{{ room }}">
         <div style="display:flex; gap:8px; margin-bottom:8px;">
           <form hx-get="/ui/history/{{ room }}/messages" hx-target="#msgs-{{ room }}" hx-swap="afterbegin" hx-include="#mcount-{{ room }}">
@@ -61,6 +69,9 @@
           {% endif %}
         {% endfor %}
       </div>
+      {% if room == 'pm' %}
+      <div id="tasks-{{ room }}" hx-get="/ui/tasks/{{ room }}" hx-trigger="load" hx-swap="innerHTML" class="messages"></div>
+      {% endif %}
       <div class="input-bar">
         <form hx-post="/ui/send/{{ room }}" hx-target="#msgs-{{ room }}" hx-swap="beforeend" style="display:flex; gap:8px; width:100%;">
           <input id="input-{{ room }}" class="input" name="message" placeholder="Message {{ room }}… (use /open FEAT.md)" />

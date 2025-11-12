@@ -54,6 +54,22 @@ def init_db() -> None:
         )
         """
     )
+    cx.execute(
+        """
+        CREATE TABLE IF NOT EXISTS tasks(
+          id INTEGER PRIMARY KEY AUTOINCREMENT,
+          room TEXT NOT NULL,
+          source_doc TEXT,
+          seq INTEGER NOT NULL,
+          title TEXT NOT NULL,
+          detail TEXT NOT NULL,
+          status TEXT NOT NULL,
+          last_error TEXT,
+          created_ts TEXT NOT NULL,
+          updated_ts TEXT NOT NULL
+        )
+        """
+    )
     cx.commit()
 
 
@@ -194,3 +210,66 @@ def get_setting(room: str, key: str) -> Optional[str]:
     cur = cx.execute("SELECT value FROM settings WHERE room=? AND key=?", (room, key))
     row = cur.fetchone()
     return row[0] if row else None
+
+
+def add_tasks(room: str, source_doc: str, items: List[dict]) -> None:
+    cx = _get_conn()
+    ts = now_iso()
+    for i, it in enumerate(items, start=1):
+        cx.execute(
+            (
+                "INSERT INTO tasks(room,source_doc,seq,title,detail,status,last_error,"
+                "created_ts,updated_ts) VALUES(?,?,?,?,?,?,?, ?, ?)"
+            ),
+            (
+                room,
+                source_doc,
+                i,
+                it.get("title", f"Task {i}"),
+                it.get("detail", it.get("title", "")),
+                "todo",
+                None,
+                ts,
+                ts,
+            ),
+        )
+    cx.commit()
+
+
+def list_tasks(room: str) -> List[sqlite3.Row]:
+    cx = _get_conn()
+    cur = cx.execute(
+        (
+            "SELECT id, room, source_doc, seq, title, detail, status, last_error "
+            "FROM tasks WHERE room=? ORDER BY seq ASC"
+        ),
+        (room,),
+    )
+    return cur.fetchall()
+
+
+def next_pending_task(room: str) -> Optional[sqlite3.Row]:
+    cx = _get_conn()
+    cur = cx.execute(
+        (
+            "SELECT id, title, detail FROM tasks WHERE room=? AND status IN "
+            "('todo','retry') ORDER BY seq ASC LIMIT 1"
+        ),
+        (room,),
+    )
+    return cur.fetchone()
+
+
+def set_task_status(task_id: int, status: str, err: Optional[str] = None) -> None:
+    cx = _get_conn()
+    cx.execute(
+        "UPDATE tasks SET status=?, last_error=?, updated_ts=? WHERE id=?",
+        (status, err, now_iso(), task_id),
+    )
+    cx.commit()
+
+
+def clear_tasks(room: str) -> None:
+    cx = _get_conn()
+    cx.execute("DELETE FROM tasks WHERE room=?", (room,))
+    cx.commit()

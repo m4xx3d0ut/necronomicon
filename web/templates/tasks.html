@@ -1,0 +1,15 @@
+<div class="pane" style="margin: 8px;">
+  <div class="pane-header"><strong>Tasks</strong></div>
+  <div class="messages" style="height:auto;">
+    {% if tasks|length == 0 %}
+      <div class="msg">No tasks. Upload a Markdown spec to start.</div>
+    {% else %}
+      {% for t in tasks %}
+        <div class="msg" style="display:flex; flex-direction:column; gap:6px;">
+          <div><strong>[{{ t['seq'] }}]</strong> {{ t['title'] }}</div>
+          <div class="timestamp">{{ t['status'] }}{% if t['last_error'] %} • {{ t['last_error'] }}{% endif %}</div>
+        </div>
+      {% endfor %}
+    {% endif %}
+  </div>
+</div>
