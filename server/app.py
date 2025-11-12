@@ -152,9 +152,12 @@ async def _enqueue_message(room: str, message: str, role: str = "user") -> None:
         provider = get_provider_by_name(pname)
 
         async def _run_echo() -> None:
-            async for tok in provider.stream(message):
-                await _publish_event(room, {"type": "token", "text": tok})
-            await _publish_event(room, {"type": "done"})
+            try:
+                async for tok in provider.stream(message):
+                    await _publish_event(room, {"type": "token", "text": tok})
+                await _publish_event(room, {"type": "done"})
+            except Exception as e:  # pragma: no cover
+                await _publish_event(room, {"type": "error", "text": f"provider: {e}"})
 
         asyncio.create_task(_run_echo())
 

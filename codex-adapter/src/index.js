@@ -27,14 +27,14 @@ class TaskManager {
     this.tasks = new Map(); // id -> { buffer: [], resubscribers: Set }
   }
 
-  create({ command, cwd }) {
+  create({ command /*, cwd */ }) {
     const id = randomUUID();
     const buffer = [];
     const subscribers = new Set();
     const task = { id, buffer, subscribers, proc: null };
     this.tasks.set(id, task);
 
-    const workdir = cwd ? new URL(cwd, 'file://' + REPO_ROOT + '/').pathname : REPO_ROOT;
+    const workdir = REPO_ROOT; // ignore client-supplied cwd to enforce repo root
     const push = (evt) => {
       buffer.push(evt);
       for (const fn of subscribers) fn(evt);
@@ -210,7 +210,7 @@ const server = http.createServer((req, res) => {
     req.on('end', () => {
       const body = buf ? JSON.parse(buf) : {};
       const command = String(body.command || '').trim();
-      const cwd = body.cwd || '';
+      const cwd = ''; // ignored for safety
       if (!command) return json(res, 422, { error: 'command required' });
       if (!command.startsWith('/')) return json(res, 422, { error: 'command must start with /' });
       const verb = command.split(/\s+/, 1)[0];

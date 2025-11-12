@@ -18,7 +18,9 @@
     {% for room in rooms %}
     <section class="pane" id="pane-{{ room }}">
       <div class="pane-header">
-        <div class="tabs"><div class="tab active">{{ room|upper }} Agent</div></div>
+        <div class="tabs"><div class="tab active">{{ room|upper }} Agent</div>
+          <div class="tab">{{ providers[room]|upper }}</div>
+        </div>
         <form hx-post="/ui/provider/{{ room }}" hx-swap="none" style="display:flex; gap:8px; align-items:center;">
           <label style="font-size:12px; color:#9aa0a6;">Provider</label>
           <select name="provider" class="icon-btn" onchange="this.form.requestSubmit()">
