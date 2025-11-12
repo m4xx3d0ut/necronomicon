@@ -12,13 +12,15 @@
         if (data.type === "token") {
           appendOrGrowBubble(target, room, data.text);
         } else if (data.type === "tool") {
-          appendToolBubble(target, room, data);
+          handleToolEvent(target, room, data);
           current.delete(room);
         } else if (data.type === "patch") {
           appendPatchBubble(target, room, data.text);
           current.delete(room);
         } else if (data.type === "error") {
-          appendOrGrowBubble(target, room, `Error: ${data.text || data.message}`, true);
+          const msg = data.text || data.message || "Adapter error";
+          appendOrGrowBubble(target, room, `Error: ${msg}`, true);
+          showToast(msg, "error");
           current.delete(room);
         } else if (data.type === "done") {
           current.delete(room);
@@ -112,4 +114,65 @@ function appendToolBubble(container, room, evt) {
   div.appendChild(ts);
   container.appendChild(div);
   container.scrollTop = container.scrollHeight;
+}
+
+// Grouped tool sessions (start/end)
+const __toolSessions = new Map(); // room -> Map(name -> session)
+function handleToolEvent(container, room, evt) {
+  if (!__toolSessions.has(room)) __toolSessions.set(room, new Map());
+  const sessions = __toolSessions.get(room);
+  const key = evt.name || "command";
+  if (evt.phase === "start") {
+    const div = document.createElement("div");
+    div.className = `msg ${room === "dev" ? "from-dev" : "from-pm"}`;
+    const details = document.createElement("details");
+    details.className = "tool";
+    details.open = true;
+    const summary = document.createElement("summary");
+    const status = document.createElement("span");
+    status.className = "status";
+    status.textContent = "(running)";
+    summary.textContent = evt.text || `[tool:start] ${key}`;
+    summary.appendChild(status);
+    details.appendChild(summary);
+    const pre = document.createElement("pre");
+    pre.className = "diff";
+    details.appendChild(pre);
+    div.appendChild(details);
+    const ts = document.createElement("div");
+    ts.className = "timestamp";
+    ts.textContent = `${room} • tool`;
+    div.appendChild(ts);
+    container.appendChild(div);
+    container.scrollTop = container.scrollHeight;
+    sessions.set(key, { div, details, pre, startedAt: Date.now(), summary });
+  } else if (evt.phase === "end") {
+    const s = sessions.get(key);
+    if (s) {
+      const ms = Math.max(0, Date.now() - s.startedAt);
+      const status = s.summary.querySelector(".status");
+      if (status) status.textContent = `(done in ${Math.round(ms / 100) / 10}s)`;
+      sessions.delete(key);
+    } else {
+      // No start seen; render a one-off tool bubble
+      appendToolBubble(container, room, evt);
+    }
+  } else {
+    const s = sessions.get(key);
+    if (s && evt.text) {
+      s.pre.textContent += (s.pre.textContent ? "\n" : "") + evt.text;
+      s.details.open = true;
+      container.scrollTop = container.scrollHeight;
+    } else {
+      appendToolBubble(container, room, evt);
+    }
+  }
+}
+
+function showToast(text) {
+  const t = document.createElement("div");
+  t.className = "toast";
+  t.textContent = text;
+  document.body.appendChild(t);
+  setTimeout(() => t.remove(), 3500);
 }

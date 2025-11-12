@@ -61,3 +61,6 @@ body { margin:0; background: var(--color-surface); color: var(--color-on-surface
 .diff-file { background: #2a2a2a; color:#cfcfcf; font-weight:600; }
 .tool summary { cursor: pointer; }
 .tool pre { margin-top: 8px; }
+.tool .status { font-size: 12px; color: var(--color-muted); margin-left: 6px; }
+
+.toast { position: fixed; right: 16px; bottom: 16px; background:#1f1f1f; border:1px solid var(--color-outline); color:var(--color-on-surface); padding: 10px 12px; border-radius: 12px; box-shadow: 0 6px 16px rgba(0,0,0,.35); }
