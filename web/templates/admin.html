@@ -1,0 +1,30 @@
+{% extends "base.html" %}
+{% block content %}
+<main style="padding:16px;">
+  <h2>Admin</h2>
+  <div style="margin:8px 0; display:flex; gap:8px; align-items:center;">
+    <span class="chip">Apply: {{ 'Real' if real_apply_enabled else 'Sim' }}</span>
+    {% if adapter_status and adapter_status.up %}
+    <span class="chip"><span class="dot"></span> Adapter: Up {{ adapter_status.version }}</span>
+    {% else %}
+    <span class="chip" style="border-color:#7f1d1d;color:#fca5a5;background:#1f0f0f">Adapter: Down</span>
+    {% endif %}
+  </div>
+  <table style="width:100%; border-collapse: collapse;">
+    <thead>
+      <tr style="text-align:left; border-bottom:1px solid var(--color-outline);">
+        <th>Room</th><th>Provider</th><th>Items</th>
+      </tr>
+    </thead>
+    <tbody>
+      {% for r in rooms %}
+      <tr style="border-bottom:1px solid var(--color-outline);">
+        <td>{{ r }}</td>
+        <td>{{ providers[r]|upper }}</td>
+        <td>{{ counts[r] }}</td>
+      </tr>
+      {% endfor %}
+    </tbody>
+  </table>
+</main>
+{% endblock %}

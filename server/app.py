@@ -421,3 +421,40 @@ async def ui_logout(request: Request) -> HTMLResponse:
 app.add_route("/login", ui_login_form, methods=["GET"])
 app.add_route("/login", ui_login, methods=["POST"])
 app.add_route("/logout", ui_logout, methods=["POST"])
+
+
+async def ui_admin(request: Request) -> HTMLResponse:
+    rooms = ["pm", "dev"]
+    from .db import get_setting as _get_setting
+
+    counts = {room: timeline_count(room) for room in rooms}
+    providers = {
+        room: (_get_setting(room, "provider") or os.getenv("PROVIDER", "echo")).lower()
+        for room in rooms
+    }
+    adapter_status = {"up": False, "version": None}
+    try:
+        import httpx  # type: ignore
+
+        base = os.getenv("CODEX_ADAPTER_URL", "http://localhost:8787").rstrip("/")
+        with httpx.Client(timeout=0.3) as c:
+            r = c.get(f"{base}/codex/version")
+            if r.status_code == 200:
+                adapter_status["up"] = True
+                adapter_status["version"] = r.json().get("version")
+    except Exception:
+        adapter_status = {"up": False, "version": None}
+    return TEMPLATES.TemplateResponse(
+        request,
+        "admin.html",
+        {
+            "rooms": rooms,
+            "counts": counts,
+            "providers": providers,
+            "real_apply_enabled": os.getenv("APPLY_REAL", "0") == "1",
+            "adapter_status": adapter_status,
+        },
+    )
+
+
+app.add_route("/admin", ui_admin, methods=["GET"])
