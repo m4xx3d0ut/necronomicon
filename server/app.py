@@ -364,6 +364,7 @@ async def _pm_watch_loop():
 
 async def ui_index(request: Request) -> HTMLResponse:
     from .db import list_agents as _list_agents
+    from .db import get_agent as _get_agent
 
     agents = [row["room"] for row in _list_agents()]
     pref = [r for r in ["pm", "dev"] if r in agents]
@@ -378,6 +379,11 @@ async def ui_index(request: Request) -> HTMLResponse:
         room: (_get_setting(room, "provider") or os.getenv("PROVIDER", "echo")).lower()
         for room in rooms
     }
+    # labels for pane headers
+    labels = {}
+    for r in rooms:
+        a = _get_agent(r)
+        labels[r] = a["label"] if a else None
     # adapter status (fast, best-effort)
     adapter_status = {"up": False, "version": None}
     try:
@@ -402,6 +408,7 @@ async def ui_index(request: Request) -> HTMLResponse:
             "real_apply_enabled": os.getenv("APPLY_REAL", "0") == "1",
             "providers": providers,
             "adapter_status": adapter_status,
+            "labels": labels,
         },
     )
 
@@ -425,12 +432,15 @@ app.add_route("/ui/send/{room}", ui_send, methods=["POST"])
 async def ui_pane(request: Request) -> HTMLResponse:
     room = request.path_params.get("room", "pm")
     from .db import get_setting as _get_setting
+    from .db import get_agent as _get_agent
 
     provider = (
         _get_setting(room, "provider") or os.getenv("PROVIDER", "echo")
     ).lower()
     history = {"timeline": recent_timeline(room, limit=100)}
     count = timeline_count(room)
+    a = _get_agent(room)
+    label = a["label"] if a else None
     return TEMPLATES.TemplateResponse(
         request,
         "partials/_pane.html",
@@ -439,6 +449,7 @@ async def ui_pane(request: Request) -> HTMLResponse:
             "provider": provider,
             "history": history,
             "count": count,
+            "label": label,
         },
     )
 

@@ -116,6 +116,13 @@ let __left = 'pm';
 let __right = 'dev';
 let __pairPending = null;
 let __pairTimer = null;
+function getPairTimeoutMs(){
+  const v = parseInt(localStorage.getItem('pair.timeoutMs') || '3000', 10);
+  return Number.isFinite(v) && v >= 500 ? v : 3000;
+}
+window.setPairTimeout = function(ms){
+  try { const n = parseInt(ms, 10); if (Number.isFinite(n) && n >= 500) localStorage.setItem('pair.timeoutMs', String(n)); } catch {}
+};
 
 function markActiveCards() {
   document.querySelectorAll('.agent-card').forEach((el) => {
@@ -130,7 +137,7 @@ document.addEventListener('click', (e) => {
   if (!card) return;
   const room = card.getAttribute('data-room');
   // Pairing behavior: first click -> show in Right; second click within timeout -> shift right to left, load second in right
-  const LOAD_TIMEOUT_MS = 1200;
+  const LOAD_TIMEOUT_MS = getPairTimeoutMs();
   const loadLeft = (r) => { if (window.htmx) htmx.ajax('GET', `/ui/pane/${r}`, { target: '#pane-left', swap: 'innerHTML' }); __left = r; };
   const loadRight = (r) => { if (window.htmx) htmx.ajax('GET', `/ui/pane/${r}`, { target: '#pane-right', swap: 'innerHTML' }); __right = r; };
   if (!__pairPending) {

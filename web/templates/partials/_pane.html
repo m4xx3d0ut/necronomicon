@@ -10,7 +10,7 @@
         <option value="openai" {% if provider=='openai' %}selected{% endif %}>OpenAI</option>
       </select>
     </form>
-    <div style="color:#8f8f8f; font-size:12px;">Room: {{ room }}</div>
+    <div style="color:#8f8f8f; font-size:12px;">Room: {{ room }}{% if label %} • {{ label }}{% endif %}</div>
   </div>
   {% if room == 'pm' %}
   <details class="collapsible">
@@ -68,4 +68,3 @@
     </form>
   </div>
 </section>
-
