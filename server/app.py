@@ -30,12 +30,8 @@ from .db import (
 )
 from .fs import list_tree, read_snippet
 from .pm_agent import PMAgent
-from .pm_orchestrator import (
-    final_summary as pm_final_summary,
-)
-from .pm_orchestrator import (
-    next_and_dispatch as pm_next_and_dispatch,
-)
+from .pm_orchestrator import final_summary as pm_final_summary
+from .pm_orchestrator import next_and_dispatch as pm_next_and_dispatch
 from .providers import get_provider_by_name
 
 TRANSCRIPTS_DIR = Path("agents/transcripts")

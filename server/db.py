@@ -65,6 +65,7 @@ def init_db() -> None:
           detail TEXT NOT NULL,
           status TEXT NOT NULL,
           last_error TEXT,
+          retry_count INTEGER NOT NULL DEFAULT 0,
           last_output TEXT,
           created_ts TEXT NOT NULL,
           updated_ts TEXT NOT NULL
@@ -74,6 +75,13 @@ def init_db() -> None:
     # best-effort schema upgrade for last_output
     try:
         cx.execute("ALTER TABLE tasks ADD COLUMN last_output TEXT")
+    except Exception:
+        pass
+    # best-effort schema upgrade for retry_count
+    try:
+        cx.execute(
+            "ALTER TABLE tasks ADD COLUMN retry_count INTEGER NOT NULL DEFAULT 0"
+        )
     except Exception:
         pass
     cx.commit()
@@ -246,8 +254,8 @@ def list_tasks(room: str) -> List[sqlite3.Row]:
     cx = _get_conn()
     cur = cx.execute(
         (
-            "SELECT id, room, source_doc, seq, title, detail, status, last_error "
-            "FROM tasks WHERE room=? ORDER BY seq ASC"
+            "SELECT id, room, source_doc, seq, title, detail, status, last_error, "
+            "retry_count, last_output FROM tasks WHERE room=? ORDER BY seq ASC"
         ),
         (room,),
     )
@@ -309,3 +317,24 @@ def set_task_output(task_id: int, output: str) -> None:
         (output, now_iso(), task_id),
     )
     cx.commit()
+
+
+def get_task(task_id: int) -> Optional[sqlite3.Row]:
+    cx = _get_conn()
+    cur = cx.execute(
+        "SELECT id, room, detail, retry_count FROM tasks WHERE id=?",
+        (task_id,),
+    )
+    return cur.fetchone()
+
+
+def inc_task_retry(task_id: int) -> int:
+    cx = _get_conn()
+    # increment and return value
+    cx.execute(
+        "UPDATE tasks SET retry_count = retry_count + 1, updated_ts=? WHERE id=?",
+        (now_iso(), task_id),
+    )
+    cx.commit()
+    cur = cx.execute("SELECT retry_count FROM tasks WHERE id=?", (task_id,))
+    return int(cur.fetchone()[0])
