@@ -587,6 +587,44 @@ async def ui_task_dispatch(request: Request) -> HTMLResponse:
 app.add_route("/ui/task/dispatch", ui_task_dispatch, methods=["POST"])
 
 
+async def ui_tasks_export(request: Request) -> HTMLResponse:
+    room = request.path_params.get("room", "pm")
+    filt = (request.query_params.get("filter") or "all").lower()
+    from .db import list_tasks as _list
+
+    tasks = _list(room)
+    if filt == "pending":
+        tasks = [t for t in tasks if t["status"] in ("todo", "retry", "in_progress")]
+    elif filt == "failed":
+        tasks = [t for t in tasks if t["status"] == "failed"]
+    import csv
+    from io import StringIO
+
+    buf = StringIO()
+    w = csv.writer(buf)
+    w.writerow(["id", "seq", "title", "detail", "status", "retry_count", "last_error"])
+    for t in tasks:
+        w.writerow(
+            [
+                t["id"],
+                t["seq"],
+                t["title"],
+                t["detail"],
+                t["status"],
+                t.get("retry_count", 0),
+                t.get("last_error", ""),
+            ]
+        )
+    return HTMLResponse(
+        buf.getvalue(),
+        media_type="text/csv",
+        status_code=200,
+    )
+
+
+app.add_route("/ui/tasks/{room}/export", ui_tasks_export, methods=["GET"])
+
+
 async def ui_login_form(request: Request) -> HTMLResponse:
     return TEMPLATES.TemplateResponse(
         request,

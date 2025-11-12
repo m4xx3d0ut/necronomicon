@@ -42,6 +42,7 @@ body { margin:0; background: var(--color-surface); color: var(--color-on-surface
 .from-dev { background:#1c2331; color:#dbe9ff; border-color:#18202b; }
 .from-pm { background:#2a1c2e; color:#ffd7f0; border-color:#281a2b; }
 .timestamp { font-size:11px; color: var(--color-muted); margin-top:4px; }
+.task-failed { border-color:#7f1d1d; background:#2a1113; }
 .input-bar { display:flex; align-items:center; gap:8px; padding:10px; border-top:1px solid var(--color-outline); background:#161616; }
 .input { flex:1; background:#0f0f0f; color:var(--color-on-surface); border:1px solid var(--color-outline); border-radius:10px; padding:10px 12px; }
 .btn { background: var(--color-primary); color:#0b0b0b; border:0; border-radius:10px; padding:10px 14px; cursor:pointer; font-weight:600; }
