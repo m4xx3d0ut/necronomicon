@@ -1,0 +1,35 @@
+# Changelog
+
+All notable changes to this project will be documented in this file.
+This project adheres to Keep a Changelog and (roughly) Semantic Versioning.
+
+## [Unreleased]
+- Real “apply” via adapter behind env flag (APPLY_REAL)
+- Provider adapters (OpenAI/Gemini/VLLM) + room-level selection
+- MCP connections (per‑agent/shared)
+- UI polish: syntax highlight, nicer timestamps, banners
+
+## [0.1.0] – 2025-11-12
+### Added
+- Starlette backend with SSE broker and endpoints: `/health`, `/chat/{room}`, `/events/{room}`.
+- HTMX UI (Material dark): dual panes (PM/Dev), token aggregation, patch bubbles with diff rendering.
+- File browser (HTMX): lazy tree + snippet injection (OOB) to PM/Dev inputs.
+- Codex adapter (Node): CLI integration (`/codex/version`, `/codex/tasks`, `/codex/events/:id`), CODEX_BIN/API key support.
+- Adapter offline fallbacks: `/open <path>` streams file; `/apply <patch>` emits patch + summary.
+- Event shaping (adapter): `token`, `patch`, `log`, `tool`, `error`, `done`.
+- Grouped tool events in UI: start/end with elapsed time; collapsible logs.
+- Safe UI Apply endpoint: `POST /ui/apply/{room}` simulates apply (no writes) and streams patch/log/done.
+- Unified timeline (SQLite): messages + events with pagination and remaining count; “Load older” + “Clear history”.
+- Security: Basic auth (env), per‑IP path rate limiting, CORS config.
+- Dev tooling: Makefile, pre‑commit (black, ruff), docker‑compose (app + adapter), config/.env.example.
+- Mockups under `/ui/mockups` and AGENTS.md contributor guide.
+
+### Changed
+- FEAT.md fully updated with current architecture, endpoints, config, and milestones.
+
+### Notes
+- Some SSE one‑shot tests are skipped due to ASGITransport flakiness; broker‑level tests cover behavior.
+- Timestamps now use timezone‑aware UTC (`datetime.now(UTC)`).
+
+[Unreleased]: ./
+[0.1.0]: ./
