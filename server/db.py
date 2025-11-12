@@ -118,3 +118,20 @@ def clear_history(room: str) -> None:
     cx.execute("DELETE FROM messages WHERE room=?", (room,))
     cx.execute("DELETE FROM events WHERE room=?", (room,))
     cx.commit()
+
+
+def recent_timeline(room: str, limit: int = 100) -> List[sqlite3.Row]:
+    cx = _get_conn()
+    # Normalize into (ts, kind, role, type, text)
+    cur = cx.execute(
+        (
+            "SELECT ts, 'msg' AS kind, role, NULL AS type, message AS text "
+            "FROM messages WHERE room=? "
+            "UNION ALL "
+            "SELECT ts, 'evt' AS kind, NULL AS role, type, text "
+            "FROM events WHERE room=? "
+            "ORDER BY ts ASC LIMIT ?"
+        ),
+        (room, room, limit),
+    )
+    return cur.fetchall()

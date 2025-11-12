@@ -3,7 +3,7 @@ from __future__ import annotations
 import asyncio
 import json
 import os
-from datetime import datetime
+from datetime import UTC, datetime
 from pathlib import Path
 from typing import AsyncIterator
 
@@ -24,8 +24,7 @@ from .db import (
     clear_history,
     init_db,
     messages_chunk,
-    recent_events,
-    recent_messages,
+    recent_timeline,
 )
 from .fs import list_tree, read_snippet
 from .providers import default_provider
@@ -37,7 +36,7 @@ init_db()
 
 
 async def health(request: Request) -> JSONResponse:
-    return JSONResponse({"status": "ok", "ts": datetime.utcnow().isoformat()})
+    return JSONResponse({"status": "ok", "ts": datetime.now(UTC).isoformat()})
 
 
 async def chat_send(request: Request) -> JSONResponse:
@@ -109,7 +108,7 @@ async def _publish_event(room: str, evt: dict) -> None:
 
 async def _enqueue_message(room: str, message: str, role: str = "user") -> None:
     rec = {
-        "ts": datetime.utcnow().isoformat(),
+        "ts": datetime.now(UTC).isoformat(),
         "room": room,
         "role": role,
         "message": message,
@@ -173,13 +172,7 @@ TEMPLATES = Jinja2Templates(directory="web/templates")
 
 async def ui_index(request: Request) -> HTMLResponse:
     rooms = ["pm", "dev"]
-    history = {
-        room: {
-            "messages": recent_messages(room, limit=20),
-            "events": recent_events(room, limit=50),
-        }
-        for room in rooms
-    }
+    history = {room: {"timeline": recent_timeline(room, limit=100)} for room in rooms}
     return TEMPLATES.TemplateResponse(
         request, "index.html", {"rooms": rooms, "history": history}
     )

@@ -24,30 +24,31 @@
       <div class="messages" id="msgs-{{ room }}">
         <div style="display:flex; gap:8px; margin-bottom:8px;">
           <form hx-get="/ui/history/{{ room }}/messages" hx-target="#msgs-{{ room }}" hx-swap="afterbegin" hx-include="#mcount-{{ room }}">
-            <input type="hidden" id="mcount-{{ room }}" name="skip" value="{{ history[room].messages|length }}" />
+            <input type="hidden" id="mcount-{{ room }}" name="skip" value="0" />
             <button class="icon-btn" type="submit">Load older</button>
           </form>
           <form hx-post="/ui/clear/{{ room }}" hx-target="#msgs-{{ room }}" hx-swap="innerHTML">
             <button class="icon-btn" type="submit" onclick="return confirm('Clear history for {{ room }}?')">Clear</button>
           </form>
         </div>
-        {% for m in history[room].messages %}
-          <div class="msg {% if m['role']=='you' %}from-user{% elif room=='dev' %}from-dev{% else %}from-pm{% endif %}">
-            {{ m['message'] }}
-            <div class="timestamp">{{ m['role'] }} • past</div>
-          </div>
-        {% endfor %}
-        {% for e in history[room].events %}
-          {% if e['type'] == 'patch' %}
-            <div class="msg {{ 'from-dev' if room == 'dev' else 'from-pm' }}">
-              <div class="diff">{{ e['text'] }}</div>
-              <div class="timestamp">{{ room }} • patch</div>
+        {% for item in history[room].timeline %}
+          {% if item['kind']=='msg' %}
+            <div class="msg {% if item['role']=='you' %}from-user{% elif room=='dev' %}from-dev{% else %}from-pm{% endif %}">
+              {{ item['text'] }}
+              <div class="timestamp">{{ item['role'] or room }} • earlier</div>
             </div>
-          {% elif e['type'] in ['error','log'] %}
-            <div class="msg {{ 'from-dev' if room == 'dev' else 'from-pm' }}">
-              {{ e['text'] }}
-              <div class="timestamp">{{ room }} • {{ e['type'] }}</div>
-            </div>
+          {% elif item['kind']=='evt' %}
+            {% if item['type'] == 'patch' %}
+              <div class="msg {{ 'from-dev' if room == 'dev' else 'from-pm' }}">
+                <div class="diff">{{ item['text'] }}</div>
+                <div class="timestamp">{{ room }} • patch</div>
+              </div>
+            {% elif item['type'] in ['error','log','done'] %}
+              <div class="msg {{ 'from-dev' if room == 'dev' else 'from-pm' }}">
+                {{ item['text'] }}
+                <div class="timestamp">{{ room }} • {{ item['type'] }}</div>
+              </div>
+            {% endif %}
           {% endif %}
         {% endfor %}
       </div>
