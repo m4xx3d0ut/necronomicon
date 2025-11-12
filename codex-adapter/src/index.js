@@ -7,6 +7,7 @@ import { EOL } from 'node:os';
 
 const PORT = process.env.PORT || 8787;
 const REPO_ROOT = process.env.REPO_ROOT || process.cwd();
+const CODEX_BIN = process.env.CODEX_BIN || 'codex';
 
 function json(res, status, data) {
   const body = JSON.stringify(data);
@@ -91,7 +92,10 @@ class TaskManager {
 
     // Default: try Codex CLI
     const argv = ['exec', '--json', command];
-    const proc = spawn('codex', argv, { cwd: workdir, env: process.env });
+    const env = { ...process.env };
+    // pass through API key if provided
+    if (process.env.CODEX_API_KEY) env.CODEX_API_KEY = process.env.CODEX_API_KEY;
+    const proc = spawn(CODEX_BIN, argv, { cwd: workdir, env });
     task.proc = proc;
 
     proc.stdout.setEncoding('utf8');
@@ -121,7 +125,7 @@ class TaskManager {
     });
 
     proc.on('error', (err) => {
-      push({ type: 'error', message: String(err.message || err) });
+      push({ type: 'error', message: `codex spawn failed: ${String(err.message || err)}. Set CODEX_BIN or install the CLI.` });
       push({ type: 'done' });
     });
     proc.on('exit', (code) => {
@@ -151,6 +155,19 @@ const server = http.createServer((req, res) => {
     return json(res, 200, { status: 'ok' });
   }
 
+  if (req.method === 'GET' && url.pathname === '/codex/version') {
+    const proc = spawn(CODEX_BIN, ['--version']);
+    let out = '';
+    proc.stdout.on('data', (c) => (out += String(c)));
+    proc.stderr.on('data', (c) => (out += String(c)));
+    proc.on('error', (e) => json(res, 500, { error: `spawn failed: ${String(e.message || e)}` }));
+    proc.on('exit', (code) => {
+      if (code && code !== 0) return json(res, 500, { error: out.trim() || `exit ${code}` });
+      json(res, 200, { version: out.trim() || 'unknown' });
+    });
+    return;
+  }
+
   // Start task
   if (req.method === 'POST' && url.pathname === '/codex/tasks') {
     let buf = '';
@@ -160,6 +177,7 @@ const server = http.createServer((req, res) => {
       const command = String(body.command || '').trim();
       const cwd = body.cwd || '';
       if (!command) return json(res, 422, { error: 'command required' });
+      if (!command.startsWith('/')) return json(res, 422, { error: 'command must start with /' });
       const id = tasks.create({ command, cwd });
       json(res, 200, { id });
     });
