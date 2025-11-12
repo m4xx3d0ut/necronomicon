@@ -288,12 +288,26 @@ async def _startup():
                 if last:
                     import re
 
-                    m = re.search(r"\[task:(\d+)\]", last["message"])  # type: ignore[index]
+                    m = re.search(
+                        r"\[task:(\d+)\].*?(done|completed|ok)\b",
+                        last["message"],  # type: ignore[index]
+                        re.I,
+                    )
                     if m:
                         token_id = int(m.group(1))
                 # Or use active task id hint
                 active_id = token_id or _get("pm", "pm_active_task")
                 row = cur.fetchone()
+                if not active_id and not token_id:
+                    # Stricter ack: ignore ambiguous done
+                    await _publish_event(
+                        "pm",
+                        {
+                            "type": "log",
+                            "text": "orchestrator: ignored done (no [task:N] ack)",
+                        },
+                    )
+                    continue
                 if active_id:
                     try:
                         _set_status(int(active_id), "done")
@@ -433,7 +447,12 @@ async def ui_tasks(request: Request) -> HTMLResponse:
     room = request.path_params.get("room", "pm")
     from .db import list_tasks as _list
 
+    filt = (request.query_params.get("filter") or "all").lower()
     tasks = _list(room)
+    if filt == "pending":
+        tasks = [t for t in tasks if t["status"] in ("todo", "retry", "in_progress")]
+    elif filt == "failed":
+        tasks = [t for t in tasks if t["status"] == "failed"]
     # progress
     total = len(tasks)
     done = len([t for t in tasks if t["status"] == "done"])

@@ -12,12 +12,24 @@
     </div>
   </div>
   <div class="messages" style="height:auto;">
+    <form hx-get="/ui/tasks/pm" hx-target="#tasks-pm" hx-swap="innerHTML" style="display:flex; gap:8px; align-items:center;">
+      <label style="font-size:12px; color:var(--color-muted);">Filter</label>
+      <select name="filter" class="icon-btn" onchange="this.form.requestSubmit()">
+        <option value="all">All</option>
+        <option value="pending">Pending</option>
+        <option value="failed">Failed</option>
+      </select>
+    </form>
     {% if tasks|length == 0 %}
       <div class="msg">No tasks. Upload a Markdown spec to start.</div>
     {% else %}
       {% for t in tasks %}
         <div class="msg" style="display:flex; flex-direction:column; gap:6px;">
-          <div><strong>[{{ t['seq'] }}]</strong> {{ t['title'] }}</div>
+          <div><strong>[{{ t['seq'] }}]</strong> {{ t['title'] }}
+            {% if t['status']=='in_progress' %}
+            <span class="chip" style="margin-left:6px;"><span class="dot"></span> running…</span>
+            {% endif %}
+          </div>
           <div class="timestamp">{{ t['status'] }}{% if t['retry_count'] %} • retry {{ t['retry_count'] }}{% endif %}{% if t['last_error'] %} • {{ t['last_error'] }}{% endif %}</div>
           {% if t['last_output'] %}
           <details class="tool">
@@ -35,6 +47,11 @@
               <input type="hidden" name="task_id" value="{{ t['id'] }}" />
               <input type="hidden" name="action" value="retry" />
               <button class="icon-btn" type="submit">Retry</button>
+            </form>
+            <form hx-post="/ui/task/status" hx-swap="none">
+              <input type="hidden" name="task_id" value="{{ t['id'] }}" />
+              <input type="hidden" name="action" value="failed" />
+              <button class="icon-btn" type="submit">Mark Failed</button>
             </form>
           </div>
         </div>

@@ -28,3 +28,10 @@
 {"ts": "2025-11-12T03:24:10.765356+00:00", "room": "dev", "role": "you", "message": "hello"}
 {"ts": "2025-11-12T03:26:21.473402+00:00", "room": "dev", "role": "pm-agent", "message": "implement feature X"}
 {"ts": "2025-11-12T03:26:21.598581+00:00", "room": "dev", "role": "you", "message": "hello"}
+{"ts": "2025-11-12T03:57:34.431759+00:00", "room": "dev", "role": "pm-agent", "message": "implement feature X"}
+{"ts": "2025-11-12T03:57:34.453961+00:00", "room": "dev", "role": "pm-agent", "message": "[task:1] Task A"}
+{"ts": "2025-11-12T03:57:34.561237+00:00", "room": "dev", "role": "you", "message": "hello"}
+{"ts": "2025-11-12T04:05:40.015839+00:00", "room": "dev", "role": "pm-agent", "message": "implement feature X"}
+{"ts": "2025-11-12T04:05:40.037697+00:00", "room": "dev", "role": "pm-agent", "message": "[task:3] Task A"}
+{"ts": "2025-11-12T04:05:40.040199+00:00", "room": "dev", "role": "pm-agent", "message": "Reminder: when you finish, include '[task:3] done' in your reply."}
+{"ts": "2025-11-12T04:05:40.146486+00:00", "room": "dev", "role": "you", "message": "hello"}

@@ -1,0 +1,7 @@
+{% extends "base.html" %}
+{% block content %}
+<main style="padding:16px;">
+  <div id="tasks-pm" hx-get="/ui/tasks/pm" hx-trigger="load, every 5s" hx-swap="innerHTML"></div>
+  <div style="margin-top:8px; font-size:12px; color:var(--color-muted);">Auto-refreshes every 5 seconds.</div>
+</main>
+{% endblock %}

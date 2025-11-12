@@ -82,6 +82,11 @@ async def next_and_dispatch(enqueue_message, room: str) -> Optional[int]:
     set_setting(room, "pm_active_task", str(t["id"]))
     # Prefix instruction with task id for clarity
     await enqueue_message("dev", f"[task:{t['id']}] {t['detail']}", role="pm-agent")
+    await enqueue_message(
+        "dev",
+        f"Reminder: when you finish, include '[task:{t['id']}] done' in your reply.",
+        role="pm-agent",
+    )
     return t["id"]
 
 
@@ -92,6 +97,11 @@ async def dispatch_task_by_id(enqueue_message, room: str, task_id: int) -> None:
     set_task_status(task_id, "in_progress")
     set_setting(room, "pm_active_task", str(task_id))
     await enqueue_message("dev", f"[task:{task_id}] {row['detail']}", role="pm-agent")
+    await enqueue_message(
+        "dev",
+        f"Reminder: when you finish, include '[task:{task_id}] done' in your reply.",
+        role="pm-agent",
+    )
 
 
 async def final_summary(enqueue_message, room: str) -> None:
