@@ -31,6 +31,16 @@
   color: var(--color-muted);
 }
 
+/* Active pane header highlights */
+#pane-left.active-left .pane-header {
+  outline: 2px solid var(--color-accent, var(--color-primary));
+  box-shadow: 0 0 0 2px rgba(0,0,0,.25) inset;
+}
+#pane-right.active-right .pane-header {
+  outline: 2px solid var(--color-secondary);
+  box-shadow: 0 0 0 2px rgba(0,0,0,.25) inset;
+}
+
 /* Header logo: double size and remove any visible background edge */
 .brand-logo {
   width: 48px;

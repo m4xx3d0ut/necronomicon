@@ -157,6 +157,7 @@ function loadPane(side, room){
   if (side === 'left') { if (window.htmx) htmx.ajax('GET', `/ui/pane/${room}`, { target: '#pane-left', swap: 'innerHTML' }); __left = room; localStorage.setItem('pane.left', room); }
   else { if (window.htmx) htmx.ajax('GET', `/ui/pane/${room}`, { target: '#pane-right', swap: 'innerHTML' }); __right = room; localStorage.setItem('pane.right', room); }
   markActiveCards();
+  markActivePanes();
 }
 
 // Restore last selection after load
@@ -166,6 +167,7 @@ window.addEventListener('DOMContentLoaded', () => {
   if (lsLeft && lsLeft !== __left) loadPane('left', lsLeft);
   if (lsRight && lsRight !== __right) loadPane('right', lsRight);
   markActiveCards();
+  markActivePanes();
 });
 
 // Re-mark cards after agents list swaps
@@ -173,8 +175,16 @@ document.body.addEventListener('htmx:afterSwap', (e) => {
   try {
     const tgt = e.detail && e.detail.target;
     if (tgt && tgt.id === 'agents-list') markActiveCards();
+    if (tgt && (tgt.id === 'pane-left' || tgt.id === 'pane-right')) markActivePanes();
   } catch {}
 });
+
+function markActivePanes(){
+  const L = document.getElementById('pane-left');
+  const R = document.getElementById('pane-right');
+  if (L) { L.classList.add('active-left'); }
+  if (R) { R.classList.add('active-right'); }
+}
 
 // Hover actions for files already handled via CSS; provide stubs
 window.newDevAgent = function (path) {
