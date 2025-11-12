@@ -213,6 +213,14 @@ const server = http.createServer((req, res) => {
       const cwd = body.cwd || '';
       if (!command) return json(res, 422, { error: 'command required' });
       if (!command.startsWith('/')) return json(res, 422, { error: 'command must start with /' });
+      const verb = command.split(/\s+/, 1)[0];
+      const allow = (process.env.ADAPTER_ALLOW_COMMANDS || '/open,/apply')
+        .split(',').map(s => s.trim()).filter(Boolean);
+      const deny = (process.env.ADAPTER_DENY_COMMANDS || '')
+        .split(',').map(s => s.trim()).filter(Boolean);
+      if ((allow.length && !allow.includes(verb)) || (deny.length && deny.includes(verb))) {
+        return json(res, 403, { error: `command not allowed: ${verb}` });
+      }
       const id = tasks.create({ command, cwd });
       json(res, 200, { id });
     });

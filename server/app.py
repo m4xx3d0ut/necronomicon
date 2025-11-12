@@ -1,6 +1,7 @@
 from __future__ import annotations
 
 import asyncio
+import base64
 import json
 import os
 from datetime import UTC, datetime
@@ -380,3 +381,40 @@ async def ui_set_provider(request: Request) -> HTMLResponse:
 
 
 app.add_route("/ui/provider/{room}", ui_set_provider, methods=["POST"])
+
+
+async def ui_login_form(request: Request) -> HTMLResponse:
+    return TEMPLATES.TemplateResponse(
+        request,
+        "login.html",
+        {"error": False},
+    )
+
+
+async def ui_login(request: Request) -> HTMLResponse:
+    user = os.getenv("BASIC_AUTH_USER")
+    pw = os.getenv("BASIC_AUTH_PASS")
+    form = await request.form()
+    u = str(form.get("username", ""))
+    p = str(form.get("password", ""))
+    if user and pw and u == user and p == pw:
+        token = base64.b64encode(f"{u}:{p}".encode("utf-8")).decode("utf-8")
+        resp = HTMLResponse(
+            "<meta http-equiv='refresh' content='0;url=/'>", status_code=200
+        )
+        resp.set_cookie("session", token, httponly=True)
+        return resp
+    return TEMPLATES.TemplateResponse(request, "login.html", {"error": True})
+
+
+async def ui_logout(request: Request) -> HTMLResponse:
+    resp = HTMLResponse(
+        "<meta http-equiv='refresh' content='0;url=/'>", status_code=200
+    )
+    resp.delete_cookie("session")
+    return resp
+
+
+app.add_route("/login", ui_login_form, methods=["GET"])
+app.add_route("/login", ui_login, methods=["POST"])
+app.add_route("/logout", ui_logout, methods=["POST"])

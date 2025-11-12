@@ -23,6 +23,8 @@
       {% endif %}
       <div style="margin-left:auto; display:flex; gap:8px; align-items:center;">
         <a class="icon-btn" href="/ui/mockups/">Mockups</a>
+        <form action="/logout" method="post"><button class="icon-btn" type="submit">Logout</button></form>
+        <a class="icon-btn" href="/login">Login</a>
       </div>
     </header>
     {% block content %}{% endblock %}

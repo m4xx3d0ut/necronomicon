@@ -25,11 +25,24 @@ class BasicAuthMiddleware:
             return await self.app(scope, receive, send)
 
         request = Request(scope, receive=receive)
-        # Allow health and static without auth
-        if request.url.path.startswith("/health") or request.url.path.startswith(
-            "/static"
+        # Allow health, static, and login without auth
+        if (
+            request.url.path.startswith("/health")
+            or request.url.path.startswith("/static")
+            or request.url.path.startswith("/login")
         ):
             return await self.app(scope, receive, send)
+
+        # cookie session support
+        sess = request.cookies.get("session")
+        if sess:
+            try:
+                raw = base64.b64decode(sess).decode("utf-8")
+                supplied_user, supplied_pw = raw.split(":", 1)
+                if supplied_user == user and supplied_pw == pw:
+                    return await self.app(scope, receive, send)
+            except Exception:
+                pass
 
         auth = request.headers.get("authorization", "")
         if not auth.lower().startswith("basic "):

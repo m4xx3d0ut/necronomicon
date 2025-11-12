@@ -1,0 +1,16 @@
+{% extends "base.html" %}
+{% block content %}
+<div style="display:flex; justify-content:center; align-items:flex-start; height: calc(100vh - 56px); padding-top:48px;">
+  <form method="post" action="/login" style="background:#1e1e1e; border:1px solid var(--color-outline); border-radius:12px; padding:20px; min-width:320px; display:flex; flex-direction:column; gap:10px;">
+    <h3 style="margin:0 0 8px 0;">Sign In</h3>
+    {% if error %}
+    <div class="toast" style="position:static;">Invalid credentials</div>
+    {% endif %}
+    <label>Username</label>
+    <input name="username" class="input" />
+    <label>Password</label>
+    <input type="password" name="password" class="input" />
+    <button class="btn" type="submit">Login</button>
+    <div style="font-size:12px; color:var(--color-muted);">Protected by basic-auth (env configured)</div>
+  </form>
+{% endblock %}
