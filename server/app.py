@@ -691,7 +691,13 @@ async def ui_admin(request: Request) -> HTMLResponse:
     # pm settings
     pm_max_retry = _get_setting("pm", "pm_max_retry") or os.getenv("PM_MAX_RETRY", "2")
     pm_task_counts = _tasks_counts("pm")
-    pm_failed = _failed_tasks("pm", limit=5)
+    try:
+        failed_page = int(request.query_params.get("failed_page", "1"))
+    except ValueError:
+        failed_page = 1
+    page_size = 5
+    offset = max(0, (failed_page - 1) * page_size)
+    pm_failed = _failed_tasks("pm", limit=page_size, offset=offset)
     adapter_status = {"up": False, "version": None}
     try:
         import httpx  # type: ignore
@@ -717,6 +723,9 @@ async def ui_admin(request: Request) -> HTMLResponse:
             "pm_task_counts": pm_task_counts,
             "pm_failed": pm_failed,
             "webhook_on": bool(os.getenv("WEBHOOK_URL")),
+            "failed_page": failed_page,
+            "has_prev": failed_page > 1,
+            "has_next": (pm_task_counts.get("failed", 0) > (offset + len(pm_failed))),
         },
     )
 

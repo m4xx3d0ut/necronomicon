@@ -39,3 +39,15 @@
 {"ts": "2025-11-12T04:25:31.486392+00:00", "room": "dev", "role": "pm-agent", "message": "[task:5] Task A"}
 {"ts": "2025-11-12T04:25:31.489244+00:00", "room": "dev", "role": "pm-agent", "message": "Reminder: when you finish, include '[task:5] done' in your reply."}
 {"ts": "2025-11-12T04:25:31.783848+00:00", "room": "dev", "role": "you", "message": "hello"}
+{"ts": "2025-11-12T04:30:25.653605+00:00", "room": "dev", "role": "pm-agent", "message": "implement feature X"}
+{"ts": "2025-11-12T04:30:25.679713+00:00", "room": "dev", "role": "pm-agent", "message": "[task:7] Task A"}
+{"ts": "2025-11-12T04:30:25.682386+00:00", "room": "dev", "role": "pm-agent", "message": "Reminder: when you finish, include '[task:7] done' in your reply."}
+{"ts": "2025-11-12T04:30:25.804846+00:00", "room": "dev", "role": "you", "message": "hello"}
+{"ts": "2025-11-12T04:35:00.775571+00:00", "room": "dev", "role": "pm-agent", "message": "implement feature X"}
+{"ts": "2025-11-12T04:35:00.798978+00:00", "room": "dev", "role": "pm-agent", "message": "[task:9] Task A"}
+{"ts": "2025-11-12T04:35:00.801570+00:00", "room": "dev", "role": "pm-agent", "message": "Reminder: when you finish, include '[task:9] done' in your reply."}
+{"ts": "2025-11-12T04:35:00.923093+00:00", "room": "dev", "role": "you", "message": "hello"}
+{"ts": "2025-11-12T04:39:39.578914+00:00", "room": "dev", "role": "pm-agent", "message": "implement feature X"}
+{"ts": "2025-11-12T04:39:39.608718+00:00", "room": "dev", "role": "pm-agent", "message": "[task:11] Task A"}
+{"ts": "2025-11-12T04:39:39.611897+00:00", "room": "dev", "role": "pm-agent", "message": "Reminder: when you finish, include '[task:11] done' in your reply."}
+{"ts": "2025-11-12T04:39:39.739110+00:00", "room": "dev", "role": "you", "message": "hello"}

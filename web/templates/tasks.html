@@ -1,7 +1,7 @@
 <div class="pane" style="margin: 8px;">
   <div class="pane-header" style="display:flex; justify-content:space-between; align-items:center;">
     <strong>Tasks</strong>
-    <form hx-post="/ui/task/dispatch" hx-swap="none">
+    <form hx-post="/ui/task/dispatch" hx-swap="none" hx-on:htmx:afterRequest="showToast('Dispatched next task')">
       <button class="icon-btn" type="submit">Dispatch next</button>
     </form>
   </div>
@@ -38,23 +38,23 @@
           </details>
           {% endif %}
           <div style="display:flex; gap:6px;">
-            <form hx-post="/ui/task/status" hx-swap="none">
+            <form hx-post="/ui/task/status" hx-swap="none" hx-on:htmx:afterRequest="showToast('Marked done')">
               <input type="hidden" name="task_id" value="{{ t['id'] }}" />
               <input type="hidden" name="action" value="done" />
               <button class="icon-btn" type="submit">Mark Done</button>
             </form>
-            <form hx-post="/ui/task/status" hx-swap="none">
+            <form hx-post="/ui/task/status" hx-swap="none" hx-on:htmx:afterRequest="showToast('Set to retry')">
               <input type="hidden" name="task_id" value="{{ t['id'] }}" />
               <input type="hidden" name="action" value="retry" />
               <button class="icon-btn" type="submit">Retry</button>
             </form>
-            <form hx-post="/ui/task/status" hx-swap="none" onsubmit="return confirm('Mark this task as failed?')">
+            <form hx-post="/ui/task/status" hx-swap="none" hx-on:htmx:afterRequest="showToast('Marked failed')" onsubmit="return confirm('Mark this task as failed?')">
               <input type="hidden" name="task_id" value="{{ t['id'] }}" />
               <input type="hidden" name="action" value="failed" />
               <button class="icon-btn" type="submit">Mark Failed</button>
             </form>
             {% if t['status'] in ['failed','done'] %}
-            <form hx-post="/ui/task/status" hx-swap="none">
+            <form hx-post="/ui/task/status" hx-swap="none" hx-on:htmx:afterRequest="showToast('Reopened')">
               <input type="hidden" name="task_id" value="{{ t['id'] }}" />
               <input type="hidden" name="action" value="todo" />
               <button class="icon-btn" type="submit">Reopen</button>

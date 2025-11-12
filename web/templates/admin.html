@@ -31,21 +31,23 @@
       {% endfor %}
     </tbody>
   </table>
-  <div style="margin-top:12px; display:flex; gap:8px; align-items:center;">
+  <div style="margin-top:12px; display:flex; gap:8px; align-items:center; flex-wrap:wrap;">
     <div class="chip">PM Tasks: pending {{ pm_task_counts.todo + pm_task_counts.retry + pm_task_counts.in_progress }}, done {{ pm_task_counts.done }}, failed {{ pm_task_counts.failed }}</div>
-    <form hx-post="/ui/tasks/clear/pm" hx-swap="none" onsubmit="return confirm('Clear ALL PM tasks?')">
+    <form hx-post="/ui/tasks/clear/pm" hx-swap="none" hx-on:htmx:afterRequest="showToast('Cleared PM tasks')" onsubmit="return confirm('Clear ALL PM tasks?')">
       <button class="icon-btn" type="submit">Clear PM Tasks</button>
     </form>
-    <form hx-post="/ui/tasks/reopen_latest/pm" hx-swap="none">
+    <form hx-post="/ui/tasks/reopen_latest/pm" hx-swap="none" hx-on:htmx:afterRequest="showToast('Reopened latest failed task')">
       <button class="icon-btn" type="submit">Reopen Latest Failed</button>
     </form>
-    <form hx-post="/ui/tasks/reopen_failed/pm" hx-swap="none" onsubmit="return confirm('Reopen ALL failed tasks to todo?')">
+    <form hx-post="/ui/tasks/reopen_failed/pm" hx-swap="none" hx-on:htmx:afterRequest="showToast('Reopened all failed tasks')" onsubmit="return confirm('Reopen ALL failed tasks to todo?')">
       <button class="icon-btn" type="submit">Reopen All Failed</button>
     </form>
     {% if webhook_on %}
     <div class="chip"><span class="dot"></span> Webhook: On</div>
     {% endif %}
-    <a class="icon-btn" href="/ui/tasks/pm/export?filter=all">Export CSV</a>
+    <a class="icon-btn" href="/ui/tasks/pm/export?filter=all">Export CSV (All)</a>
+    <a class="icon-btn" href="/ui/tasks/pm/export?filter=pending">Export CSV (Pending)</a>
+    <a class="icon-btn" href="/ui/tasks/pm/export?filter=failed">Export CSV (Failed)</a>
   </div>
   {% if pm_failed and pm_failed|length > 0 %}
   <div style="margin-top:8px;">
@@ -62,17 +64,27 @@
           <td>{{ ft['id'] }}</td>
           <td>{{ ft['seq'] }}</td>
           <td>{{ ft['title'] }}</td>
-          <td>
-            <form hx-post="/ui/task/status" hx-swap="none">
+          <td style="display:flex; gap:8px; align-items:center;">
+            <form hx-post="/ui/task/status" hx-swap="none" hx-on:htmx:afterRequest="showToast('Task reopened')">
               <input type="hidden" name="task_id" value="{{ ft['id'] }}" />
               <input type="hidden" name="action" value="todo" />
               <button class="icon-btn" type="submit">Reopen</button>
             </form>
+            <a class="icon-btn" href="/ui/task/output/{{ ft['id'] }}">Download Output</a>
           </td>
         </tr>
-        {% endfor %}
+      {% endfor %}
       </tbody>
     </table>
+    <div style="margin-top:6px; display:flex; gap:8px; align-items:center;">
+      {% if has_prev %}
+      <a class="icon-btn" href="/admin?failed_page={{ failed_page - 1 }}">Prev</a>
+      {% endif %}
+      {% if has_next %}
+      <a class="icon-btn" href="/admin?failed_page={{ failed_page + 1 }}">Next</a>
+      {% endif %}
+      <span style="font-size:12px; color:var(--color-muted);">Page {{ failed_page }}</span>
+    </div>
   </div>
   {% endif %}
 </main>

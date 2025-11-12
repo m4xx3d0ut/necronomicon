@@ -313,14 +313,14 @@ def tasks_counts(room: str) -> dict:
     return out
 
 
-def failed_tasks(room: str, limit: int = 5) -> List[sqlite3.Row]:
+def failed_tasks(room: str, limit: int = 5, offset: int = 0) -> List[sqlite3.Row]:
     cx = _get_conn()
     cur = cx.execute(
         (
             "SELECT id, seq, title, status FROM tasks "
-            "WHERE room=? AND status='failed' ORDER BY updated_ts DESC LIMIT ?"
+            "WHERE room=? AND status='failed' ORDER BY updated_ts DESC LIMIT ? OFFSET ?"
         ),
-        (room, limit),
+        (room, limit, offset),
     )
     return cur.fetchall()
 
@@ -362,3 +362,12 @@ def inc_task_retry(task_id: int) -> int:
     cx.commit()
     cur = cx.execute("SELECT retry_count FROM tasks WHERE id=?", (task_id,))
     return int(cur.fetchone()[0])
+
+
+def get_task_output(task_id: int) -> Optional[str]:
+    cx = _get_conn()
+    cur = cx.execute("SELECT last_output FROM tasks WHERE id=?", (task_id,))
+    row = cur.fetchone()
+    if not row:
+        return None
+    return row[0]
