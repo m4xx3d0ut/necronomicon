@@ -18,11 +18,14 @@ from starlette.templating import Jinja2Templates
 
 from .broker import broadcast
 from .codex_client import get_codex_client
+from .db import add_event, add_message, init_db, recent_events, recent_messages
 from .fs import list_tree, read_snippet
 from .providers import default_provider
 
 TRANSCRIPTS_DIR = Path("agents/transcripts")
 TRANSCRIPTS_DIR.mkdir(parents=True, exist_ok=True)
+init_db()
+init_db()
 
 
 async def health(request: Request) -> JSONResponse:
@@ -83,6 +86,19 @@ def _append_transcript(room: str, record: dict) -> None:
         f.write(json.dumps(record, ensure_ascii=False) + "\n")
 
 
+async def _publish_event(room: str, evt: dict) -> None:
+    etype = evt.get("type")
+    if etype and etype != "token":
+        text = evt.get("text")
+        if not isinstance(text, str):
+            try:
+                text = json.dumps(evt)
+            except Exception:
+                text = str(evt)
+        add_event(room, etype, text)
+    await broadcast.publish(room, evt)
+
+
 async def _enqueue_message(room: str, message: str, role: str = "user") -> None:
     rec = {
         "ts": datetime.utcnow().isoformat(),
@@ -91,6 +107,7 @@ async def _enqueue_message(room: str, message: str, role: str = "user") -> None:
         "message": message,
     }
     _append_transcript(room, rec)
+    add_message(room, role, message)
 
     if message.strip().startswith("/"):
         client = get_codex_client()
@@ -99,10 +116,10 @@ async def _enqueue_message(room: str, message: str, role: str = "user") -> None:
             try:
                 task_id = await client.start_task(message, room)
                 async for evt in client.stream_events(task_id):
-                    if evt.get("type") in {"token", "done", "error", "log"}:
-                        await broadcast.publish(room, evt)
+                    if evt.get("type") in {"token", "done", "error", "log", "patch"}:
+                        await _publish_event(room, evt)
                     else:
-                        await broadcast.publish(room, {"type": "log", "data": evt})
+                        await _publish_event(room, {"type": "log", "data": evt})
             except Exception as e:  # pragma: no cover
                 await broadcast.publish(room, {"type": "error", "text": str(e)})
 
@@ -112,8 +129,8 @@ async def _enqueue_message(room: str, message: str, role: str = "user") -> None:
 
         async def _run_echo() -> None:
             async for tok in provider.stream(message):
-                await broadcast.publish(room, {"type": "token", "text": tok})
-            await broadcast.publish(room, {"type": "done"})
+                await _publish_event(room, {"type": "token", "text": tok})
+            await _publish_event(room, {"type": "done"})
 
         asyncio.create_task(_run_echo())
 
@@ -147,7 +164,17 @@ TEMPLATES = Jinja2Templates(directory="web/templates")
 
 
 async def ui_index(request: Request) -> HTMLResponse:
-    return TEMPLATES.TemplateResponse(request, "index.html", {"rooms": ["pm", "dev"]})
+    rooms = ["pm", "dev"]
+    history = {
+        room: {
+            "messages": recent_messages(room, limit=20),
+            "events": recent_events(room, limit=50),
+        }
+        for room in rooms
+    }
+    return TEMPLATES.TemplateResponse(
+        request, "index.html", {"rooms": rooms, "history": history}
+    )
 
 
 async def ui_send(request: Request) -> HTMLResponse:

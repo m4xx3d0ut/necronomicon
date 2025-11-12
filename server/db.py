@@ -1,0 +1,93 @@
+from __future__ import annotations
+
+import os
+import sqlite3
+from datetime import datetime, timezone
+from pathlib import Path
+from typing import List, Optional
+
+DB_PATH = Path(os.getenv("DB_PATH", "var/data.db"))
+DB_PATH.parent.mkdir(parents=True, exist_ok=True)
+
+_conn: Optional[sqlite3.Connection] = None
+
+
+def _get_conn() -> sqlite3.Connection:
+    global _conn
+    if _conn is None:
+        _conn = sqlite3.connect(DB_PATH, check_same_thread=False)
+        _conn.row_factory = sqlite3.Row
+    return _conn
+
+
+def init_db() -> None:
+    cx = _get_conn()
+    cx.execute(
+        """
+        CREATE TABLE IF NOT EXISTS messages(
+          id INTEGER PRIMARY KEY AUTOINCREMENT,
+          ts TEXT NOT NULL,
+          room TEXT NOT NULL,
+          role TEXT NOT NULL,
+          message TEXT NOT NULL
+        )
+        """
+    )
+    cx.execute(
+        """
+        CREATE TABLE IF NOT EXISTS events(
+          id INTEGER PRIMARY KEY AUTOINCREMENT,
+          ts TEXT NOT NULL,
+          room TEXT NOT NULL,
+          type TEXT NOT NULL,
+          text TEXT
+        )
+        """
+    )
+    cx.commit()
+
+
+def now_iso() -> str:
+    return datetime.now(timezone.utc).isoformat()
+
+
+def add_message(room: str, role: str, message: str) -> None:
+    cx = _get_conn()
+    cx.execute(
+        "INSERT INTO messages(ts, room, role, message) VALUES(?,?,?,?)",
+        (now_iso(), room, role, message),
+    )
+    cx.commit()
+
+
+def add_event(room: str, type_: str, text: Optional[str]) -> None:
+    cx = _get_conn()
+    cx.execute(
+        "INSERT INTO events(ts, room, type, text) VALUES(?,?,?,?)",
+        (now_iso(), room, type_, text),
+    )
+    cx.commit()
+
+
+def recent_messages(room: str, limit: int = 50) -> List[sqlite3.Row]:
+    cx = _get_conn()
+    cur = cx.execute(
+        (
+            "SELECT ts, room, role, message FROM messages "
+            "WHERE room=? ORDER BY id DESC LIMIT ?"
+        ),
+        (room, limit),
+    )
+    return list(reversed(cur.fetchall()))
+
+
+def recent_events(room: str, limit: int = 50) -> List[sqlite3.Row]:
+    cx = _get_conn()
+    cur = cx.execute(
+        (
+            "SELECT ts, room, type, text FROM events "
+            "WHERE room=? ORDER BY id DESC LIMIT ?"
+        ),
+        (room, limit),
+    )
+    return list(reversed(cur.fetchall()))

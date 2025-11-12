@@ -22,7 +22,25 @@
         <div style="color:#8f8f8f; font-size:12px;">Room: {{ room }}</div>
       </div>
       <div class="messages" id="msgs-{{ room }}">
-        <!-- Messages will be appended here -->
+        {% for m in history[room].messages %}
+          <div class="msg {% if m['role']=='you' %}from-user{% elif room=='dev' %}from-dev{% else %}from-pm{% endif %}">
+            {{ m['message'] }}
+            <div class="timestamp">{{ m['role'] }} • past</div>
+          </div>
+        {% endfor %}
+        {% for e in history[room].events %}
+          {% if e['type'] == 'patch' %}
+            <div class="msg {{ 'from-dev' if room == 'dev' else 'from-pm' }}">
+              <div class="diff">{{ e['text'] }}</div>
+              <div class="timestamp">{{ room }} • patch</div>
+            </div>
+          {% elif e['type'] in ['error','log'] %}
+            <div class="msg {{ 'from-dev' if room == 'dev' else 'from-pm' }}">
+              {{ e['text'] }}
+              <div class="timestamp">{{ room }} • {{ e['type'] }}</div>
+            </div>
+          {% endif %}
+        {% endfor %}
       </div>
       <div class="input-bar">
         <form hx-post="/ui/send/{{ room }}" hx-target="#msgs-{{ room }}" hx-swap="beforeend" style="display:flex; gap:8px; width:100%;">
