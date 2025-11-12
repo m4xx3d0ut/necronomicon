@@ -17,6 +17,7 @@
   </aside>
   <main class="content">
     {% for room in rooms %}
+    <div id="pane-{{ 'left' if loop.index0 == 0 else 'right' }}">
     <section class="pane" id="pane-{{ room }}">
       <div class="pane-header">
         <div class="tabs"><div class="tab active">{{ room|upper }} Agent</div>
@@ -87,6 +88,7 @@
         </form>
       </div>
     </section>
+    </div>
     {% endfor %}
   </main>
 </div>

@@ -713,8 +713,8 @@ async def ui_agents_add(request: Request) -> HTMLResponse:
     from .db import add_agent as _add_agent
 
     room = _add_agent(kind=kind, room=None, label=label, path=path)
-    # return refreshed list
-    return await ui_agents_list(request)
+    # return JSON so client can decide how to refresh
+    return JSONResponse({"room": room, "kind": kind, "label": label, "path": path})
 
 
 app.add_route("/ui/agents", ui_agents_list, methods=["GET"])

@@ -92,8 +92,13 @@ window.agentAddMenu = function () {
   el.querySelector('#agent-form').onsubmit = async (e) => {
     e.preventDefault();
     const fd = new FormData(e.target);
-    await fetch('/ui/agents/add', { method: 'POST', body: fd });
+    const resp = await fetch('/ui/agents/add', { method: 'POST', body: fd });
+    let data = null; try { data = await resp.json(); } catch {}
     if (window.htmx) { htmx.ajax('GET', '/ui/agents', { target: '#agents-list', swap: 'innerHTML' }); }
+    if (data && data.room) {
+      const side = (data.kind === 'pm') ? 'left' : 'right';
+      loadPane(side, data.room);
+    }
     el.remove();
   };
 };
@@ -109,18 +114,38 @@ window.toggleSinglePane = function (room) {
 
 let __left = 'pm';
 let __right = 'dev';
+let __pairPending = null;
+let __pairTimer = null;
 document.addEventListener('click', (e) => {
   const card = e.target.closest('.agent-card');
   if (!card) return;
   const room = card.getAttribute('data-room');
-  const targetId = (room === __left || room === __right) ? null : (!__left || __left === room ? 'pane-left' : (!__right || __right === room ? 'pane-right' : (Math.random() < .5 ? 'pane-left' : 'pane-right')));
-  if (targetId) {
-    if (window.htmx) {
-      htmx.ajax('GET', `/ui/pane/${room}`, { target: `#${targetId}`, swap: 'innerHTML' });
+  // Pairing behavior: first click -> show in Right; second click within timeout -> shift right to left, load second in right
+  const LOAD_TIMEOUT_MS = 1200;
+  const loadLeft = (r) => { if (window.htmx) htmx.ajax('GET', `/ui/pane/${r}`, { target: '#pane-left', swap: 'innerHTML' }); __left = r; };
+  const loadRight = (r) => { if (window.htmx) htmx.ajax('GET', `/ui/pane/${r}`, { target: '#pane-right', swap: 'innerHTML' }); __right = r; };
+  if (!__pairPending) {
+    __pairPending = room;
+    if (__pairTimer) clearTimeout(__pairTimer);
+    __pairTimer = setTimeout(() => { __pairPending = null; }, LOAD_TIMEOUT_MS);
+    loadRight(room);
+  } else {
+    if (__pairTimer) { clearTimeout(__pairTimer); __pairTimer = null; }
+    if (__pairPending !== room) {
+      loadLeft(__right);
+      loadRight(room);
+    } else {
+      loadRight(room);
     }
-    if (targetId === 'pane-left') __left = room; else __right = room;
+    __pairPending = null;
   }
 });
+
+// Helpers for external calls
+function loadPane(side, room){
+  if (side === 'left') { if (window.htmx) htmx.ajax('GET', `/ui/pane/${room}`, { target: '#pane-left', swap: 'innerHTML' }); __left = room; }
+  else { if (window.htmx) htmx.ajax('GET', `/ui/pane/${room}`, { target: '#pane-right', swap: 'innerHTML' }); __right = room; }
+}
 
 // Hover actions for files already handled via CSS; provide stubs
 window.newDevAgent = function (path) {
