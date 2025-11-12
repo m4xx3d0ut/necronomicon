@@ -18,6 +18,19 @@
 /* File list hover actions */
 .file-row:hover .file-actions { opacity: 1 !important; }
 
+/* Agent card active markers */
+.agent-card { position: relative; }
+.agent-card.is-left { border-left: 3px solid var(--color-accent, var(--color-primary)); }
+.agent-card.is-right { border-right: 3px solid var(--color-secondary); }
+.agent-card.is-left::after,
+.agent-card.is-right::after {
+  content: attr(data-side);
+  position: absolute;
+  top: 6px; right: 8px;
+  font-size: 10px;
+  color: var(--color-muted);
+}
+
 /* Header logo: double size and remove any visible background edge */
 .brand-logo {
   width: 48px;

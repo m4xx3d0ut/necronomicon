@@ -116,6 +116,15 @@ let __left = 'pm';
 let __right = 'dev';
 let __pairPending = null;
 let __pairTimer = null;
+
+function markActiveCards() {
+  document.querySelectorAll('.agent-card').forEach((el) => {
+    const r = el.getAttribute('data-room');
+    el.classList.toggle('is-left', r === __left);
+    el.classList.toggle('is-right', r === __right);
+    if (r === __left) el.setAttribute('data-side', 'L'); else if (r === __right) el.setAttribute('data-side', 'R'); else el.removeAttribute('data-side');
+  });
+}
 document.addEventListener('click', (e) => {
   const card = e.target.closest('.agent-card');
   if (!card) return;
@@ -129,6 +138,7 @@ document.addEventListener('click', (e) => {
     if (__pairTimer) clearTimeout(__pairTimer);
     __pairTimer = setTimeout(() => { __pairPending = null; }, LOAD_TIMEOUT_MS);
     loadRight(room);
+    showToast('Choose a second agent…');
   } else {
     if (__pairTimer) { clearTimeout(__pairTimer); __pairTimer = null; }
     if (__pairPending !== room) {
@@ -139,13 +149,32 @@ document.addEventListener('click', (e) => {
     }
     __pairPending = null;
   }
+  markActiveCards();
 });
 
 // Helpers for external calls
 function loadPane(side, room){
-  if (side === 'left') { if (window.htmx) htmx.ajax('GET', `/ui/pane/${room}`, { target: '#pane-left', swap: 'innerHTML' }); __left = room; }
-  else { if (window.htmx) htmx.ajax('GET', `/ui/pane/${room}`, { target: '#pane-right', swap: 'innerHTML' }); __right = room; }
+  if (side === 'left') { if (window.htmx) htmx.ajax('GET', `/ui/pane/${room}`, { target: '#pane-left', swap: 'innerHTML' }); __left = room; localStorage.setItem('pane.left', room); }
+  else { if (window.htmx) htmx.ajax('GET', `/ui/pane/${room}`, { target: '#pane-right', swap: 'innerHTML' }); __right = room; localStorage.setItem('pane.right', room); }
+  markActiveCards();
 }
+
+// Restore last selection after load
+window.addEventListener('DOMContentLoaded', () => {
+  const lsLeft = localStorage.getItem('pane.left');
+  const lsRight = localStorage.getItem('pane.right');
+  if (lsLeft && lsLeft !== __left) loadPane('left', lsLeft);
+  if (lsRight && lsRight !== __right) loadPane('right', lsRight);
+  markActiveCards();
+});
+
+// Re-mark cards after agents list swaps
+document.body.addEventListener('htmx:afterSwap', (e) => {
+  try {
+    const tgt = e.detail && e.detail.target;
+    if (tgt && tgt.id === 'agents-list') markActiveCards();
+  } catch {}
+});
 
 // Hover actions for files already handled via CSS; provide stubs
 window.newDevAgent = function (path) {
