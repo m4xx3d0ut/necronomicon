@@ -11,6 +11,7 @@ from starlette.applications import Starlette
 from starlette.requests import Request
 from starlette.responses import JSONResponse, StreamingResponse
 from starlette.routing import Route
+from starlette.staticfiles import StaticFiles
 
 from .broker import broadcast
 from .codex_client import get_codex_client
@@ -119,3 +120,7 @@ routes = [
 ]
 
 app = Starlette(debug=os.getenv("DEBUG", "0") == "1", routes=routes)
+if Path("web/mockups").exists():
+    app.mount(
+        "/ui/mockups", StaticFiles(directory="web/mockups", html=True), name="mockups"
+    )

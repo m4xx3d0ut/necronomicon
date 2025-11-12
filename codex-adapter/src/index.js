@@ -1,5 +1,7 @@
 import http from 'node:http';
 import { spawn } from 'node:child_process';
+import fs from 'node:fs/promises';
+import path from 'node:path';
 import { randomUUID } from 'node:crypto';
 import { EOL } from 'node:os';
 
@@ -32,15 +34,42 @@ class TaskManager {
     this.tasks.set(id, task);
 
     const workdir = cwd ? new URL(cwd, 'file://' + REPO_ROOT + '/').pathname : REPO_ROOT;
-    // Prefer codex CLI; fallback to echo simulation if not found
-    const argv = ['exec', '--json', command];
-    const proc = spawn('codex', argv, { cwd: workdir, env: process.env });
-    task.proc = proc;
-
     const push = (evt) => {
       buffer.push(evt);
       for (const fn of subscribers) fn(evt);
     };
+
+    // Offline fallback: /open <path> reads a file and streams chunks as tokens
+    if (command.startsWith('/open ')) {
+      const target = command.slice(6).trim();
+      const abs = path.resolve(workdir, target);
+      if (!abs.startsWith(path.resolve(workdir))) {
+        push({ type: 'error', message: 'path escapes repo root' });
+        push({ type: 'done' });
+        return id;
+      }
+      (async () => {
+        try {
+          const text = await fs.readFile(abs, 'utf8');
+          // Stream by lines for readability
+          const lines = text.split(/\r?\n/);
+          for (const line of lines) {
+            push({ type: 'token', text: line + '\n' });
+            await new Promise((r) => setTimeout(r, 0));
+          }
+        } catch (err) {
+          push({ type: 'error', message: String(err && err.message || err) });
+        } finally {
+          push({ type: 'done' });
+        }
+      })();
+      return id;
+    }
+
+    // Default: try Codex CLI
+    const argv = ['exec', '--json', command];
+    const proc = spawn('codex', argv, { cwd: workdir, env: process.env });
+    task.proc = proc;
 
     proc.stdout.setEncoding('utf8');
     let stdoutBuf = '';
