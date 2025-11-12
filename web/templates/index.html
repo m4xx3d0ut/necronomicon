@@ -24,8 +24,8 @@
       <div class="messages" id="msgs-{{ room }}">
         <div style="display:flex; gap:8px; margin-bottom:8px;">
           <form hx-get="/ui/history/{{ room }}/messages" hx-target="#msgs-{{ room }}" hx-swap="afterbegin" hx-include="#mcount-{{ room }}">
-            <input type="hidden" id="mcount-{{ room }}" name="skip" value="0" />
-            <button class="icon-btn" type="submit">Load older</button>
+            <input type="hidden" id="mcount-{{ room }}" name="skip" value="{{ history[room].timeline|length }}" />
+            <button id="btn-more-{{ room }}" class="icon-btn" type="submit" {% if counts[room] - history[room].timeline|length <= 0 %}disabled{% endif %}>Load older (<span id="remaining-{{ room }}">{{ counts[room] - history[room].timeline|length }}</span>)</button>
           </form>
           <form hx-post="/ui/clear/{{ room }}" hx-target="#msgs-{{ room }}" hx-swap="innerHTML">
             <button class="icon-btn" type="submit" onclick="return confirm('Clear history for {{ room }}?')">Clear</button>

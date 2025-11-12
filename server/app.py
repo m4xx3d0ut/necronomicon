@@ -25,6 +25,7 @@ from .db import (
     init_db,
     recent_timeline,
     timeline_chunk,
+    timeline_count,
 )
 from .fs import list_tree, read_snippet
 from .providers import default_provider
@@ -186,8 +187,9 @@ TEMPLATES.env.filters["time_hm"] = _filter_time_hm
 async def ui_index(request: Request) -> HTMLResponse:
     rooms = ["pm", "dev"]
     history = {room: {"timeline": recent_timeline(room, limit=100)} for room in rooms}
+    counts = {room: timeline_count(room) for room in rooms}
     return TEMPLATES.TemplateResponse(
-        request, "index.html", {"rooms": rooms, "history": history}
+        request, "index.html", {"rooms": rooms, "history": history, "counts": counts}
     )
 
 
@@ -253,8 +255,12 @@ async def ui_history_messages(request: Request) -> HTMLResponse:
     except ValueError:
         skip = 0
     chunk = timeline_chunk(room, skip=skip, limit=20)
+    total = timeline_count(room)
+    remaining = max(total - (skip + len(chunk)), 0)
     return TEMPLATES.TemplateResponse(
-        request, "_timeline.html", {"timeline": chunk, "room": room, "skip": skip}
+        request,
+        "_timeline.html",
+        {"timeline": chunk, "room": room, "skip": skip, "remaining": remaining},
     )
 
 

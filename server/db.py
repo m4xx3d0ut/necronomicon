@@ -153,3 +153,17 @@ def timeline_chunk(room: str, skip: int, limit: int = 50) -> List[sqlite3.Row]:
     )
     rows = cur.fetchall()
     return list(reversed(rows))
+
+
+def timeline_count(room: str) -> int:
+    cx = _get_conn()
+    cur = cx.execute(
+        (
+            "SELECT ("
+            " (SELECT COUNT(1) FROM messages WHERE room=?) +"
+            " (SELECT COUNT(1) FROM events WHERE room=?)"
+            ")"
+        ),
+        (room, room),
+    )
+    return int(cur.fetchone()[0])
