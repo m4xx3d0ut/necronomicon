@@ -220,6 +220,8 @@ async def _startup():
             if evt.get("type") == "done" and (_get("pm", "pm_active") == "1"):
                 # mark first in_progress as done and dispatch next
                 from .db import _get_conn
+                from .db import last_message as _last_msg
+                from .db import set_task_output as _set_out
 
                 cx = _get_conn()
                 cur = cx.execute(
@@ -229,20 +231,35 @@ async def _startup():
                     ),
                     ("pm",),
                 )
-                # Prefer explicit active task id if present
-                active_id = _get("pm", "pm_active_task")
+                # Prefer explicit id from last Dev message token [task:N]
+                last = _last_msg("dev")
+                token_id = None
+                if last:
+                    import re
+
+                    m = re.search(r"\[task:(\d+)\]", last["message"])  # type: ignore[index]
+                    if m:
+                        token_id = int(m.group(1))
+                # Or use active task id hint
+                active_id = token_id or _get("pm", "pm_active_task")
                 row = cur.fetchone()
                 if active_id:
                     try:
                         _set_status(int(active_id), "done")
+                        if last:
+                            _set_out(int(active_id), last["message"])  # type: ignore[index]
                     except Exception:
                         if row:
                             _set_status(row[0], "done")
+                            if last:
+                                _set_out(row[0], last["message"])  # type: ignore[index]
                 elif row:
                     _set_status(row[0], "done")
-                    nxt = await pm_next_and_dispatch(_enqueue_message, "pm")
-                    if nxt is None:
-                        await pm_final_summary(_enqueue_message, "pm")
+                    if last:
+                        _set_out(row[0], last["message"])  # type: ignore[index]
+                nxt = await pm_next_and_dispatch(_enqueue_message, "pm")
+                if nxt is None:
+                    await pm_final_summary(_enqueue_message, "pm")
 
     asyncio.create_task(_watch())
 
@@ -361,8 +378,13 @@ async def ui_tasks(request: Request) -> HTMLResponse:
     from .db import list_tasks as _list
 
     tasks = _list(room)
+    # progress
+    total = len(tasks)
+    done = len([t for t in tasks if t["status"] == "done"])
     return TEMPLATES.TemplateResponse(
-        request, "tasks.html", {"tasks": tasks, "room": room}
+        request,
+        "tasks.html",
+        {"tasks": tasks, "room": room, "total": total, "done": done},
     )
 
 

@@ -65,11 +65,17 @@ def init_db() -> None:
           detail TEXT NOT NULL,
           status TEXT NOT NULL,
           last_error TEXT,
+          last_output TEXT,
           created_ts TEXT NOT NULL,
           updated_ts TEXT NOT NULL
         )
         """
     )
+    # best-effort schema upgrade for last_output
+    try:
+        cx.execute("ALTER TABLE tasks ADD COLUMN last_output TEXT")
+    except Exception:
+        pass
     cx.commit()
 
 
@@ -294,3 +300,12 @@ def last_message(room: str) -> Optional[sqlite3.Row]:
         (room,),
     )
     return cur.fetchone()
+
+
+def set_task_output(task_id: int, output: str) -> None:
+    cx = _get_conn()
+    cx.execute(
+        "UPDATE tasks SET last_output=?, updated_ts=? WHERE id=?",
+        (output, now_iso(), task_id),
+    )
+    cx.commit()

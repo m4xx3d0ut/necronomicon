@@ -5,6 +5,12 @@
       <button class="icon-btn" type="submit">Dispatch next</button>
     </form>
   </div>
+  <div style="padding:10px;">
+    <div style="font-size:12px; color:var(--color-muted); margin-bottom:6px;">Progress {{ done }}/{{ total }}</div>
+    <div style="height:8px; background:#222; border-radius:6px; border:1px solid var(--color-outline); overflow:hidden;">
+      <div style="height:100%; background: var(--color-primary); width: {{ (100*done/total)|int if total>0 else 0 }}%;"></div>
+    </div>
+  </div>
   <div class="messages" style="height:auto;">
     {% if tasks|length == 0 %}
       <div class="msg">No tasks. Upload a Markdown spec to start.</div>
@@ -13,6 +19,9 @@
         <div class="msg" style="display:flex; flex-direction:column; gap:6px;">
           <div><strong>[{{ t['seq'] }}]</strong> {{ t['title'] }}</div>
           <div class="timestamp">{{ t['status'] }}{% if t['last_error'] %} • {{ t['last_error'] }}{% endif %}</div>
+          {% if t['last_output'] %}
+          <div class="diff" style="white-space:pre-wrap;">{{ t['last_output'] }}</div>
+          {% endif %}
           <div style="display:flex; gap:6px;">
             <form hx-post="/ui/task/status" hx-swap="none">
               <input type="hidden" name="task_id" value="{{ t['id'] }}" />
