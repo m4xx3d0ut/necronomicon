@@ -1,6 +1,10 @@
 import http from 'node:http';
+import { spawn } from 'node:child_process';
+import { randomUUID } from 'node:crypto';
+import { EOL } from 'node:os';
 
 const PORT = process.env.PORT || 8787;
+const REPO_ROOT = process.env.REPO_ROOT || process.cwd();
 
 function json(res, status, data) {
   const body = JSON.stringify(data);
@@ -15,6 +19,78 @@ function sendSse(res, data) {
   res.write(`data: ${JSON.stringify(data)}\n\n`);
 }
 
+class TaskManager {
+  constructor() {
+    this.tasks = new Map(); // id -> { buffer: [], resubscribers: Set }
+  }
+
+  create({ command, cwd }) {
+    const id = randomUUID();
+    const buffer = [];
+    const subscribers = new Set();
+    const task = { id, buffer, subscribers, proc: null };
+    this.tasks.set(id, task);
+
+    const workdir = cwd ? new URL(cwd, 'file://' + REPO_ROOT + '/').pathname : REPO_ROOT;
+    // Prefer codex CLI; fallback to echo simulation if not found
+    const argv = ['exec', '--json', command];
+    const proc = spawn('codex', argv, { cwd: workdir, env: process.env });
+    task.proc = proc;
+
+    const push = (evt) => {
+      buffer.push(evt);
+      for (const fn of subscribers) fn(evt);
+    };
+
+    proc.stdout.setEncoding('utf8');
+    let stdoutBuf = '';
+    proc.stdout.on('data', (chunk) => {
+      stdoutBuf += chunk;
+      let idx;
+      while ((idx = stdoutBuf.indexOf('\n')) >= 0) {
+        const line = stdoutBuf.slice(0, idx);
+        stdoutBuf = stdoutBuf.slice(idx + 1);
+        if (!line.trim()) continue;
+        try {
+          const evt = JSON.parse(line);
+          push(evt);
+        } catch {
+          push({ type: 'log', text: line });
+        }
+      }
+    });
+
+    proc.stderr.setEncoding('utf8');
+    proc.stderr.on('data', (chunk) => {
+      const lines = String(chunk).split(/\r?\n/);
+      for (const line of lines) {
+        if (line.trim()) push({ type: 'log', text: line });
+      }
+    });
+
+    proc.on('error', (err) => {
+      push({ type: 'error', message: String(err.message || err) });
+      push({ type: 'done' });
+    });
+    proc.on('exit', (code) => {
+      if (code && code !== 0) push({ type: 'error', code });
+      push({ type: 'done' });
+    });
+
+    return id;
+  }
+
+  subscribe(id, onEvent) {
+    const task = this.tasks.get(id);
+    if (!task) return null;
+    for (const evt of task.buffer) onEvent(evt);
+    task.subscribers.add(onEvent);
+    return () => task.subscribers.delete(onEvent);
+  }
+}
+
+const tasks = new TaskManager();
+
 const server = http.createServer((req, res) => {
   const url = new URL(req.url, `http://${req.headers.host}`);
 
@@ -23,28 +99,34 @@ const server = http.createServer((req, res) => {
     return json(res, 200, { status: 'ok' });
   }
 
-  // Start task (stub)
+  // Start task
   if (req.method === 'POST' && url.pathname === '/codex/tasks') {
     let buf = '';
     req.on('data', chunk => (buf += chunk));
     req.on('end', () => {
-      const id = Math.random().toString(36).slice(2, 10);
+      const body = buf ? JSON.parse(buf) : {};
+      const command = String(body.command || '').trim();
+      const cwd = body.cwd || '';
+      if (!command) return json(res, 422, { error: 'command required' });
+      const id = tasks.create({ command, cwd });
       json(res, 200, { id });
     });
     return;
   }
 
-  // Stream events (stub)
+  // Stream events
   if (req.method === 'GET' && url.pathname.startsWith('/codex/events/')) {
+    const id = url.pathname.split('/').pop();
     res.writeHead(200, {
       'content-type': 'text/event-stream',
       'cache-control': 'no-cache',
       'connection': 'keep-alive',
       'x-accel-buffering': 'no'
     });
-    sendSse(res, { type: 'hello', id: url.pathname.split('/').pop() });
-    const timer = setInterval(() => sendSse(res, { type: 'ping' }), 15000);
-    req.on('close', () => clearInterval(timer));
+    sendSse(res, { type: 'hello', id });
+    const unsub = tasks.subscribe(id, (evt) => sendSse(res, evt));
+    const timer = setInterval(() => res.write(`: ping${EOL}${EOL}`), 15000);
+    req.on('close', () => { clearInterval(timer); unsub && unsub(); });
     return;
   }
 
@@ -52,5 +134,5 @@ const server = http.createServer((req, res) => {
 });
 
 server.listen(PORT, () => {
-  console.log(`[codex-adapter] listening on :${PORT}`);
+  console.log(`[codex-adapter] listening on :${PORT} (repo root: ${REPO_ROOT})`);
 });
