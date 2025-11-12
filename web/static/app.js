@@ -5,7 +5,10 @@
   rooms.forEach((room) => {
     const target = document.getElementById(`msgs-${room}`);
     if (!target) return;
-    const es = new EventSource(`/events/${room}`);
+    let es = new EventSource(`/events/${room}`);
+    es.onerror = () => {
+      showToast(`Connection lost for ${room}, retrying…`);
+    };
     es.onmessage = (ev) => {
       try {
         const data = JSON.parse(ev.data);

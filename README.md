@@ -40,3 +40,14 @@ Folder Map
 - `web/` HTMX templates + static CSS/JS; mockups under `/ui/mockups`.
 - `tests/` pytest (httpx-based) with broker-level assertions.
 - `infra/` docker-compose.
+
+Operations
+- Enable Real Apply safely:
+  - App: `APPLY_REAL=1`; Adapter: `ADAPTER_ALLOW_REAL_APPLY=1`, set `CODEX_BIN`/`CODEX_API_KEY`.
+  - Restrict commands with `ADAPTER_ALLOW_COMMANDS` and/or `ADAPTER_DENY_COMMANDS` (verbs like `/open`, `/apply`).
+  - Adapter enforces `REPO_ROOT` as the only working directory.
+- Health:
+  - Adapter badge uses a fast `GET /codex/version` probe; see header chips.
+  - App health: `GET /health`.
+- Auth:
+  - Set `BASIC_AUTH_USER`/`BASIC_AUTH_PASS` and use `/login` for a cookie session.
