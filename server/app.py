@@ -12,6 +12,9 @@ from starlette.requests import Request
 from starlette.responses import JSONResponse, StreamingResponse
 from starlette.routing import Route
 
+from .broker import broadcast
+from .providers import default_provider
+
 TRANSCRIPTS_DIR = Path("agents/transcripts")
 TRANSCRIPTS_DIR.mkdir(parents=True, exist_ok=True)
 
@@ -39,7 +42,16 @@ async def chat_send(request: Request) -> JSONResponse:
         "message": message,
     }
     _append_transcript(room, rec)
-    # In MVP, model streaming happens via /events; here we just persist input
+    # Kick off background generation using default provider -> broker
+    provider = default_provider()
+
+    async def _run():
+        async for tok in provider.stream(message):
+            await broadcast.publish(room, {"type": "token", "text": tok})
+        await broadcast.publish(room, {"type": "done"})
+
+    asyncio.create_task(_run())
+    # Return immediately; events will stream to listeners
     return JSONResponse({"queued": True, "room": room})
 
 
@@ -50,13 +62,12 @@ async def sse_events(request: Request) -> StreamingResponse:
     async def event_gen() -> AsyncIterator[bytes]:
         # Initial hello event
         yield _sse_data({"type": "hello", "room": room}).encode()
-        if once:
-            return
-        # Heartbeats every 15s to keep connection alive
+        # Then stream room events
         try:
-            while True:
-                await asyncio.sleep(15)
-                yield b": ping\n\n"  # comment line as SSE heartbeat
+            async for evt in broadcast.stream(room):
+                yield _sse_data(evt).encode()
+                if once:
+                    return
         except asyncio.CancelledError:
             return
 
