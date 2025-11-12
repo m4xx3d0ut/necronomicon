@@ -60,6 +60,29 @@
 function appendPatchBubble(container, room, patchText) {
   const div = document.createElement("div");
   div.className = `msg ${room === "dev" ? "from-dev" : "from-pm"}`;
+  const toolbar = document.createElement("div");
+  toolbar.style.display = "flex";
+  toolbar.style.gap = "8px";
+  toolbar.style.marginBottom = "6px";
+  const btnCopy = document.createElement("button");
+  btnCopy.className = "icon-btn";
+  btnCopy.type = "button";
+  btnCopy.textContent = "Copy";
+  btnCopy.onclick = async () => {
+    try { await navigator.clipboard.writeText(patchText); showToast("Patch copied"); } catch {}
+  };
+  const btnApply = document.createElement("button");
+  btnApply.className = "icon-btn";
+  btnApply.type = "button";
+  btnApply.textContent = "Apply (simulate)";
+  btnApply.onclick = async () => {
+    const fd = new FormData();
+    fd.append("patch", patchText);
+    await fetch(`/ui/apply/${room}`, { method: 'POST', body: fd });
+    showToast("Simulated apply queued");
+  };
+  toolbar.append(btnCopy, btnApply);
+  div.appendChild(toolbar);
   const pre = document.createElement("div");
   pre.className = "diff";
   pre.append(...renderDiffLines(patchText));

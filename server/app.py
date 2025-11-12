@@ -257,11 +257,8 @@ async def ui_history_messages(request: Request) -> HTMLResponse:
     chunk = timeline_chunk(room, skip=skip, limit=20)
     total = timeline_count(room)
     remaining = max(total - (skip + len(chunk)), 0)
-    return TEMPLATES.TemplateResponse(
-        request,
-        "_timeline.html",
-        {"timeline": chunk, "room": room, "skip": skip, "remaining": remaining},
-    )
+    context = {"timeline": chunk, "room": room, "skip": skip, "remaining": remaining}
+    return TEMPLATES.TemplateResponse(request, "_timeline.html", context)
 
 
 async def ui_clear(request: Request) -> HTMLResponse:
@@ -272,3 +269,41 @@ async def ui_clear(request: Request) -> HTMLResponse:
 
 app.add_route("/ui/history/{room}/messages", ui_history_messages, methods=["GET"])
 app.add_route("/ui/clear/{room}", ui_clear, methods=["POST"])
+
+
+async def ui_apply(request: Request) -> HTMLResponse:
+    room = request.path_params.get("room", "default")
+    form = await request.form()
+    patch = str(form.get("patch", ""))
+    # Safety: limit size and simulate apply by publishing events; do not call adapter
+    if not patch or len(patch) > 50000:
+        return HTMLResponse("", status_code=400)
+    await _publish_event(room, {"type": "patch", "text": patch})
+    added = sum(
+        1
+        for line in patch.splitlines()
+        if line.startswith("+") and not line.startswith("+++")
+    )
+    deleted = sum(
+        1
+        for line in patch.splitlines()
+        if line.startswith("-") and not line.startswith("---")
+    )
+    files = sum(
+        1
+        for line in patch.splitlines()
+        if line.startswith("*** ")
+        and ("Add File:" in line or "Update File:" in line or "Delete File:" in line)
+    )
+    await _publish_event(
+        room,
+        {
+            "type": "log",
+            "text": f"simulate apply (UI): {files} files, +{added}/-{deleted} lines",
+        },
+    )
+    await _publish_event(room, {"type": "done"})
+    return HTMLResponse("", status_code=204)
+
+
+app.add_route("/ui/apply/{room}", ui_apply, methods=["POST"])
