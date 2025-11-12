@@ -20,7 +20,10 @@
           <div><strong>[{{ t['seq'] }}]</strong> {{ t['title'] }}</div>
           <div class="timestamp">{{ t['status'] }}{% if t['retry_count'] %} • retry {{ t['retry_count'] }}{% endif %}{% if t['last_error'] %} • {{ t['last_error'] }}{% endif %}</div>
           {% if t['last_output'] %}
-          <div class="diff" style="white-space:pre-wrap;">{{ t['last_output'] }}</div>
+          <details class="tool">
+            <summary>View last output</summary>
+            <pre class="diff" style="white-space:pre-wrap;">{{ t['last_output'] }}</pre>
+          </details>
           {% endif %}
           <div style="display:flex; gap:6px;">
             <form hx-post="/ui/task/status" hx-swap="none">

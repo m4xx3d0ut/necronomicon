@@ -614,6 +614,8 @@ async def ui_admin(request: Request) -> HTMLResponse:
         room: (_get_setting(room, "provider") or os.getenv("PROVIDER", "echo")).lower()
         for room in rooms
     }
+    # pm settings
+    pm_max_retry = _get_setting("pm", "pm_max_retry") or os.getenv("PM_MAX_RETRY", "2")
     adapter_status = {"up": False, "version": None}
     try:
         import httpx  # type: ignore
@@ -635,8 +637,27 @@ async def ui_admin(request: Request) -> HTMLResponse:
             "providers": providers,
             "real_apply_enabled": os.getenv("APPLY_REAL", "0") == "1",
             "adapter_status": adapter_status,
+            "pm_max_retry": pm_max_retry,
         },
     )
 
 
 app.add_route("/admin", ui_admin, methods=["GET"])
+
+
+async def ui_pm_settings(request: Request) -> HTMLResponse:
+    form = await request.form()
+    v = str(form.get("pm_max_retry", "2")).strip()
+    try:
+        n = int(v)
+        if n < 0 or n > 10:
+            raise ValueError
+    except Exception:
+        return HTMLResponse("", status_code=400)
+    from .db import set_setting as _set_setting
+
+    _set_setting("pm", "pm_max_retry", str(n))
+    return HTMLResponse("", status_code=204)
+
+
+app.add_route("/ui/pm/settings", ui_pm_settings, methods=["POST"])
