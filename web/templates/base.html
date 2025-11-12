@@ -16,6 +16,11 @@
       {% else %}
       <div class="chip">Apply: Sim</div>
       {% endif %}
+      {% if adapter_status and adapter_status.up %}
+      <div class="chip"><span class="dot"></span> Adapter: Up {{ adapter_status.version }}</div>
+      {% else %}
+      <div class="chip" style="border-color:#7f1d1d;color:#fca5a5;background:#1f0f0f">Adapter: Down</div>
+      {% endif %}
       <div style="margin-left:auto; display:flex; gap:8px; align-items:center;">
         <a class="icon-btn" href="/ui/mockups/">Mockups</a>
       </div>

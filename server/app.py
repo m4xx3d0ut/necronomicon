@@ -203,6 +203,26 @@ async def ui_index(request: Request) -> HTMLResponse:
     rooms = ["pm", "dev"]
     history = {room: {"timeline": recent_timeline(room, limit=100)} for room in rooms}
     counts = {room: timeline_count(room) for room in rooms}
+    # current provider per room
+    from .db import get_setting as _get_setting
+
+    providers = {
+        room: (_get_setting(room, "provider") or os.getenv("PROVIDER", "echo")).lower()
+        for room in rooms
+    }
+    # adapter status (fast, best-effort)
+    adapter_status = {"up": False, "version": None}
+    try:
+        import httpx  # type: ignore
+
+        base = os.getenv("CODEX_ADAPTER_URL", "http://localhost:8787").rstrip("/")
+        with httpx.Client(timeout=0.3) as c:
+            r = c.get(f"{base}/codex/version")
+            if r.status_code == 200:
+                adapter_status["up"] = True
+                adapter_status["version"] = r.json().get("version")
+    except Exception:
+        adapter_status = {"up": False, "version": None}
     return TEMPLATES.TemplateResponse(
         request,
         "index.html",
@@ -211,6 +231,8 @@ async def ui_index(request: Request) -> HTMLResponse:
             "history": history,
             "counts": counts,
             "real_apply_enabled": os.getenv("APPLY_REAL", "0") == "1",
+            "providers": providers,
+            "adapter_status": adapter_status,
         },
     )
 
