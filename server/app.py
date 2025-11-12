@@ -29,7 +29,7 @@ from .db import (
 )
 from .fs import list_tree, read_snippet
 from .pm_agent import PMAgent
-from .providers import default_provider
+from .providers import get_provider
 
 TRANSCRIPTS_DIR = Path("agents/transcripts")
 TRANSCRIPTS_DIR.mkdir(parents=True, exist_ok=True)
@@ -142,7 +142,7 @@ async def _enqueue_message(room: str, message: str, role: str = "user") -> None:
 
         asyncio.create_task(_run_codex())
     else:
-        provider = default_provider()
+        provider = get_provider()
 
         async def _run_echo() -> None:
             async for tok in provider.stream(message):
@@ -198,7 +198,14 @@ async def ui_index(request: Request) -> HTMLResponse:
     history = {room: {"timeline": recent_timeline(room, limit=100)} for room in rooms}
     counts = {room: timeline_count(room) for room in rooms}
     return TEMPLATES.TemplateResponse(
-        request, "index.html", {"rooms": rooms, "history": history, "counts": counts}
+        request,
+        "index.html",
+        {
+            "rooms": rooms,
+            "history": history,
+            "counts": counts,
+            "real_apply_enabled": os.getenv("APPLY_REAL", "0") == "1",
+        },
     )
 
 

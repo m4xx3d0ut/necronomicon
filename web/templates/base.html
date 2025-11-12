@@ -11,6 +11,11 @@
     <header class="app-bar">
       <div class="app-title">Core Dev/PM Chat</div>
       <div class="chip"><span class="dot"></span> HTMX + Starlette</div>
+      {% if real_apply_enabled %}
+      <div class="chip" style="border-color:#7f1d1d;color:#fca5a5;background:#1f0f0f">Apply: Real</div>
+      {% else %}
+      <div class="chip">Apply: Sim</div>
+      {% endif %}
       <div style="margin-left:auto; display:flex; gap:8px; align-items:center;">
         <a class="icon-btn" href="/ui/mockups/">Mockups</a>
       </div>
