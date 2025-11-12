@@ -8,6 +8,8 @@ from pathlib import Path
 from typing import AsyncIterator
 
 from starlette.applications import Starlette
+from starlette.middleware import Middleware
+from starlette.middleware.cors import CORSMiddleware
 from starlette.requests import Request
 from starlette.responses import HTMLResponse, JSONResponse, StreamingResponse
 from starlette.routing import Route
@@ -121,8 +123,19 @@ routes = [
     Route("/chat/{room}", chat_send, methods=["POST"]),
     Route("/events/{room}", sse_events, methods=["GET"]),
 ]
+middlewares = [
+    Middleware(
+        CORSMiddleware,
+        allow_origins=os.getenv("CORS_ALLOW_ORIGINS", "*").split(","),
+        allow_methods=["*"],
+        allow_headers=["*"],
+        allow_credentials=False,
+    )
+]
 
-app = Starlette(debug=os.getenv("DEBUG", "0") == "1", routes=routes)
+app = Starlette(
+    debug=os.getenv("DEBUG", "0") == "1", routes=routes, middleware=middlewares
+)
 if Path("web/mockups").exists():
     app.mount(
         "/ui/mockups", StaticFiles(directory="web/mockups", html=True), name="mockups"
@@ -184,3 +197,9 @@ async def ui_snippet(request: Request) -> HTMLResponse:
 
 app.add_route("/ui/tree", ui_tree, methods=["GET"])
 app.add_route("/ui/snippet", ui_snippet, methods=["GET"])
+
+# Custom security middlewares loaded after routes to keep things simple
+from .security import BasicAuthMiddleware, RateLimitMiddleware  # noqa: E402
+
+app.add_middleware(BasicAuthMiddleware)
+app.add_middleware(RateLimitMiddleware)
