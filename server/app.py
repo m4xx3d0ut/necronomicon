@@ -13,6 +13,7 @@ from starlette.responses import JSONResponse, StreamingResponse
 from starlette.routing import Route
 
 from .broker import broadcast
+from .codex_client import get_codex_client
 from .providers import default_provider
 
 TRANSCRIPTS_DIR = Path("agents/transcripts")
@@ -42,15 +43,34 @@ async def chat_send(request: Request) -> JSONResponse:
         "message": message,
     }
     _append_transcript(room, rec)
-    # Kick off background generation using default provider -> broker
-    provider = default_provider()
 
-    async def _run():
-        async for tok in provider.stream(message):
-            await broadcast.publish(room, {"type": "token", "text": tok})
-        await broadcast.publish(room, {"type": "done"})
+    if message.strip().startswith("/"):
+        # Route slash commands to codex-adapter
+        client = get_codex_client()
 
-    asyncio.create_task(_run())
+        async def _run_codex() -> None:
+            try:
+                task_id = await client.start_task(message, room)
+                async for evt in client.stream_events(task_id):
+                    # Normalize a couple of generic fields to our event schema
+                    if evt.get("type") in {"token", "done", "error", "log"}:
+                        await broadcast.publish(room, evt)
+                    else:
+                        await broadcast.publish(room, {"type": "log", "data": evt})
+            except Exception as e:  # pragma: no cover
+                await broadcast.publish(room, {"type": "error", "text": str(e)})
+
+        asyncio.create_task(_run_codex())
+    else:
+        # Kick off background generation using default provider -> broker
+        provider = default_provider()
+
+        async def _run_echo():
+            async for tok in provider.stream(message):
+                await broadcast.publish(room, {"type": "token", "text": tok})
+            await broadcast.publish(room, {"type": "done"})
+
+        asyncio.create_task(_run_echo())
     # Return immediately; events will stream to listeners
     return JSONResponse({"queued": True, "room": room})
 
