@@ -1,0 +1,18 @@
+<ul class="tree">
+  {% for path, is_dir in items %}
+    <li>
+      {% if is_dir %}
+        <details>
+          <summary>{{ path }}</summary>
+          <div hx-get="/ui/tree?rel={{ path|urlencode }}" hx-trigger="revealed" hx-swap="outerHTML"></div>
+        </details>
+      {% else %}
+        <div style="display:flex; align-items:center; gap:8px;">
+          <span>{{ path }}</span>
+          <button class="icon-btn" hx-get="/ui/snippet?path={{ path|urlencode }}&room=pm" hx-swap="none">To PM</button>
+          <button class="icon-btn" hx-get="/ui/snippet?path={{ path|urlencode }}&room=dev" hx-swap="none">To Dev</button>
+        </div>
+      {% endif %}
+    </li>
+  {% endfor %}
+</ul>

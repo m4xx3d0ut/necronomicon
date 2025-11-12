@@ -1,6 +1,7 @@
 // Minimal SSE client that appends tokens to message panes
 (() => {
   const rooms = ["pm", "dev"]; // match server rendering
+  const current = new Map(); // room -> {el, text}
   rooms.forEach((room) => {
     const target = document.getElementById(`msgs-${room}`);
     if (!target) return;
@@ -9,9 +10,12 @@
       try {
         const data = JSON.parse(ev.data);
         if (data.type === "token") {
-          appendAgentBubble(target, room, data.text);
+          appendOrGrowBubble(target, room, data.text);
         } else if (data.type === "error") {
-          appendAgentBubble(target, room, `Error: ${data.text || data.message}`, true);
+          appendOrGrowBubble(target, room, `Error: ${data.text || data.message}`, true);
+          current.delete(room);
+        } else if (data.type === "done") {
+          current.delete(room);
         }
       } catch {
         // ignore
@@ -19,12 +23,19 @@
     };
   });
 
-  function appendAgentBubble(container, room, text, isError) {
-    const div = document.createElement("div");
-    div.className = `msg ${room === "dev" ? "from-dev" : "from-pm"}`;
-    if (isError) div.style.borderColor = "var(--color-error)";
-    div.innerHTML = `${escapeHtml(text)}<div class=timestamp>${room} • now</div>`;
-    container.appendChild(div);
+  function appendOrGrowBubble(container, room, text, isError) {
+    const existing = current.get(room);
+    if (!existing) {
+      const div = document.createElement("div");
+      div.className = `msg ${room === "dev" ? "from-dev" : "from-pm"}`;
+      if (isError) div.style.borderColor = "var(--color-error)";
+      div.innerHTML = `<span class=content></span><div class=timestamp>${room} • now</div>`;
+      container.appendChild(div);
+      current.set(room, { el: div, text: "" });
+    }
+    const entry = current.get(room);
+    entry.text += text;
+    entry.el.querySelector(".content").innerHTML = escapeHtml(entry.text);
     container.scrollTop = container.scrollHeight;
   }
 

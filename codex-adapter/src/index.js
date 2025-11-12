@@ -66,6 +66,29 @@ class TaskManager {
       return id;
     }
 
+    // Offline simulated apply: /apply <unified diff or patch text>
+    if (command.startsWith('/apply ')) {
+      const patch = command.slice(7);
+      (async () => {
+        try {
+          const lines = patch.split(/\r?\n/);
+          let add = 0, del = 0, files = 0;
+          for (const line of lines) {
+            if (line.startsWith('***')) { /* header */ }
+            if (line.startsWith('*** Add File:') || line.startsWith('*** Update File:') || line.startsWith('*** Delete File:')) files++;
+            if (line.startsWith('+') && !line.startsWith('+++')) add++;
+            if (line.startsWith('-') && !line.startsWith('---')) del++;
+          }
+          push({ type: 'log', text: `simulate apply: ${files} files, +${add}/-${del} lines` });
+        } catch (err) {
+          push({ type: 'error', message: String(err && err.message || err) });
+        } finally {
+          push({ type: 'done' });
+        }
+      })();
+      return id;
+    }
+
     // Default: try Codex CLI
     const argv = ['exec', '--json', command];
     const proc = spawn('codex', argv, { cwd: workdir, env: process.env });

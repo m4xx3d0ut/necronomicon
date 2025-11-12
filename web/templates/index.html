@@ -11,10 +11,7 @@
     </div>
     <div>
       <div class="section-title">Files</div>
-      <ul class="tree">
-        <li>CONCEPT.md</li>
-        <li>FEAT.md</li>
-      </ul>
+      <div id="files-list" hx-get="/ui/tree" hx-trigger="load" hx-swap="innerHTML"></div>
     </div>
   </aside>
   <main class="content">
@@ -29,7 +26,7 @@
       </div>
       <div class="input-bar">
         <form hx-post="/ui/send/{{ room }}" hx-target="#msgs-{{ room }}" hx-swap="beforeend" style="display:flex; gap:8px; width:100%;">
-          <input class="input" name="message" placeholder="Message {{ room }}… (use /open FEAT.md)" />
+          <input id="input-{{ room }}" class="input" name="message" placeholder="Message {{ room }}… (use /open FEAT.md)" />
           <button class="btn" type="submit">Send</button>
         </form>
       </div>

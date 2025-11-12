@@ -16,6 +16,7 @@ from starlette.templating import Jinja2Templates
 
 from .broker import broadcast
 from .codex_client import get_codex_client
+from .fs import list_tree, read_snippet
 from .providers import default_provider
 
 TRANSCRIPTS_DIR = Path("agents/transcripts")
@@ -150,3 +151,36 @@ async def ui_send(request: Request) -> HTMLResponse:
 
 app.add_route("/", ui_index, methods=["GET"])
 app.add_route("/ui/send/{room}", ui_send, methods=["POST"])
+
+
+async def ui_tree(request: Request) -> HTMLResponse:
+    rel = request.query_params.get("rel", ".")
+    items = list_tree(rel)
+    return TEMPLATES.TemplateResponse(request, "_file_tree.html", {"items": items})
+
+
+async def ui_snippet(request: Request) -> HTMLResponse:
+    rel = request.query_params.get("path")
+    room = request.query_params.get("room", "dev")
+    if not rel:
+        return HTMLResponse("", status_code=400)
+    try:
+        snippet = read_snippet(rel)
+    except Exception as e:  # pragma: no cover
+        return HTMLResponse(f"<div class=toast>Error: {e}</div>", status_code=404)
+    # Out-of-band update of the input field for the room
+    escaped = (
+        snippet.replace("&", "&amp;")
+        .replace("<", "&lt;")
+        .replace(">", "&gt;")
+        .replace('"', "&quot;")
+        .replace("'", "&#039;")
+    )
+    # Prepend as a quoted block in the input
+    value = f">>> {rel}\n{escaped}\n\n"
+    html = f'<input id="input-{room}" value="{value}" hx-swap-oob="true" />'
+    return HTMLResponse(html)
+
+
+app.add_route("/ui/tree", ui_tree, methods=["GET"])
+app.add_route("/ui/snippet", ui_snippet, methods=["GET"])
