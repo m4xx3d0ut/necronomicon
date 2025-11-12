@@ -68,7 +68,7 @@ class TaskManager {
     }
 
     // Offline simulated apply: /apply <unified diff or patch text>
-    if (command.startsWith('/apply ')) {
+    if (command.startsWith('/apply ') && process.env.ADAPTER_ALLOW_REAL_APPLY !== '1') {
       const patch = command.slice(7);
       (async () => {
         try {

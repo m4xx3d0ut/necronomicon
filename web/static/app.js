@@ -199,3 +199,14 @@ function showToast(text) {
   document.body.appendChild(t);
   setTimeout(() => t.remove(), 3500);
 }
+
+// PM helper: prefix '/to-dev ' and submit the PM form
+window.sendToDev = function(room){
+  const input = document.getElementById(`input-${room}`);
+  if (!input) return;
+  if (!input.value.trim().startsWith('/to-dev ')) {
+    input.value = `/to-dev ${input.value}`;
+  }
+  const form = input.closest('form');
+  if (form && form.requestSubmit) form.requestSubmit();
+}

@@ -284,9 +284,23 @@ async def ui_apply(request: Request) -> HTMLResponse:
     room = request.path_params.get("room", "default")
     form = await request.form()
     patch = str(form.get("patch", ""))
-    # Safety: limit size and simulate apply by publishing events; do not call adapter
+    # Safety: limit size
     if not patch or len(patch) > 50000:
         return HTMLResponse("", status_code=400)
+    # Real apply forward if enabled
+    if os.getenv("APPLY_REAL", "0") == "1":
+        client = get_codex_client()
+
+        async def _run_apply() -> None:
+            try:
+                task_id = await client.start_task(f"/apply {patch}", room)
+                async for evt in client.stream_events(task_id):
+                    await _publish_event(room, evt)
+            except Exception as e:  # pragma: no cover
+                await _publish_event(room, {"type": "error", "text": str(e)})
+
+        asyncio.create_task(_run_apply())
+        return HTMLResponse("", status_code=202)
     await _publish_event(room, {"type": "patch", "text": patch})
     added = sum(
         1

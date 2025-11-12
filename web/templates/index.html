@@ -55,6 +55,9 @@
       <div class="input-bar">
         <form hx-post="/ui/send/{{ room }}" hx-target="#msgs-{{ room }}" hx-swap="beforeend" style="display:flex; gap:8px; width:100%;">
           <input id="input-{{ room }}" class="input" name="message" placeholder="Message {{ room }}… (use /open FEAT.md)" />
+          {% if room == 'pm' %}
+            <button class="icon-btn" type="button" onclick="window.sendToDev && window.sendToDev('{{ room }}')">Send to Dev</button>
+          {% endif %}
           <button class="btn" type="submit">Send</button>
         </form>
       </div>
