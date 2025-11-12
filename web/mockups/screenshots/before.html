@@ -4,13 +4,86 @@
     <meta charset="utf-8" />
     <meta name="viewport" content="width=device-width, initial-scale=1" />
     <title>Core Dev/PM Chat</title>
-<link rel="stylesheet" href="/static/brand.css" />
-    <link rel="stylesheet" href="/static/styles.css" />
-<link rel="icon" type="image/png" sizes="32x32" href="/brand/favicon-32.png" />
-<link rel="apple-touch-icon" href="/brand/apple-touch-icon.png" />
-<meta name="theme-color" content="#0B1214" />
+<link rel="stylesheet" href="/brand/necronomicon.theme.css" />
+<link rel="icon" type="image/png" sizes="16x16" href="/brand/favicon-16.png" />
+<link rel="icon" type="image/png" sizes="48x48" href="/brand/favicon-48.png" />
+<link rel="manifest" href="/brand/site.webmanifest" />
+    <meta name="theme-color" content="#0B1214" />
     <script src="https://unpkg.com/htmx.org@1.9.12"></script>
-  </head>
+  
+<style>
+/* Copied from mockups with small tweaks */
+:root {
+  --color-surface: #121212;
+  --color-surface-container: #1e1e1e;
+  --color-surface-elevated: #232323;
+  --color-outline: #2e2e2e;
+  --color-primary: #8ab4f8;
+  --color-secondary: #03dac6;
+  --color-error: #cf6679;
+  --color-on-surface: #e6e6e6;
+  --color-on-surface-variant: #b3b3b3;
+  --color-muted: #9aa0a6;
+  --radius: 12px;
+  --shadow-1: 0 1px 2px rgba(0,0,0,.5);
+  --gap: 12px;
+  --font: ui-sans-serif, system-ui, -apple-system, Segoe UI, Roboto, "Helvetica Neue", Arial, "Noto Sans", "Liberation Sans", sans-serif;
+}
+html, body { height: 100%; }
+body { margin:0; background: var(--color-surface); color: var(--color-on-surface); font-family: var(--font); }
+.app-bar { height:56px; display:flex; align-items:center; gap: var(--gap); padding:0 16px; border-bottom:1px solid var(--color-outline); background: var(--color-surface-container); position:sticky; top:0; z-index:10; }
+.app-title { font-weight:600; }
+.chip { display:inline-flex; align-items:center; gap:6px; padding:6px 10px; border-radius:999px; background:#2a2a2a; color: var(--color-on-surface-variant); border:1px solid var(--color-outline); }
+.chip .dot { width:8px; height:8px; border-radius:999px; background: var(--color-secondary); display:inline-block; }
+.root-grid { display:grid; grid-template-columns:280px 1fr; height: calc(100vh - 56px); }
+.sidebar { border-right:1px solid var(--color-outline); background: var(--color-surface-container); display:flex; flex-direction:column; gap: var(--gap); padding:12px; }
+.section-title { font-size:12px; text-transform:uppercase; color: var(--color-muted); letter-spacing:.6px; }
+.list { display:flex; flex-direction:column; gap:6px; }
+.list-item { display:flex; align-items:center; gap:10px; padding:8px 10px; border-radius:10px; cursor:pointer; }
+.list-item:hover { background: var(--color-surface-elevated); }
+.tree { margin:0; padding-left: 10px; list-style:none; }
+.tree li { padding:6px 6px; border-radius:8px; }
+.tree li:hover { background: var(--color-surface-elevated); }
+.content { display:grid; grid-template-columns: 1fr 1fr; gap: var(--gap); padding: var(--gap); overflow:auto; }
+.pane { background: var(--color-surface-container); border:1px solid var(--color-outline); border-radius: var(--radius); display:flex; flex-direction:column; overflow:hidden; box-shadow: var(--shadow-1); }
+.pane-header { display:flex; align-items:center; justify-content:space-between; padding:10px 14px; border-bottom:1px solid var(--color-outline); background:#191919; }
+.tabs { display:flex; gap:8px; }
+.tab { padding:6px 10px; border-radius:999px; border:1px solid var(--color-outline); color: var(--color-on-surface-variant); }
+.tab.active { background: var(--color-primary); color:#0b0b0b; border-color:transparent; }
+.messages { padding:14px; display:flex; flex-direction:column; gap:10px; overflow:auto; height:100%; }
+.msg { max-width:80%; padding:10px 12px; border-radius:14px; border:1px solid var(--color-outline); line-height:1.35; box-shadow: var(--shadow-1); }
+.from-user { margin-left:auto; background:#263238; color:#e0f2f1; border-color:#1c2629; }
+.from-dev { background:#1c2331; color:#dbe9ff; border-color:#18202b; }
+.from-pm { background:#2a1c2e; color:#ffd7f0; border-color:#281a2b; }
+.timestamp { font-size:11px; color: var(--color-muted); margin-top:4px; }
+.task-failed { border-color:#7f1d1d; background:#2a1113; }
+.input-bar { display:flex; align-items:center; gap:8px; padding:10px; border-top:1px solid var(--color-outline); background:#161616; }
+.input { flex:1; background:#0f0f0f; color:var(--color-on-surface); border:1px solid var(--color-outline); border-radius:10px; padding:10px 12px; }
+.btn { background: var(--color-primary); color:#0b0b0b; border:0; border-radius:10px; padding:10px 14px; cursor:pointer; font-weight:600; }
+.icon-btn { background:#202020; color: var(--color-on-surface-variant); border:1px solid var(--color-outline); padding:8px 10px; border-radius:10px; cursor:pointer; text-decoration:none; }
+@media (max-width: 1000px) {
+  .root-grid { grid-template-columns:1fr; }
+  .sidebar { display:none; }
+  .content { grid-template-columns:1fr; height: calc(100vh - 56px); }
+}
+
+/* Diff rendering */
+.diff { background:#0f0f0f; border:1px solid var(--color-outline); padding:10px; border-radius:10px; overflow:auto; }
+.diff-line { white-space: pre-wrap; font-family: ui-monospace, SFMono-Regular, Menlo, Consolas, monospace; }
+.diff-add { background: #10351a; color:#c7f7d4; }
+.diff-del { background: #3a1518; color:#ffd6d6; }
+.diff-hunk { background: #1a2238; color:#d0e2ff; }
+.diff-file { background: #2a2a2a; color:#cfcfcf; font-weight:600; }
+.tool summary { cursor: pointer; }
+.tool pre { margin-top: 8px; }
+.tool .status { font-size: 12px; color: var(--color-muted); margin-left: 6px; }
+
+.toast { position: fixed; right: 16px; bottom: 16px; background:#1f1f1f; border:1px solid var(--color-outline); color:var(--color-on-surface); padding: 10px 12px; border-radius: 12px; box-shadow: 0 6px 16px rgba(0,0,0,.35); }
+
+
+
+</style>
+</head>
   <body>
     <header class="app-bar"> <div class="app-title">Core Dev/PM Chat</div>
       <div class="chip"><span class="dot"></span> HTMX + Starlette</div>

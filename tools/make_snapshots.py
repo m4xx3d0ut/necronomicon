@@ -7,6 +7,11 @@ from pathlib import Path
 import httpx
 
 
+def _read_text(path: str) -> str:
+    p = Path(path)
+    return p.read_text(encoding="utf-8") if p.exists() else ""
+
+
 async def render_index() -> str:
     from server.app import app
 
@@ -17,11 +22,23 @@ async def render_index() -> str:
         return r.text
 
 
-def derive_before(html: str) -> str:
-    # Remove brand CSS and icons
-    html = re.sub(r"\n\s*<link[^>]+href=\"/brand[^>]+>\s*", "\n", html)
-    # Remove brand logo img in header
-    html = re.sub(r"\s*<img[^>]+/brand/icon_32\.png[^>]*>\s*", " ", html)
+def inline_css(html: str, include_brand: bool) -> str:
+    # Collect CSS text
+    app_css = _read_text("web/static/styles.css")
+    brand_map_css = _read_text("web/static/brand.css") if include_brand else ""
+    brand_theme_css = (
+        _read_text("style/necronomicon_brand_pack/necronomicon.theme.css")
+        if include_brand
+        else ""
+    )
+    # Strip original link tags
+    html = re.sub(r"\n\s*<link[^>]+href=\"/(static|brand)[^>]+>\s*", "\n", html)
+    # Remove brand logo if not including brand
+    if not include_brand:
+        html = re.sub(r"\s*<img[^>]+/brand/icon_32\.png[^>]*>\s*", " ", html)
+    # Inject styles right before closing </head>
+    style_block = "\n<style>\n" + app_css + "\n" + brand_theme_css + "\n" + brand_map_css + "\n</style>\n"
+    html = re.sub(r"</head>", style_block + "</head>", html, count=1, flags=re.I)
     return html
 
 
@@ -29,7 +46,8 @@ async def main() -> None:
     outdir = Path("web/mockups/screenshots")
     outdir.mkdir(parents=True, exist_ok=True)
     after_html = await render_index()
-    before_html = derive_before(after_html)
+    before_html = inline_css(after_html, include_brand=False)
+    after_html = inline_css(after_html, include_brand=True)
     (outdir / "before.html").write_text(before_html, encoding="utf-8")
     (outdir / "after.html").write_text(after_html, encoding="utf-8")
     # comparison wrapper
@@ -55,4 +73,3 @@ iframe{{flex:1;border:0;width:100%;}}
 
 if __name__ == "__main__":
     asyncio.run(main())
-
