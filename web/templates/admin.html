@@ -36,9 +36,16 @@
     <form hx-post="/ui/tasks/clear/pm" hx-swap="none" onsubmit="return confirm('Clear ALL PM tasks?')">
       <button class="icon-btn" type="submit">Clear PM Tasks</button>
     </form>
+    <form hx-post="/ui/tasks/reopen_latest/pm" hx-swap="none">
+      <button class="icon-btn" type="submit">Reopen Latest Failed</button>
+    </form>
+    <form hx-post="/ui/tasks/reopen_failed/pm" hx-swap="none" onsubmit="return confirm('Reopen ALL failed tasks to todo?')">
+      <button class="icon-btn" type="submit">Reopen All Failed</button>
+    </form>
     {% if webhook_on %}
     <div class="chip"><span class="dot"></span> Webhook: On</div>
     {% endif %}
+    <a class="icon-btn" href="/ui/tasks/pm/export?filter=all">Export CSV</a>
   </div>
   {% if pm_failed and pm_failed|length > 0 %}
   <div style="margin-top:8px;">

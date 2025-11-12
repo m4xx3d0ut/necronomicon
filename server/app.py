@@ -618,8 +618,8 @@ async def ui_tasks_export(request: Request) -> HTMLResponse:
                 t["title"],
                 t["detail"],
                 t["status"],
-                t.get("retry_count", 0),
-                t.get("last_error", ""),
+                t["retry_count"] if "retry_count" in t.keys() else 0,
+                t["last_error"] if "last_error" in t.keys() else "",
             ]
         )
     return HTMLResponse(
