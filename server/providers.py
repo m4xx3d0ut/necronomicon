@@ -66,8 +66,7 @@ class OpenAIProvider(Provider):
                         continue
 
 
-def get_provider() -> Provider:
-    name = os.getenv("PROVIDER", "echo").lower()
+def get_provider_by_name(name: str) -> Provider:
     if name == "openai" and os.getenv("OPENAI_API_KEY"):
         return OpenAIProvider(
             api_key=os.getenv("OPENAI_API_KEY", ""),
@@ -75,3 +74,7 @@ def get_provider() -> Provider:
             base_url=os.getenv("OPENAI_BASE_URL", "https://api.openai.com/v1"),
         )
     return EchoProvider()
+
+
+def get_provider() -> Provider:
+    return get_provider_by_name(os.getenv("PROVIDER", "echo").lower())

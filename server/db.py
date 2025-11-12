@@ -44,6 +44,16 @@ def init_db() -> None:
         )
         """
     )
+    cx.execute(
+        """
+        CREATE TABLE IF NOT EXISTS settings(
+          room TEXT NOT NULL,
+          key TEXT NOT NULL,
+          value TEXT,
+          PRIMARY KEY(room, key)
+        )
+        """
+    )
     cx.commit()
 
 
@@ -167,3 +177,20 @@ def timeline_count(room: str) -> int:
         (room, room),
     )
     return int(cur.fetchone()[0])
+
+
+def set_setting(room: str, key: str, value: str) -> None:
+    cx = _get_conn()
+    cx.execute(
+        "INSERT INTO settings(room,key,value) VALUES(?,?,?) "
+        "ON CONFLICT(room,key) DO UPDATE SET value=excluded.value",
+        (room, key, value),
+    )
+    cx.commit()
+
+
+def get_setting(room: str, key: str) -> Optional[str]:
+    cx = _get_conn()
+    cur = cx.execute("SELECT value FROM settings WHERE room=? AND key=?", (room, key))
+    row = cur.fetchone()
+    return row[0] if row else None

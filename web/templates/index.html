@@ -19,6 +19,13 @@
     <section class="pane" id="pane-{{ room }}">
       <div class="pane-header">
         <div class="tabs"><div class="tab active">{{ room|upper }} Agent</div></div>
+        <form hx-post="/ui/provider/{{ room }}" hx-swap="none" style="display:flex; gap:8px; align-items:center;">
+          <label style="font-size:12px; color:#9aa0a6;">Provider</label>
+          <select name="provider" class="icon-btn" onchange="this.form.requestSubmit()">
+            <option value="echo">Echo</option>
+            <option value="openai">OpenAI</option>
+          </select>
+        </form>
         <div style="color:#8f8f8f; font-size:12px;">Room: {{ room }}</div>
       </div>
       <div class="messages" id="msgs-{{ room }}">

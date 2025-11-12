@@ -29,7 +29,7 @@ from .db import (
 )
 from .fs import list_tree, read_snippet
 from .pm_agent import PMAgent
-from .providers import get_provider
+from .providers import get_provider_by_name
 
 TRANSCRIPTS_DIR = Path("agents/transcripts")
 TRANSCRIPTS_DIR.mkdir(parents=True, exist_ok=True)
@@ -142,7 +142,13 @@ async def _enqueue_message(room: str, message: str, role: str = "user") -> None:
 
         asyncio.create_task(_run_codex())
     else:
-        provider = get_provider()
+        # pick room-specific provider (fallback to env default)
+        from .db import get_setting as _get_setting
+
+        pname = (
+            _get_setting(room, "provider") or os.getenv("PROVIDER", "echo")
+        ).lower()
+        provider = get_provider_by_name(pname)
 
         async def _run_echo() -> None:
             async for tok in provider.stream(message):
@@ -337,3 +343,18 @@ async def ui_apply(request: Request) -> HTMLResponse:
 
 
 app.add_route("/ui/apply/{room}", ui_apply, methods=["POST"])
+
+
+async def ui_set_provider(request: Request) -> HTMLResponse:
+    room = request.path_params.get("room", "default")
+    form = await request.form()
+    provider = str(form.get("provider", "echo")).lower()
+    if provider not in {"echo", "openai"}:
+        return HTMLResponse("", status_code=400)
+    from .db import set_setting as _set_setting
+
+    _set_setting(room, "provider", provider)
+    return HTMLResponse("", status_code=204)
+
+
+app.add_route("/ui/provider/{room}", ui_set_provider, methods=["POST"])
