@@ -273,3 +273,15 @@ def clear_tasks(room: str) -> None:
     cx = _get_conn()
     cx.execute("DELETE FROM tasks WHERE room=?", (room,))
     cx.commit()
+
+
+def pending_count(room: str) -> int:
+    cx = _get_conn()
+    cur = cx.execute(
+        (
+            "SELECT COUNT(1) FROM tasks WHERE room=? AND status IN "
+            "('todo','retry','in_progress')"
+        ),
+        (room,),
+    )
+    return int(cur.fetchone()[0])

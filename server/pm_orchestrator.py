@@ -5,7 +5,13 @@ from typing import List, Optional
 
 import httpx
 
-from .db import add_tasks, next_pending_task, set_setting, set_task_status
+from .db import (
+    add_tasks,
+    list_tasks,
+    next_pending_task,
+    set_setting,
+    set_task_status,
+)
 
 
 async def extract_tasks_from_markdown(md: str) -> List[dict]:
@@ -72,9 +78,18 @@ async def next_and_dispatch(enqueue_message, room: str) -> Optional[int]:
         set_setting(room, "pm_active", "0")
         return None
     set_task_status(t["id"], "in_progress")
+    set_setting(room, "pm_active_task", str(t["id"]))
     # Prefix instruction with task id for clarity
     await enqueue_message("dev", f"[task:{t['id']}] {t['detail']}", role="pm-agent")
     return t["id"]
+
+
+async def final_summary(enqueue_message, room: str) -> None:
+    tasks = list_tasks(room)
+    done = [t for t in tasks if t["status"] == "done"]
+    total = len(tasks)
+    text = f"PM summary: {len(done)}/{total} tasks completed."
+    await enqueue_message("pm", text, role="pm-agent")
 
 
 pass

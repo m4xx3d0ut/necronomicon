@@ -8,8 +8,20 @@
         <div class="msg" style="display:flex; flex-direction:column; gap:6px;">
           <div><strong>[{{ t['seq'] }}]</strong> {{ t['title'] }}</div>
           <div class="timestamp">{{ t['status'] }}{% if t['last_error'] %} • {{ t['last_error'] }}{% endif %}</div>
+          <div style="display:flex; gap:6px;">
+            <form hx-post="/ui/task/status" hx-swap="none">
+              <input type="hidden" name="task_id" value="{{ t['id'] }}" />
+              <input type="hidden" name="action" value="done" />
+              <button class="icon-btn" type="submit">Mark Done</button>
+            </form>
+            <form hx-post="/ui/task/status" hx-swap="none">
+              <input type="hidden" name="task_id" value="{{ t['id'] }}" />
+              <input type="hidden" name="action" value="retry" />
+              <button class="icon-btn" type="submit">Retry</button>
+            </form>
+          </div>
         </div>
       {% endfor %}
-    {% endif %}
+      {% endif %}
+    </div>
   </div>
-</div>

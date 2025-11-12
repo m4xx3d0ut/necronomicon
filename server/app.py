@@ -30,7 +30,12 @@ from .db import (
 )
 from .fs import list_tree, read_snippet
 from .pm_agent import PMAgent
-from .pm_orchestrator import next_and_dispatch as pm_next_and_dispatch
+from .pm_orchestrator import (
+    final_summary as pm_final_summary,
+)
+from .pm_orchestrator import (
+    next_and_dispatch as pm_next_and_dispatch,
+)
 from .providers import get_provider_by_name
 
 TRANSCRIPTS_DIR = Path("agents/transcripts")
@@ -227,7 +232,9 @@ async def _startup():
                 row = cur.fetchone()
                 if row:
                     _set_status(row[0], "done")
-                    await pm_next_and_dispatch(_enqueue_message, "pm")
+                    nxt = await pm_next_and_dispatch(_enqueue_message, "pm")
+                    if nxt is None:
+                        await pm_final_summary(_enqueue_message, "pm")
 
     asyncio.create_task(_watch())
 
@@ -448,6 +455,21 @@ async def ui_set_provider(request: Request) -> HTMLResponse:
 app.add_route("/ui/provider/{room}", ui_set_provider, methods=["POST"])
 app.add_route("/ui/upload/{room}", ui_upload, methods=["POST"])
 app.add_route("/ui/tasks/{room}", ui_tasks, methods=["GET"])
+
+
+async def ui_task_status(request: Request) -> HTMLResponse:
+    form = await request.form()
+    task_id = int(form.get("task_id", "0"))
+    action = str(form.get("action", "")).lower()
+    from .db import set_task_status as _set_status
+
+    if task_id <= 0 or action not in {"done", "retry", "in_progress", "todo"}:
+        return HTMLResponse("", status_code=400)
+    _set_status(task_id, action)
+    return HTMLResponse("", status_code=204)
+
+
+app.add_route("/ui/task/status", ui_task_status, methods=["POST"])
 
 
 async def ui_login_form(request: Request) -> HTMLResponse:
