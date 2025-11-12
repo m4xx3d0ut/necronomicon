@@ -5,8 +5,7 @@
     <meta name="viewport" content="width=device-width, initial-scale=1" />
     <title>Core Dev/PM Chat</title>
 <link rel="stylesheet" href="/brand/necronomicon.theme.css" />
-<link rel="icon" type="image/png" sizes="16x16" href="/brand/favicon-16.png" />
-<link rel="icon" type="image/png" sizes="48x48" href="/brand/favicon-48.png" />
+<link rel="icon" type="image/png" sizes="any" href="/brand/necronomicon_glyph_1024.png" />
 <link rel="manifest" href="/brand/site.webmanifest" />
     <meta name="theme-color" content="#0B1214" />
     <script src="https://unpkg.com/htmx.org@1.9.12"></script>
@@ -85,7 +84,9 @@ body { margin:0; background: var(--color-surface); color: var(--color-on-surface
 </style>
 </head>
   <body>
-    <header class="app-bar"> <div class="app-title">Core Dev/PM Chat</div>
+    <header class="app-bar">
+      <img src="/brand/necronomicon_glyph_1024.png" alt="logo" class="brand-logo" />
+      <div class="app-title">Core Dev/PM Chat</div>
       <div class="chip"><span class="dot"></span> HTMX + Starlette</div>
       
       <div class="chip">Apply: Sim</div>
@@ -142,7 +143,7 @@ body { margin:0; background: var(--color-surface); color: var(--color-on-surface
       <div class="messages" id="msgs-pm">
         <div style="display:flex; gap:8px; margin-bottom:8px;">
           <form hx-get="/ui/history/pm/messages" hx-target="#msgs-pm" hx-swap="afterbegin" hx-include="#mcount-pm">
-            <input type="hidden" id="mcount-pm" name="skip" value="2" />
+            <input type="hidden" id="mcount-pm" name="skip" value="4" />
             <button id="btn-more-pm" class="icon-btn" type="submit" disabled>Load older (<span id="remaining-pm">0</span>)</button>
           </form>
           <form hx-post="/ui/clear/pm" hx-target="#msgs-pm" hx-swap="innerHTML">
@@ -162,6 +163,22 @@ body { margin:0; background: var(--color-surface); color: var(--color-on-surface
               <div class="msg from-pm">
                 orchestrator: started from spec.md
                 <div class="timestamp">pm • log • 17:43</div>
+              </div>
+            
+          
+        
+          
+            <div class="msg from-user">
+              yolo
+              <div class="timestamp">you • 18:03</div>
+            </div>
+          
+        
+          
+            
+              <div class="msg from-pm">
+                {&#34;type&#34;: &#34;done&#34;}
+                <div class="timestamp">pm • done • 18:03</div>
               </div>
             
           

@@ -14,3 +14,12 @@
 .chip .dot { background: var(--color-secondary); }
 .tab.active { background: var(--color-primary); }
 .btn { background: var(--color-primary); }
+
+/* Header logo: double size and remove any visible background edge */
+.brand-logo {
+  width: 48px;
+  height: 48px;
+  object-fit: contain;
+  display: inline-block;
+  vertical-align: middle;
+}
