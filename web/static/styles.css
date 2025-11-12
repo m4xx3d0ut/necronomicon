@@ -59,3 +59,5 @@ body { margin:0; background: var(--color-surface); color: var(--color-on-surface
 .diff-del { background: #3a1518; color:#ffd6d6; }
 .diff-hunk { background: #1a2238; color:#d0e2ff; }
 .diff-file { background: #2a2a2a; color:#cfcfcf; font-weight:600; }
+.tool summary { cursor: pointer; }
+.tool pre { margin-top: 8px; }

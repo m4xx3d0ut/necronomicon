@@ -105,6 +105,15 @@ class TaskManager {
       try {
         if (!evt || typeof evt !== 'object') return { type: 'log', data: evt };
         if (['token', 'done', 'error', 'log', 'patch'].includes(evt.type)) return evt;
+        // Tool/command phases from Codex
+        const t = String(evt.type || '').toLowerCase();
+        if (t.startsWith('tool_') || t.startsWith('command_') || evt.command) {
+          const phase = t.endsWith('_start') ? 'start' : t.endsWith('_end') ? 'end' : 'info';
+          const name = evt.tool || evt.name || 'command';
+          const cmd = evt.command || evt.cmd || '';
+          const summary = `[tool:${phase}] ${name}${cmd ? `: ${cmd}` : ''}`;
+          return { type: 'tool', phase, name, text: summary };
+        }
         // Common shapes → normalized
         if (evt.type === 'apply_patch' || evt.type === 'patch_generated') {
           const text = evt.patch || evt.diff || evt.text || '';

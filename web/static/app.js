@@ -11,6 +11,9 @@
         const data = JSON.parse(ev.data);
         if (data.type === "token") {
           appendOrGrowBubble(target, room, data.text);
+        } else if (data.type === "tool") {
+          appendToolBubble(target, room, data);
+          current.delete(room);
         } else if (data.type === "patch") {
           appendPatchBubble(target, room, data.text);
           current.delete(room);
@@ -86,4 +89,27 @@ function renderDiffLines(text) {
     el.textContent = line;
     return el;
   });
+}
+
+function appendToolBubble(container, room, evt) {
+  const div = document.createElement("div");
+  div.className = `msg ${room === "dev" ? "from-dev" : "from-pm"}`;
+  const details = document.createElement("details");
+  details.className = "tool";
+  const summary = document.createElement("summary");
+  summary.textContent = evt.text || `[tool] ${evt.name || ''}`;
+  details.appendChild(summary);
+  if (evt.stdout || evt.stderr) {
+    const pre = document.createElement("pre");
+    pre.className = "diff";
+    pre.textContent = [evt.stdout, evt.stderr].filter(Boolean).join("\n");
+    details.appendChild(pre);
+  }
+  div.appendChild(details);
+  const ts = document.createElement("div");
+  ts.className = "timestamp";
+  ts.textContent = `${room} • tool`;
+  div.appendChild(ts);
+  container.appendChild(div);
+  container.scrollTop = container.scrollHeight;
 }

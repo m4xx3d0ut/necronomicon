@@ -10,6 +10,13 @@
         <div class="diff">{{ item['text'] }}</div>
         <div class="timestamp">{{ room }} • patch • {{ item['ts']|time_hm }}</div>
       </div>
+    {% elif item['type'] == 'tool' %}
+      <div class="msg {{ 'from-dev' if room == 'dev' else 'from-pm' }}">
+        <details class="tool">
+          <summary>{{ item['text'] }}</summary>
+        </details>
+        <div class="timestamp">{{ room }} • tool • {{ item['ts']|time_hm }}</div>
+      </div>
     {% elif item['type'] in ['error','log','done'] %}
       <div class="msg {{ 'from-dev' if room == 'dev' else 'from-pm' }}">
         {{ item['text'] }}
@@ -20,4 +27,6 @@
 {% endfor %}
 <input id="mcount-{{ room }}" name="skip" value="{{ skip + timeline|length }}" hx-swap-oob="true" hidden />
 <span id="remaining-{{ room }}" hx-swap-oob="true">{{ remaining }}</span>
-<button id="btn-more-{{ room }}" class="icon-btn" type="submit" hx-swap-oob="true" {% if remaining <= 0 %}disabled{% endif %}>Load older (<span id="remaining-{{ room }}">{{ remaining }}</span>)</button>
+<button id="btn-more-{{ room }}" class="icon-btn" type="submit" hx-swap-oob="true" {% if remaining <= 0 %}disabled{% endif %}>
+  {% if remaining > 0 %}Load older (<span id="remaining-{{ room }}">{{ remaining }}</span>){% else %}No more history{% endif %}
+</button>
