@@ -1,0 +1,16 @@
+:root {
+  /* Map brand tokens to app variables */
+  --color-surface: var(--nc-bg, #121212);
+  --color-surface-container: var(--nc-bg-elevated, #1e1e1e);
+  --color-surface-elevated: var(--nc-surface, #232323);
+  --color-outline: var(--nc-border, #2e2e2e);
+  --color-primary: var(--nc-accent, #8ab4f8);
+  --color-secondary: var(--nc-icon, #03dac6);
+  --color-error: #cf6679;
+  --color-on-surface: var(--nc-text, #e6e6e6);
+  --color-on-surface-variant: var(--nc-muted, #b3b3b3);
+}
+
+.chip .dot { background: var(--color-secondary); }
+.tab.active { background: var(--color-primary); }
+.btn { background: var(--color-primary); }

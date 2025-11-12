@@ -203,6 +203,12 @@ if Path("web/mockups").exists():
     )
 if Path("web/static").exists():
     app.mount("/static", StaticFiles(directory="web/static"), name="static")
+if Path("style/necronomicon_brand_pack").exists():
+    app.mount(
+        "/brand",
+        StaticFiles(directory="style/necronomicon_brand_pack"),
+        name="brand",
+    )
 
 TEMPLATES = Jinja2Templates(directory="web/templates")
 
