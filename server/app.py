@@ -23,8 +23,8 @@ from .db import (
     add_message,
     clear_history,
     init_db,
-    messages_chunk,
     recent_timeline,
+    timeline_chunk,
 )
 from .fs import list_tree, read_snippet
 from .providers import default_provider
@@ -170,6 +170,19 @@ if Path("web/static").exists():
 TEMPLATES = Jinja2Templates(directory="web/templates")
 
 
+def _filter_time_hm(value: str) -> str:
+    try:
+        dt = datetime.fromisoformat(value)
+        if dt.tzinfo is None:
+            dt = dt.replace(tzinfo=UTC)
+        return dt.astimezone(UTC).strftime("%H:%M")
+    except Exception:
+        return value
+
+
+TEMPLATES.env.filters["time_hm"] = _filter_time_hm
+
+
 async def ui_index(request: Request) -> HTMLResponse:
     rooms = ["pm", "dev"]
     history = {room: {"timeline": recent_timeline(room, limit=100)} for room in rooms}
@@ -239,9 +252,9 @@ async def ui_history_messages(request: Request) -> HTMLResponse:
         skip = int(request.query_params.get("skip", "0"))
     except ValueError:
         skip = 0
-    chunk = messages_chunk(room, skip=skip, limit=20)
+    chunk = timeline_chunk(room, skip=skip, limit=20)
     return TEMPLATES.TemplateResponse(
-        request, "_messages.html", {"messages": chunk, "room": room, "skip": skip}
+        request, "_timeline.html", {"timeline": chunk, "room": room, "skip": skip}
     )
 
 

@@ -135,3 +135,21 @@ def recent_timeline(room: str, limit: int = 100) -> List[sqlite3.Row]:
         (room, room, limit),
     )
     return cur.fetchall()
+
+
+def timeline_chunk(room: str, skip: int, limit: int = 50) -> List[sqlite3.Row]:
+    cx = _get_conn()
+    cur = cx.execute(
+        (
+            "SELECT ts, kind, role, type, text FROM ("
+            "  SELECT ts, 'msg' AS kind, role, NULL AS type, message AS text "
+            "  FROM messages WHERE room=? "
+            "  UNION ALL "
+            "  SELECT ts, 'evt' AS kind, NULL AS role, type, text "
+            "  FROM events WHERE room=? "
+            ") ORDER BY ts DESC LIMIT ? OFFSET ?"
+        ),
+        (room, room, limit, skip),
+    )
+    rows = cur.fetchall()
+    return list(reversed(rows))
