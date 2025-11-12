@@ -1,66 +1,58 @@
-# FEAT: HTMX SSE Chat — PM/Dev Agents
+# FEAT: Starlette + HTMX Chat with Codex Adapter (PM/Dev)
 
-## Goal & Non‑Goals
-- Goal: Ship a usable HTMX chat UI with server‑sent events (SSE) that talks to LLM providers and supports two roles (Dev and PM) with room history and basic project ops.
-- Non‑Goals (v1): Fine‑grained RBAC, multi‑tenant billing, complex prompt orchestration.
+Scope (MVP)
+- Two-pane chat (PM, Dev) with SSE streaming, file browser/snippet insertion, unified timeline (messages + events), and Codex CLI integration via a Node sidecar.
+- Non‑goals (v1): multi-tenant auth, complex orchestration, full RBAC.
 
-## Architecture (Most Viable Path)
-- Web: HTMX + Tailwind (server templates) with responsive layout; desktop shows side‑by‑side PM/Dev panes plus a left project/dir browser.
-- Backend (primary): Python Starlette (ASGI) on Uvicorn; native SSE via `StreamingResponse` or `sse-starlette`.
-- Codex integration: Node “codex-adapter” service using the Codex npm package/CLI; Python calls it over HTTP and re-streams events to clients.
-- Other providers: Python adapters for OpenAI (chat), Gemini, and VLLM (OpenAI-compatible HTTP) behind a single `Provider` interface.
-- Agents: PM agent server-side; Dev agent bridged to Codex adapter (run commands, apply patches). Optional MCP connections (per-agent and shared).
-- Storage: File-backed transcripts (JSONL) per room; simple in-memory KV for sessions in dev.
+Architecture
+- Backend: Starlette (Python 3.10+) on Uvicorn. SSE via StreamingResponse; in-proc async broker for fanout.
+- Frontend: HTMX server-rendered templates; Material dark styling; SSE client for token/event rendering.
+- Codex: Node codex-adapter (CLI/SDK). Python calls POST /codex/tasks and re-streams GET /codex/events/:id.
+- Storage: SQLite (var/data.db) for messages/events; JSONL file appends for transcripts (compat & debugging).
+- Security: Basic auth (env), per-path/IP rate limit, CORS.
+- Infra: docker-compose app + adapter; Make targets; pre-commit (black, ruff).
 
-## Milestones & Acceptance Criteria
-1) Repo Bootstrap
-- Starlette skeleton (`/health`, `/events/:room`, static/templating), Tailwind build, Makefile. AC: `make dev` runs Starlette + web; `/health` returns 200.
+Key Features (Implemented)
+- Chat API: POST /chat/{room} enqueues, background streaming; GET /events/{room} SSE with heartbeats.
+- HTMX UI: live dual panes; token aggregation in a growing bubble; patch bubbles with diff highlighting; tool events grouped (start/end) with elapsed time and collapsible logs; error toast.
+- File browser: lazy HTMX tree; inject file snippet to PM/Dev input via OOB swap.
+- Timeline: initial render of last items (chronological); “Load older” pagination with remaining count and disabled end-state; “Clear history”.
+- Codex adapter: CLI execution (CODEX_BIN/CODEX_API_KEY), /codex/version check; offline fallbacks (/open file streaming, /apply simulated patch + summary); event shaping (token, patch, log, tool, error, done).
 
-2) Chat MVP (OpenAI chat only, Python)
-- Endpoints: `POST /chat/:room` (send), `GET /events/:room` (SSE stream), basic prompt context + file snippet injection. AC: Token streaming and persisted history.
+Endpoints
+- App:
+  - GET /, GET /ui/tree, GET /ui/snippet, POST /ui/send/{room}
+  - POST /chat/{room}, GET /events/{room}
+  - GET /ui/history/{room}/messages (timeline chunk), POST /ui/clear/{room}
+  - POST /ui/apply/{room} (safe simulate)
+- Adapter:
+  - GET /codex/version, POST /codex/tasks {command, cwd?} → {id}, GET /codex/events/{id} (SSE)
 
-3) Dual Agents + Rooms
-- Separate PM and Dev rooms; header tabs; transcript view; system prompts per agent. AC: Switching tabs resumes history/stream.
+Configuration
+- Server: BASIC_AUTH_USER/PASS, RATE_LIMIT_PER_MIN, CORS_ALLOW_ORIGINS, DB_PATH, CODEX_ADAPTER_URL, DEBUG.
+- Adapter: REPO_ROOT, CODEX_BIN (default codex), CODEX_API_KEY, PORT.
+- Compose: infra/docker-compose.yml; example env in config/.env.example.
 
-4) Provider Abstraction (Python)
-- Implement `Provider` with `openai`, `gemini`, `vllm` adapters via `.env`. AC: Switching provider via env works without code change.
+Dev Commands
+- make setup; make dev (app), make dev-codex (adapter); make test; make fmt; make hooks; make compose-up.
 
-5) Dir Browser + Spec Upload
-- Left pane repo tree; upload `.md` to agent; attach file snippets into context. AC: Selecting a file injects quoted snippet to prompt.
+Milestones (Next)
+1) Real “apply” (guarded): optional APPLY_REAL=1 routes UI Apply to adapter /codex/tasks with /apply payload; explicit banner when enabled.
+2) Providers: add OpenAI/Gemini/VLLM adapters behind Provider; room-level provider selection.
+3) Auth polish: session cookie + login form; per-room access toggle.
+4) Persistence polish: WAL, pruning, rotate transcripts; export/import.
+5) UI polish: readable timestamps, copy-as-/apply, diff syntax colors.
+6) MCP (v1.1): config in config/mcp/, basic tool call from PM & Dev.
 
-6) Codex Adapter Integration (Node sidecar)
-- Node `codex-adapter/` exposing `POST /codex/tasks` and `GET /codex/events/:id` (SSE). Python forwards requests and re-streams. AC: Run `/open` and `/apply` against repo and see patch + transcript.
+Acceptance Criteria (MVP)
+- SSE streams reliably; timeline restores on refresh; “Load older” and “Clear” behave; basic auth optional via env; Codex CLI verified via /codex/version or graceful fallback; patch and tool events render clearly.
 
-7) MCP Connections (optional for v1.1)
-- Configs in `config/mcp/`; connect from UI per-agent. AC: One MCP tool call per agent works.
+Risks & Mitigations
+- CLI availability: show banner + toast on error; provide offline fallbacks.
+- SSE flakiness in tests: use broker-level tests; keep one-shot SSE tests skipped.
+- Command safety: adapter uses REPO_ROOT guard; UI apply is simulated by default.
 
-8) Security & Polish
-- CORS/SSE hardening; rate limits; mobile layout; error toasts. AC: Basic auth gate; responsive checks pass.
-
-## Project Structure
-- `server/` Starlette app, providers, SSE, agents
-- `codex-adapter/` Node service (Codex npm package + SSE proxy)
-- `web/` templates, partials, HTMX snippets, static
-- `agents/` prompts, bridges, transcripts
-- `tests/` server + web tests (pytest + httpx)
-- `config/` env, MCP configs
-- `infra/` Docker/compose
-
-## Commands
-- `make dev` run Starlette (uvicorn) + Tailwind watcher; optional `make dev-codex` to run Node adapter (nodemon)
-- `make test` run `pytest` (API + SSE tests)
-- `make fmt` run Black + Ruff + Prettier for web
-- `make build` build production images/bundles
-
-## Risks & Mitigations
-- SSE bridging (Node→Python): use heartbeat/ping and `Last-Event-ID`; Python re-streams to clients.
-- Codex adapter availability: supervise process; retry with exponential backoff.
-- Provider variance: normalize error types and stream shapes in Python `Provider`.
-
-## Open Questions
-- Exact Codex SDK vs CLI surface for patch streaming?
-- Where to persist transcripts in prod (SQLite vs S3)?
-- Auth scope for MVP (single password vs none for internal)?
-
-## Definition of Done (v1)
-- Milestones 1–6 complete; pytest covers providers and SSE; responsive UI; documented env (`OPENAI_API_KEY`, `GOOGLE_API_KEY`, `VLLM_BASE_URL`).
+Open Questions
+- Real apply defaults and safeguards? (allow-list of files, review gate)
+- Default provider + model set, and where to surface it in UI?
+- Persist tool run stdout/stderr in DB or only summarize?
