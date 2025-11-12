@@ -28,6 +28,7 @@ from .db import (
     timeline_count,
 )
 from .fs import list_tree, read_snippet
+from .pm_agent import PMAgent
 from .providers import default_provider
 
 TRANSCRIPTS_DIR = Path("agents/transcripts")
@@ -116,6 +117,14 @@ async def _enqueue_message(room: str, message: str, role: str = "user") -> None:
     }
     _append_transcript(room, rec)
     add_message(room, role, message)
+
+    # PM agent: optionally forward to Dev based on PM room message
+    if room == "pm":
+        pm_agent = PMAgent()
+        fwd = await pm_agent.maybe_forward_to_dev(message)
+        if fwd:
+            # forward as pm-agent to dev room
+            await _enqueue_message("dev", fwd, role="pm-agent")
 
     if message.strip().startswith("/"):
         client = get_codex_client()
