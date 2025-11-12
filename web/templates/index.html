@@ -4,11 +4,7 @@
   <aside class="sidebar">
     <div>
       <div class="section-title">Agents <button class="icon-btn" type="button" onclick="window.agentAddMenu && window.agentAddMenu()" title="Add agent">+</button></div>
-      <div class="list" id="agents-list">
-        {% for a in agents %}
-        <div class="list-item agent-card active" data-room="{{ a }}" ondblclick="window.toggleSinglePane('{{ a }}')">{{ a }}</div>
-        {% endfor %}
-      </div>
+      <div class="list" id="agents-list" hx-get="/ui/agents" hx-trigger="load" hx-swap="innerHTML"></div>
     </div>
     <div>
       <div class="section-title">Files</div>

@@ -17,10 +17,11 @@ class CodexClient:
     async def aclose(self) -> None:
         await self._client.aclose()
 
-    async def start_task(self, command: str, room: str) -> str:
-        resp = await self._client.post(
-            "/codex/tasks", json={"command": command, "room": room}
-        )
+    async def start_task(self, command: str, room: str, path: Optional[str] = None) -> str:
+        payload = {"command": command, "room": room}
+        if path:
+            payload["path"] = path
+        resp = await self._client.post("/codex/tasks", json=payload)
         resp.raise_for_status()
         data = resp.json()
         return data["id"]

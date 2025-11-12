@@ -62,7 +62,40 @@
 
 // Agents UI: add menu and pane toggling
 window.agentAddMenu = function () {
-  showToast("Add Agent coming soon: PM or DEV with repo path");
+  const el = document.createElement('div');
+  el.style.position = 'fixed'; el.style.inset = '0'; el.style.background = 'rgba(0,0,0,.4)'; el.style.display = 'grid'; el.style.placeItems = 'center'; el.style.zIndex = 1000;
+  el.innerHTML = `
+  <div style="background:#111; border:1px solid var(--color-outline); padding:16px; border-radius:12px; width:420px; color:var(--color-on-surface)">
+    <div style="font-weight:600; margin-bottom:10px;">Add Agent</div>
+    <form id="agent-form" style="display:grid; gap:10px;">
+      <label>Kind
+        <select name="kind" class="input" style="width:100%">
+          <option value="dev">DEV</option>
+          <option value="pm">PM</option>
+        </select>
+      </label>
+      <label>Label
+        <input name="label" class="input" placeholder="e.g., DEV API" />
+      </label>
+      <label>Path (for DEV working repo)
+        <input name="path" class="input" placeholder="relative path or absolute" />
+      </label>
+      <div style="display:flex; gap:8px; justify-content:flex-end;">
+        <button type="button" class="icon-btn" id="agent-cancel">Cancel</button>
+        <button type="submit" class="btn">Add</button>
+      </div>
+    </form>
+  </div>`;
+  document.body.appendChild(el);
+  el.querySelector('#agent-cancel').onclick = () => el.remove();
+  el.addEventListener('click', (e) => { if (e.target === el) el.remove(); });
+  el.querySelector('#agent-form').onsubmit = async (e) => {
+    e.preventDefault();
+    const fd = new FormData(e.target);
+    await fetch('/ui/agents/add', { method: 'POST', body: fd });
+    if (window.htmx) { htmx.ajax('GET', '/ui/agents', { target: '#agents-list', swap: 'innerHTML' }); }
+    el.remove();
+  };
 };
 
 window.toggleSinglePane = function (room) {
@@ -73,6 +106,21 @@ window.toggleSinglePane = function (room) {
   pmPane.style.display = onlyPm ? "block" : "none";
   devPane.style.display = onlyPm ? "none" : "block";
 };
+
+let __left = 'pm';
+let __right = 'dev';
+document.addEventListener('click', (e) => {
+  const card = e.target.closest('.agent-card');
+  if (!card) return;
+  const room = card.getAttribute('data-room');
+  const targetId = (room === __left || room === __right) ? null : (!__left || __left === room ? 'pane-left' : (!__right || __right === room ? 'pane-right' : (Math.random() < .5 ? 'pane-left' : 'pane-right')));
+  if (targetId) {
+    if (window.htmx) {
+      htmx.ajax('GET', `/ui/pane/${room}`, { target: `#${targetId}`, swap: 'innerHTML' });
+    }
+    if (targetId === 'pane-left') __left = room; else __right = room;
+  }
+});
 
 // Hover actions for files already handled via CSS; provide stubs
 window.newDevAgent = function (path) {

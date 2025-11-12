@@ -133,10 +133,16 @@ async def _enqueue_message(room: str, message: str, role: str = "user") -> None:
 
     if message.strip().startswith("/"):
         client = get_codex_client()
+        from .db import get_agent as _get_agent
+        agent = _get_agent(room)
+        agent_path = agent["path"] if agent else None
 
         async def _run_codex() -> None:
             try:
-                task_id = await client.start_task(message, room)
+                try:
+                    task_id = await client.start_task(message, room, path=agent_path)
+                except TypeError:  # backwards compat for tests' dummy client
+                    task_id = await client.start_task(message, room)
                 async for evt in client.stream_events(task_id):
                     if evt.get("type") in {"token", "done", "error", "log", "patch"}:
                         await _publish_event(room, evt)
@@ -560,10 +566,16 @@ async def ui_apply(request: Request) -> HTMLResponse:
     # Real apply forward if enabled
     if os.getenv("APPLY_REAL", "0") == "1":
         client = get_codex_client()
+        from .db import get_agent as _get_agent
+        agent = _get_agent(room)
+        agent_path = agent["path"] if agent else None
 
         async def _run_apply() -> None:
             try:
-                task_id = await client.start_task(f"/apply {patch}", room)
+                try:
+                    task_id = await client.start_task(f"/apply {patch}", room, path=agent_path)
+                except TypeError:
+                    task_id = await client.start_task(f"/apply {patch}", room)
                 async for evt in client.stream_events(task_id):
                     await _publish_event(room, evt)
             except Exception as e:  # pragma: no cover

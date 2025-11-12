@@ -295,6 +295,15 @@ def get_setting(room: str, key: str) -> Optional[str]:
     return row[0] if row else None
 
 
+def get_agent(room: str) -> Optional[sqlite3.Row]:
+    cx = _get_conn()
+    cur = cx.execute(
+        "SELECT room, kind, label, path FROM agents WHERE room=?",
+        (room,),
+    )
+    return cur.fetchone()
+
+
 def add_tasks(room: str, source_doc: str, items: List[dict]) -> None:
     cx = _get_conn()
     ts = now_iso()
