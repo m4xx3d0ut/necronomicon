@@ -9,6 +9,7 @@ from pathlib import Path
 from typing import AsyncIterator
 
 from starlette.applications import Starlette
+from contextlib import asynccontextmanager, suppress
 from starlette.middleware import Middleware
 from starlette.middleware.cors import CORSMiddleware
 from starlette.requests import Request
@@ -36,7 +37,6 @@ from .providers import get_provider_by_name
 
 TRANSCRIPTS_DIR = Path("agents/transcripts")
 TRANSCRIPTS_DIR.mkdir(parents=True, exist_ok=True)
-init_db()
 init_db()
 
 
@@ -179,8 +179,23 @@ middlewares = [
     )
 ]
 
+
+@asynccontextmanager
+async def lifespan(app: Starlette):
+    task = asyncio.create_task(_pm_watch_loop())
+    try:
+        yield
+    finally:
+        task.cancel()
+        with suppress(asyncio.CancelledError):
+            await task
+
+
 app = Starlette(
-    debug=os.getenv("DEBUG", "0") == "1", routes=routes, middleware=middlewares
+    debug=os.getenv("DEBUG", "0") == "1",
+    routes=routes,
+    middleware=middlewares,
+    lifespan=lifespan,
 )
 if Path("web/mockups").exists():
     app.mount(
@@ -205,10 +220,9 @@ def _filter_time_hm(value: str) -> str:
 TEMPLATES.env.filters["time_hm"] = _filter_time_hm
 
 
-@app.on_event("startup")
-async def _startup():
+async def _pm_watch_loop():
     # Background watcher: on dev 'done', complete current task and dispatch next
-    async def _watch():
+    while True:
         from .db import get_setting as _get
         from .db import set_task_status as _set_status
 
@@ -270,10 +284,10 @@ async def _startup():
                             await _wh({"type": "task_failed", "task_id": task_id})
                         except Exception:
                             pass
-                        nxt = await pm_next_and_dispatch(_enqueue_message, "pm")
-                        if nxt is None:
-                            await pm_final_summary(_enqueue_message, "pm")
-                        continue
+                nxt = await pm_next_and_dispatch(_enqueue_message, "pm")
+                if nxt is None:
+                    await pm_final_summary(_enqueue_message, "pm")
+                continue
 
             if evt.get("type") == "done" and (_get("pm", "pm_active") == "1"):
                 # mark first in_progress as done and dispatch next
@@ -332,8 +346,6 @@ async def _startup():
                 nxt = await pm_next_and_dispatch(_enqueue_message, "pm")
                 if nxt is None:
                     await pm_final_summary(_enqueue_message, "pm")
-
-    asyncio.create_task(_watch())
 
 
 async def ui_index(request: Request) -> HTMLResponse:
