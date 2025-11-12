@@ -1,0 +1,4 @@
+<div class="msg{% if role == 'you' %} from-user{% elif role == 'dev' %} from-dev{% else %} from-pm{% endif %}">
+  {{ text | e }}
+  <div class="timestamp">{{ role }} • now</div>
+</div>

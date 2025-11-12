@@ -1,0 +1,22 @@
+<!doctype html>
+<html lang="en">
+  <head>
+    <meta charset="utf-8" />
+    <meta name="viewport" content="width=device-width, initial-scale=1" />
+    <title>Core Dev/PM Chat</title>
+    <link rel="stylesheet" href="/static/styles.css" />
+    <script src="https://unpkg.com/htmx.org@1.9.12"></script>
+  </head>
+  <body>
+    <header class="app-bar">
+      <div class="app-title">Core Dev/PM Chat</div>
+      <div class="chip"><span class="dot"></span> HTMX + Starlette</div>
+      <div style="margin-left:auto; display:flex; gap:8px; align-items:center;">
+        <a class="icon-btn" href="/ui/mockups/">Mockups</a>
+      </div>
+    </header>
+    {% block content %}{% endblock %}
+    <script src="/static/app.js"></script>
+  </body>
+  <!-- Server-rendered HTMX views; SSE handled by app.js -->
+</html>

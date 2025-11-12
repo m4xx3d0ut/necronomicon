@@ -9,9 +9,10 @@ from typing import AsyncIterator
 
 from starlette.applications import Starlette
 from starlette.requests import Request
-from starlette.responses import JSONResponse, StreamingResponse
+from starlette.responses import HTMLResponse, JSONResponse, StreamingResponse
 from starlette.routing import Route
 from starlette.staticfiles import StaticFiles
+from starlette.templating import Jinja2Templates
 
 from .broker import broadcast
 from .codex_client import get_codex_client
@@ -37,41 +38,7 @@ async def chat_send(request: Request) -> JSONResponse:
     if not message:
         return JSONResponse({"error": "message required"}, status_code=422)
 
-    rec = {
-        "ts": datetime.utcnow().isoformat(),
-        "room": room,
-        "role": role,
-        "message": message,
-    }
-    _append_transcript(room, rec)
-
-    if message.strip().startswith("/"):
-        # Route slash commands to codex-adapter
-        client = get_codex_client()
-
-        async def _run_codex() -> None:
-            try:
-                task_id = await client.start_task(message, room)
-                async for evt in client.stream_events(task_id):
-                    # Normalize a couple of generic fields to our event schema
-                    if evt.get("type") in {"token", "done", "error", "log"}:
-                        await broadcast.publish(room, evt)
-                    else:
-                        await broadcast.publish(room, {"type": "log", "data": evt})
-            except Exception as e:  # pragma: no cover
-                await broadcast.publish(room, {"type": "error", "text": str(e)})
-
-        asyncio.create_task(_run_codex())
-    else:
-        # Kick off background generation using default provider -> broker
-        provider = default_provider()
-
-        async def _run_echo():
-            async for tok in provider.stream(message):
-                await broadcast.publish(room, {"type": "token", "text": tok})
-            await broadcast.publish(room, {"type": "done"})
-
-        asyncio.create_task(_run_echo())
+    await _enqueue_message(room, message, role)
     # Return immediately; events will stream to listeners
     return JSONResponse({"queued": True, "room": room})
 
@@ -113,6 +80,41 @@ def _append_transcript(room: str, record: dict) -> None:
         f.write(json.dumps(record, ensure_ascii=False) + "\n")
 
 
+async def _enqueue_message(room: str, message: str, role: str = "user") -> None:
+    rec = {
+        "ts": datetime.utcnow().isoformat(),
+        "room": room,
+        "role": role,
+        "message": message,
+    }
+    _append_transcript(room, rec)
+
+    if message.strip().startswith("/"):
+        client = get_codex_client()
+
+        async def _run_codex() -> None:
+            try:
+                task_id = await client.start_task(message, room)
+                async for evt in client.stream_events(task_id):
+                    if evt.get("type") in {"token", "done", "error", "log"}:
+                        await broadcast.publish(room, evt)
+                    else:
+                        await broadcast.publish(room, {"type": "log", "data": evt})
+            except Exception as e:  # pragma: no cover
+                await broadcast.publish(room, {"type": "error", "text": str(e)})
+
+        asyncio.create_task(_run_codex())
+    else:
+        provider = default_provider()
+
+        async def _run_echo() -> None:
+            async for tok in provider.stream(message):
+                await broadcast.publish(room, {"type": "token", "text": tok})
+            await broadcast.publish(room, {"type": "done"})
+
+        asyncio.create_task(_run_echo())
+
+
 routes = [
     Route("/health", health, methods=["GET"]),
     Route("/chat/{room}", chat_send, methods=["POST"]),
@@ -124,3 +126,27 @@ if Path("web/mockups").exists():
     app.mount(
         "/ui/mockups", StaticFiles(directory="web/mockups", html=True), name="mockups"
     )
+if Path("web/static").exists():
+    app.mount("/static", StaticFiles(directory="web/static"), name="static")
+
+TEMPLATES = Jinja2Templates(directory="web/templates")
+
+
+async def ui_index(request: Request) -> HTMLResponse:
+    return TEMPLATES.TemplateResponse(request, "index.html", {"rooms": ["pm", "dev"]})
+
+
+async def ui_send(request: Request) -> HTMLResponse:
+    room = request.path_params.get("room", "default")
+    form = await request.form()
+    message = str(form.get("message", "")).strip()
+    if not message:
+        return HTMLResponse("", status_code=204)
+    await _enqueue_message(room, message, role="you")
+    return TEMPLATES.TemplateResponse(
+        request, "_message.html", {"room": room, "role": "you", "text": message}
+    )
+
+
+app.add_route("/", ui_index, methods=["GET"])
+app.add_route("/ui/send/{room}", ui_send, methods=["POST"])

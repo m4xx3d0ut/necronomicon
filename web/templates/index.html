@@ -1,0 +1,40 @@
+{% extends "base.html" %}
+{% block content %}
+<div class="root-grid">
+  <aside class="sidebar">
+    <div>
+      <div class="section-title">Rooms</div>
+      <div class="list">
+        <div class="list-item" style="background:#222;">pm</div>
+        <div class="list-item" style="background:#222;">dev</div>
+      </div>
+    </div>
+    <div>
+      <div class="section-title">Files</div>
+      <ul class="tree">
+        <li>CONCEPT.md</li>
+        <li>FEAT.md</li>
+      </ul>
+    </div>
+  </aside>
+  <main class="content">
+    {% for room in rooms %}
+    <section class="pane" id="pane-{{ room }}">
+      <div class="pane-header">
+        <div class="tabs"><div class="tab active">{{ room|upper }} Agent</div></div>
+        <div style="color:#8f8f8f; font-size:12px;">Room: {{ room }}</div>
+      </div>
+      <div class="messages" id="msgs-{{ room }}">
+        <!-- Messages will be appended here -->
+      </div>
+      <div class="input-bar">
+        <form hx-post="/ui/send/{{ room }}" hx-target="#msgs-{{ room }}" hx-swap="beforeend" style="display:flex; gap:8px; width:100%;">
+          <input class="input" name="message" placeholder="Message {{ room }}… (use /open FEAT.md)" />
+          <button class="btn" type="submit">Send</button>
+        </form>
+      </div>
+    </section>
+    {% endfor %}
+  </main>
+</div>
+{% endblock %}
