@@ -11,6 +11,23 @@ Quickstart
 - Docker Compose (app + adapter):
   - make compose-up
 
+Make Targets
+- make setup — create venv, install deps, install git hooks
+- make dev — run Starlette app with reload on :8000
+- make dev-codex — run Node adapter on :8787
+- make test — run pytest with coverage
+- make fmt — format Python via Black
+- make lint — run Ruff checks
+- make hooks — run pre-commit across repo
+- make compose-up / make compose-down — Docker compose
+
+PM Orchestrator (Markdown → Tasks → Dev)
+- In the PM pane, click “Run Spec” to upload a `.md` file. The PM agent extracts atomic tasks (OpenAI if configured; fallback uses headings).
+- The first task is dispatched to Dev automatically with a reminder to include `[task:N] done` upon completion.
+- On Dev ‘done’, PM marks the current task done and dispatches the next. On error, PM auto‑retries up to `pm_max_retry`.
+- Use the Tasks panel to filter, Mark Done/Retry/Failed, Reopen, Dispatch next, and Export CSV.
+- View a compact dashboard at `/tasks` (auto‑refreshing).
+
 Run Modes
 - Simulated Apply (default): Patch bubbles stream; Apply button publishes patch/log/done — no filesystem writes.
 - Real Apply (guarded): Set `APPLY_REAL=1` on the app and `ADAPTER_ALLOW_REAL_APPLY=1` on the adapter (and configure `CODEX_BIN`/`CODEX_API_KEY`). The app forwards `/ui/apply` to the adapter; the banner shows “Apply: Real”.
@@ -22,6 +39,7 @@ Providers
 
 PM ↔ Dev
 - In the PM pane, click “Send to Dev” or type `/to-dev …` to forward a message to the Dev room. Optionally set `PM_AGENT_MODE=openai` to rewrite PM text into a developer instruction.
+ - Strict ack: Dev should include `[task:N] done` when a step is complete (the PM reminder is sent with each dispatch).
 
 Security
 - Optional basic auth via `BASIC_AUTH_USER/PASS`. A simple login form sets a session cookie.
@@ -31,8 +49,13 @@ Testing
 - make test — runs pytest (API + UI routes) and skips long-lived SSE tests.
 - make hooks — runs black/ruff/whitespace hooks.
 
+Contributing
+- See `CONTRIBUTING.md` for workflow, coding style, and PR/commit guidelines.
+- See `AGENTS.md` for repository conventions used by agent contributors.
+
 Configuration
 - See `config/.env.example` for all env vars (server + adapter) and recommended defaults.
+ - Useful: `PM_MAX_RETRY` (or Admin form), `WEBHOOK_URL` (receives task_failed and summary events).
 
 Folder Map
 - `server/` Starlette app, providers, SSE broker, security, DB.
@@ -40,6 +63,7 @@ Folder Map
 - `web/` HTMX templates + static CSS/JS; mockups under `/ui/mockups`.
 - `tests/` pytest (httpx-based) with broker-level assertions.
 - `infra/` docker-compose.
+ - `config/` env examples and MCP configs.
 
 Operations
 - Enable Real Apply safely:

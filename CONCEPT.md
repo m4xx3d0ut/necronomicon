@@ -1,29 +1,29 @@
-# Possible use case
+# Concept
 
-Htmx sse chat interface, support openai API, Codex node package as a back end, Gemini, generic openai adapter for vllm or similar
+An HTMX + SSE chat workspace with two personas (PM and Dev). Supports OpenAI (and other providers), a Codex CLI adapter for code operations, and future Gemini/VLLM adapters via a common provider interface.
 
-# Dir browser to set agent to project path
+## Goals
+- Upload Markdown specs → extract atomic tasks → orchestrate delivery to Dev.
+- Stream back model tokens, tool runs, and patch diffs in a unified timeline.
+- Browse repo files, inject snippets into chat, and safely apply patches.
 
-Upload markdown specs to chat, transfer to working dir, to pass to codex for actioning
+## Agents
+- Dev Agent: runs inside the project path, executes Codex commands, streams logs/patches, and exposes slash commands (e.g., `/open`, `/apply`).
+- PM Agent: server‑side orchestrator that parses specs into tasks, dispatches to Dev, tracks `[task:N] done` acknowledgements, retries on failure, and provides an admin/tasks dashboard.
 
-Stream back fs changes, f list, open remote file, edit / save / push
+## MCP & Integrations
+- Global MCP connections plus per‑agent MCP; adapters exposed back to the UI.
+- Plan to expose the app itself as an MCP endpoint for other tools.
 
-# Two agents
+## Filesystem & Remotes
+- Expose server‑hosted git directories to the UI; support SSHFS‑mounted repos.
+- UI for configuring SSH public key and SSH connection details (future).
 
-Dev/PM, each with their own chat window, each should support its own mcp connections and well as shared mcp connections between dev/pm
+## UI & Layout
+- Responsive design: side‑by‑side PM/Dev panes on desktop; tabs on mobile.
+- Left rail: project chats and git directory browser.
+- Header/footer with key actions, status chips, and help links.
 
-the dev agent running in project path, runs codex session in remote project dir, stream responses back to chat, stream back transcript view, expose "/" commands to UI chat
-project manager, runs server side, sees all project chats, can upload markdown specs from UI to PM agent for actioning on specific projects we have agents running in, the PM can respond in agent chats, read results, and iterate until tasks are completed
-Req
-
-# global mcp connections
-
-per agent mcp connections
-expose as mcp to other systems
-expose server host git dir paths to UI
-expose sshfs git dir mounts to UI
-need to configure ssh pub key and ssh conn details for sshfs connections in UI
-must have responsive layout and transition well to mobile
-for desktop, should show tabbed chats or side by side dev/pm chat panes
-project chats and git dir browser in left side pane of desktop view
-include header/footer with horiz dividers and relevant header links / buttons / elements / etc
+## Requirements & Safety
+- Simulated apply by default; opt‑in Real Apply with explicit env flags and allow/deny command lists.
+- Sanitize user inputs (prompts, paths). Validate CORS/SSE headers.
