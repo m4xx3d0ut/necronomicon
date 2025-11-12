@@ -669,6 +669,14 @@ app.add_route("/login", ui_login, methods=["POST"])
 app.add_route("/logout", ui_logout, methods=["POST"])
 
 
+async def ui_tasks_page(request: Request) -> HTMLResponse:
+    filt = (request.query_params.get("filter") or "all").lower()
+    return TEMPLATES.TemplateResponse(request, "tasks_only.html", {"filter": filt})
+
+
+app.add_route("/tasks", ui_tasks_page, methods=["GET"])
+
+
 async def ui_admin(request: Request) -> HTMLResponse:
     rooms = ["pm", "dev"]
     from .db import get_setting as _get_setting

@@ -31,5 +31,14 @@
       {% endfor %}
     </tbody>
   </table>
+  <div style="margin-top:12px; display:flex; gap:8px; align-items:center;">
+    <div class="chip">PM Tasks: pending {{ pm_task_counts.todo + pm_task_counts.retry + pm_task_counts.in_progress }}, done {{ pm_task_counts.done }}, failed {{ pm_task_counts.failed }}</div>
+    <form hx-post="/ui/tasks/clear/pm" hx-swap="none" onsubmit="return confirm('Clear ALL PM tasks?')">
+      <button class="icon-btn" type="submit">Clear PM Tasks</button>
+    </form>
+    {% if webhook_on %}
+    <div class="chip"><span class="dot"></span> Webhook: On</div>
+    {% endif %}
+  </div>
 </main>
 {% endblock %}

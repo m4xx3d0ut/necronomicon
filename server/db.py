@@ -301,6 +301,18 @@ def pending_count(room: str) -> int:
     return int(cur.fetchone()[0])
 
 
+def tasks_counts(room: str) -> dict:
+    cx = _get_conn()
+    cur = cx.execute(
+        "SELECT status, COUNT(1) c FROM tasks WHERE room=? GROUP BY status",
+        (room,),
+    )
+    out = {"todo": 0, "in_progress": 0, "retry": 0, "done": 0, "failed": 0}
+    for row in cur.fetchall():
+        out[row[0]] = int(row[1])
+    return out
+
+
 def last_message(room: str) -> Optional[sqlite3.Row]:
     cx = _get_conn()
     cur = cx.execute(
