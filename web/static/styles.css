@@ -51,3 +51,11 @@ body { margin:0; background: var(--color-surface); color: var(--color-on-surface
   .sidebar { display:none; }
   .content { grid-template-columns:1fr; height: calc(100vh - 56px); }
 }
+
+/* Diff rendering */
+.diff { background:#0f0f0f; border:1px solid var(--color-outline); padding:10px; border-radius:10px; overflow:auto; }
+.diff-line { white-space: pre-wrap; font-family: ui-monospace, SFMono-Regular, Menlo, Consolas, monospace; }
+.diff-add { background: #10351a; color:#c7f7d4; }
+.diff-del { background: #3a1518; color:#ffd6d6; }
+.diff-hunk { background: #1a2238; color:#d0e2ff; }
+.diff-file { background: #2a2a2a; color:#cfcfcf; font-weight:600; }

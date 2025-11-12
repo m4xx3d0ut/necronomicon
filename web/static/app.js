@@ -55,10 +55,9 @@
 function appendPatchBubble(container, room, patchText) {
   const div = document.createElement("div");
   div.className = `msg ${room === "dev" ? "from-dev" : "from-pm"}`;
-  const pre = document.createElement("pre");
-  pre.style.whiteSpace = "pre-wrap";
-  pre.style.fontFamily = "ui-monospace, SFMono-Regular, Menlo, Consolas, monospace";
-  pre.textContent = patchText;
+  const pre = document.createElement("div");
+  pre.className = "diff";
+  pre.append(...renderDiffLines(patchText));
   div.appendChild(pre);
   const ts = document.createElement("div");
   ts.className = "timestamp";
@@ -66,4 +65,25 @@ function appendPatchBubble(container, room, patchText) {
   div.appendChild(ts);
   container.appendChild(div);
   container.scrollTop = container.scrollHeight;
+}
+
+function renderDiffLines(text) {
+  const lines = String(text).split(/\r?\n/);
+  return lines.map((line) => {
+    const el = document.createElement("div");
+    el.className = "diff-line";
+    if (line.startsWith("+++ ") || line.startsWith("--- ") || line.startsWith("diff --git")) {
+      el.classList.add("diff-file");
+    } else if (line.startsWith("@@")) {
+      el.classList.add("diff-hunk");
+    } else if (line.startsWith("+")) {
+      if (!line.startsWith("+++")) el.classList.add("diff-add");
+    } else if (line.startsWith("-")) {
+      if (!line.startsWith("---")) el.classList.add("diff-del");
+    } else if (line.startsWith("*** ")) {
+      el.classList.add("diff-file");
+    }
+    el.textContent = line;
+    return el;
+  });
 }

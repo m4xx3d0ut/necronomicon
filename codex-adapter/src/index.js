@@ -101,6 +101,31 @@ class TaskManager {
 
     proc.stdout.setEncoding('utf8');
     let stdoutBuf = '';
+    const shapeEvent = (evt) => {
+      try {
+        if (!evt || typeof evt !== 'object') return { type: 'log', data: evt };
+        if (['token', 'done', 'error', 'log', 'patch'].includes(evt.type)) return evt;
+        // Common shapes → normalized
+        if (evt.type === 'apply_patch' || evt.type === 'patch_generated') {
+          const text = evt.patch || evt.diff || evt.text || '';
+          return { type: 'patch', text };
+        }
+        if (evt.patch || evt.diff || (typeof evt.text === 'string' && evt.text.startsWith('*** Begin Patch'))) {
+          return { type: 'patch', text: evt.patch || evt.diff || evt.text };
+        }
+        if (evt.delta || evt.token) {
+          return { type: 'token', text: evt.delta || evt.token };
+        }
+        if (evt.stdout || evt.stderr) {
+          const text = [evt.stdout, evt.stderr].filter(Boolean).join('\n');
+          return { type: 'log', text };
+        }
+        return { type: 'log', data: evt };
+      } catch (e) {
+        return { type: 'log', text: String(e && e.message || e) };
+      }
+    };
+
     proc.stdout.on('data', (chunk) => {
       stdoutBuf += chunk;
       let idx;
@@ -110,7 +135,7 @@ class TaskManager {
         if (!line.trim()) continue;
         try {
           const evt = JSON.parse(line);
-          push(evt);
+          push(shapeEvent(evt));
         } catch {
           push({ type: 'log', text: line });
         }
