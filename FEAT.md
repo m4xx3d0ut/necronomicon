@@ -24,13 +24,15 @@ Endpoints
   - GET /, GET /ui/tree, GET /ui/snippet, POST /ui/send/{room}
   - POST /chat/{room}, GET /events/{room}
   - GET /ui/history/{room}/messages (timeline chunk), POST /ui/clear/{room}
-  - POST /ui/apply/{room} (safe simulate)
+  - POST /ui/apply/{room} (simulate by default; forwards to adapter if APPLY_REAL=1)
+  - POST /ui/provider/{room} (Echo/OpenAI per-room selection)
+  - GET /login (form), POST /login (sets cookie session), POST /logout
 - Adapter:
-  - GET /codex/version, POST /codex/tasks {command, cwd?} → {id}, GET /codex/events/{id} (SSE)
+  - GET /codex/version, POST /codex/tasks {command} → {id}, GET /codex/events/{id} (SSE)
 
 Configuration
-- Server: BASIC_AUTH_USER/PASS, RATE_LIMIT_PER_MIN, CORS_ALLOW_ORIGINS, DB_PATH, CODEX_ADAPTER_URL, DEBUG.
-- Adapter: REPO_ROOT, CODEX_BIN (default codex), CODEX_API_KEY, PORT.
+- Server: BASIC_AUTH_USER/PASS, RATE_LIMIT_PER_MIN, CORS_ALLOW_ORIGINS, DB_PATH, CODEX_ADAPTER_URL, DEBUG, APPLY_REAL, PROVIDER, OPENAI_API_KEY, OPENAI_MODEL, OPENAI_BASE_URL, PM_AGENT_MODE.
+- Adapter: REPO_ROOT, CODEX_BIN (default codex), CODEX_API_KEY, PORT, ADAPTER_ALLOW_REAL_APPLY, ADAPTER_ALLOW_COMMANDS, ADAPTER_DENY_COMMANDS.
 - Compose: infra/docker-compose.yml; example env in config/.env.example.
 
 Dev Commands
