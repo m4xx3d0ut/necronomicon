@@ -1,0 +1,28 @@
+version: "3.9"
+services:
+  app:
+    image: python:3.13-slim
+    working_dir: /workspace
+    volumes:
+      - ../:/workspace
+    environment:
+      - DEBUG=1
+      - CODEX_ADAPTER_URL=http://codex-adapter:8787
+    command: bash -lc "pip install -U pip && pip install -e . && uvicorn server.app:app --host 0.0.0.0 --port 8000"
+    ports:
+      - "8000:8000"
+    depends_on:
+      - codex-adapter
+
+  codex-adapter:
+    image: node:20-alpine
+    working_dir: /workspace/codex-adapter
+    volumes:
+      - ../:/workspace
+    environment:
+      - REPO_ROOT=/workspace
+      - CODEX_BIN=codex
+      # - CODEX_API_KEY=...
+    command: sh -lc "npm install && node src/index.js"
+    ports:
+      - "8787:8787"

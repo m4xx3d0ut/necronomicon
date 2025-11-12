@@ -37,3 +37,9 @@ build:
 
 clean:
 	rm -rf $(VENV) .pytest_cache .ruff_cache htmlcov coverage.xml
+
+compose-up:
+	cd infra && docker compose up --build
+
+compose-down:
+	cd infra && docker compose down

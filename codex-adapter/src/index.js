@@ -80,6 +80,7 @@ class TaskManager {
             if (line.startsWith('+') && !line.startsWith('+++')) add++;
             if (line.startsWith('-') && !line.startsWith('---')) del++;
           }
+          push({ type: 'patch', text: patch });
           push({ type: 'log', text: `simulate apply: ${files} files, +${add}/-${del} lines` });
         } catch (err) {
           push({ type: 'error', message: String(err && err.message || err) });

@@ -11,6 +11,9 @@
         const data = JSON.parse(ev.data);
         if (data.type === "token") {
           appendOrGrowBubble(target, room, data.text);
+        } else if (data.type === "patch") {
+          appendPatchBubble(target, room, data.text);
+          current.delete(room);
         } else if (data.type === "error") {
           appendOrGrowBubble(target, room, `Error: ${data.text || data.message}`, true);
           current.delete(room);
@@ -48,3 +51,19 @@
       .replaceAll("'", "&#039;");
   }
 })();
+
+function appendPatchBubble(container, room, patchText) {
+  const div = document.createElement("div");
+  div.className = `msg ${room === "dev" ? "from-dev" : "from-pm"}`;
+  const pre = document.createElement("pre");
+  pre.style.whiteSpace = "pre-wrap";
+  pre.style.fontFamily = "ui-monospace, SFMono-Regular, Menlo, Consolas, monospace";
+  pre.textContent = patchText;
+  div.appendChild(pre);
+  const ts = document.createElement("div");
+  ts.className = "timestamp";
+  ts.textContent = `${room} • patch`;
+  div.appendChild(ts);
+  container.appendChild(div);
+  container.scrollTop = container.scrollHeight;
+}
