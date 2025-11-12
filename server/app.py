@@ -213,6 +213,61 @@ async def _startup():
         from .db import set_task_status as _set_status
 
         async for evt in broadcast.stream("dev"):
+            # auto-retry on error
+            if evt.get("type") == "error" and (_get("pm", "pm_active") == "1"):
+                from .db import inc_task_retry as _inc_retry
+                from .db import last_message as _last_msg
+
+                # retry limit (db setting overrides env)
+                try:
+                    max_retry = int(
+                        _get("pm", "pm_max_retry") or os.getenv("PM_MAX_RETRY", "2")
+                    )
+                except Exception:
+                    max_retry = 2
+                last = _last_msg("dev")
+                task_id = None
+                if last:
+                    import re
+
+                    m = re.search(r"\[task:(\d+)\]", last["message"])  # type: ignore[index]
+                    if m:
+                        task_id = int(m.group(1))
+                if not task_id:
+                    hint = _get("pm", "pm_active_task")
+                    if hint:
+                        try:
+                            task_id = int(hint)
+                        except Exception:
+                            task_id = None
+                if task_id:
+                    count = _inc_retry(task_id)
+                    if count <= max_retry:
+                        msg = (
+                            f"orchestrator: retry task {task_id} "
+                            f"({count}/{max_retry})"
+                        )
+                        await _publish_event("pm", {"type": "log", "text": msg})
+                        from .pm_orchestrator import (
+                            dispatch_task_by_id as _dispatch_task,
+                        )
+
+                        await _dispatch_task(_enqueue_message, "pm", task_id)
+                        continue
+                    else:
+                        from .db import set_task_status as _set_task_status
+
+                        _set_task_status(task_id, "failed", err="auto-retries exceeded")
+                        msg2 = (
+                            f"orchestrator: task {task_id} failed after {count} "
+                            "retries"
+                        )
+                        await _publish_event("pm", {"type": "log", "text": msg2})
+                        nxt = await pm_next_and_dispatch(_enqueue_message, "pm")
+                        if nxt is None:
+                            await pm_final_summary(_enqueue_message, "pm")
+                        continue
+
             if evt.get("type") == "done" and (_get("pm", "pm_active") == "1"):
                 # mark first in_progress as done and dispatch next
                 from .db import _get_conn
@@ -365,6 +420,11 @@ async def ui_upload(request: Request) -> HTMLResponse:
     from .pm_orchestrator import start_from_markdown as _start
 
     await _start("pm", str(path), text)
+    # dispatch first task automatically
+    await pm_next_and_dispatch(_enqueue_message, "pm")
+    await _publish_event(
+        "pm", {"type": "log", "text": f"orchestrator: started from {name}"}
+    )
     # Return tasks partial
     return await ui_tasks(request)
 
@@ -501,6 +561,7 @@ app.add_route("/ui/task/status", ui_task_status, methods=["POST"])
 async def ui_task_dispatch(request: Request) -> HTMLResponse:
     # manually dispatch next task
     await pm_next_and_dispatch(_enqueue_message, "pm")
+    await _publish_event("pm", {"type": "log", "text": "orchestrator: manual dispatch"})
     return HTMLResponse("", status_code=204)
 
 
