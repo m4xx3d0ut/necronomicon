@@ -263,6 +263,13 @@ async def _startup():
                             "retries"
                         )
                         await _publish_event("pm", {"type": "log", "text": msg2})
+                        # webhook for failure
+                        try:
+                            from .pm_orchestrator import _webhook_notify as _wh
+
+                            await _wh({"type": "task_failed", "task_id": task_id})
+                        except Exception:
+                            pass
                         nxt = await pm_next_and_dispatch(_enqueue_message, "pm")
                         if nxt is None:
                             await pm_final_summary(_enqueue_message, "pm")

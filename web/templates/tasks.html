@@ -48,11 +48,18 @@
               <input type="hidden" name="action" value="retry" />
               <button class="icon-btn" type="submit">Retry</button>
             </form>
-            <form hx-post="/ui/task/status" hx-swap="none">
+            <form hx-post="/ui/task/status" hx-swap="none" onsubmit="return confirm('Mark this task as failed?')">
               <input type="hidden" name="task_id" value="{{ t['id'] }}" />
               <input type="hidden" name="action" value="failed" />
               <button class="icon-btn" type="submit">Mark Failed</button>
             </form>
+            {% if t['status'] in ['failed','done'] %}
+            <form hx-post="/ui/task/status" hx-swap="none">
+              <input type="hidden" name="task_id" value="{{ t['id'] }}" />
+              <input type="hidden" name="action" value="todo" />
+              <button class="icon-btn" type="submit">Reopen</button>
+            </form>
+            {% endif %}
           </div>
         </div>
       {% endfor %}

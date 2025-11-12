@@ -137,6 +137,26 @@ async def final_summary(enqueue_message, room: str) -> None:
             summary = None
     text = summary or f"PM summary: {len(done)}/{total} tasks completed."
     await enqueue_message("pm", text, role="pm-agent")
+    await _webhook_notify(
+        {
+            "type": "summary",
+            "room": room,
+            "done": len(done),
+            "total": total,
+            "text": text,
+        }
+    )
+
+
+async def _webhook_notify(payload: dict) -> None:
+    url = os.getenv("WEBHOOK_URL")
+    if not url:
+        return
+    try:
+        async with httpx.AsyncClient(timeout=5) as ac:
+            await ac.post(url, json=payload)
+    except Exception:
+        pass
 
 
 pass
