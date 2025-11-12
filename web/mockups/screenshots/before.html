@@ -1,0 +1,880 @@
+<!doctype html>
+<html lang="en">
+  <head>
+    <meta charset="utf-8" />
+    <meta name="viewport" content="width=device-width, initial-scale=1" />
+    <title>Core Dev/PM Chat</title>
+<link rel="stylesheet" href="/static/brand.css" />
+    <link rel="stylesheet" href="/static/styles.css" />
+<link rel="icon" type="image/png" sizes="32x32" href="/brand/favicon-32.png" />
+<link rel="apple-touch-icon" href="/brand/apple-touch-icon.png" />
+<meta name="theme-color" content="#0B1214" />
+    <script src="https://unpkg.com/htmx.org@1.9.12"></script>
+  </head>
+  <body>
+    <header class="app-bar"> <div class="app-title">Core Dev/PM Chat</div>
+      <div class="chip"><span class="dot"></span> HTMX + Starlette</div>
+      
+      <div class="chip">Apply: Sim</div>
+      
+      
+      <div class="chip" style="border-color:#7f1d1d;color:#fca5a5;background:#1f0f0f">Adapter: Down</div>
+      
+      <div style="margin-left:auto; display:flex; gap:8px; align-items:center;">
+        <a class="icon-btn" href="/ui/mockups/">Mockups</a>
+        <a class="icon-btn" href="/admin">Admin</a>
+        <form action="/logout" method="post"><button class="icon-btn" type="submit">Logout</button></form>
+        <a class="icon-btn" href="/login">Login</a>
+      </div>
+    </header>
+    
+<div class="root-grid">
+  <aside class="sidebar">
+    <div>
+      <div class="section-title">Rooms</div>
+      <div class="list">
+        <div class="list-item" style="background:#222;">pm</div>
+        <div class="list-item" style="background:#222;">dev</div>
+      </div>
+    </div>
+    <div>
+      <div class="section-title">Files</div>
+      <div id="files-list" hx-get="/ui/tree" hx-trigger="load" hx-swap="innerHTML"></div>
+    </div>
+  </aside>
+  <main class="content">
+    
+    <section class="pane" id="pane-pm">
+      <div class="pane-header">
+        <div class="tabs"><div class="tab active">PM Agent</div>
+          <div class="tab">OPENAI</div>
+        </div>
+        <form hx-post="/ui/provider/pm" hx-swap="none" style="display:flex; gap:8px; align-items:center;">
+          <label style="font-size:12px; color:#9aa0a6;">Provider</label>
+          <select name="provider" class="icon-btn" onchange="this.form.requestSubmit()">
+            <option value="echo" >Echo</option>
+            <option value="openai" selected>OpenAI</option>
+          </select>
+        </form>
+        <div style="color:#8f8f8f; font-size:12px;">Room: pm</div>
+      </div>
+      
+      <div class="input-bar">
+        <form hx-post="/ui/upload/pm" hx-target="#tasks-pm" hx-swap="innerHTML" enctype="multipart/form-data" style="display:flex; gap:8px; width:100%;">
+          <input type="file" name="file" accept=".md,text/markdown" class="icon-btn" />
+          <button class="btn" type="submit">Run Spec</button>
+        </form>
+      </div>
+      
+      <div class="messages" id="msgs-pm">
+        <div style="display:flex; gap:8px; margin-bottom:8px;">
+          <form hx-get="/ui/history/pm/messages" hx-target="#msgs-pm" hx-swap="afterbegin" hx-include="#mcount-pm">
+            <input type="hidden" id="mcount-pm" name="skip" value="2" />
+            <button id="btn-more-pm" class="icon-btn" type="submit" disabled>Load older (<span id="remaining-pm">0</span>)</button>
+          </form>
+          <form hx-post="/ui/clear/pm" hx-target="#msgs-pm" hx-swap="innerHTML">
+            <button class="icon-btn" type="submit" onclick="return confirm('Clear history for pm?')">Clear</button>
+          </form>
+        </div>
+        
+          
+            <div class="msg from-pm">
+              /to-dev implement feature X
+              <div class="timestamp">user • 17:43</div>
+            </div>
+          
+        
+          
+            
+              <div class="msg from-pm">
+                orchestrator: started from spec.md
+                <div class="timestamp">pm • log • 17:43</div>
+              </div>
+            
+          
+        
+      </div>
+      
+      <div id="tasks-pm" hx-get="/ui/tasks/pm" hx-trigger="load" hx-swap="innerHTML" class="messages"></div>
+      
+      <div class="input-bar">
+        <form hx-post="/ui/send/pm" hx-target="#msgs-pm" hx-swap="beforeend" style="display:flex; gap:8px; width:100%;">
+          <input id="input-pm" class="input" name="message" placeholder="Message pm… (use /open FEAT.md; include [task:N] if replying to a task)" />
+          
+            <button class="icon-btn" type="button" onclick="window.sendToDev && window.sendToDev('pm')">Send to Dev</button>
+          
+          <button class="btn" type="submit">Send</button>
+        </form>
+      </div>
+    </section>
+    
+    <section class="pane" id="pane-dev">
+      <div class="pane-header">
+        <div class="tabs"><div class="tab active">DEV Agent</div>
+          <div class="tab">OPENAI</div>
+        </div>
+        <form hx-post="/ui/provider/dev" hx-swap="none" style="display:flex; gap:8px; align-items:center;">
+          <label style="font-size:12px; color:#9aa0a6;">Provider</label>
+          <select name="provider" class="icon-btn" onchange="this.form.requestSubmit()">
+            <option value="echo" >Echo</option>
+            <option value="openai" selected>OpenAI</option>
+          </select>
+        </form>
+        <div style="color:#8f8f8f; font-size:12px;">Room: dev</div>
+      </div>
+      
+      <div class="messages" id="msgs-dev">
+        <div style="display:flex; gap:8px; margin-bottom:8px;">
+          <form hx-get="/ui/history/dev/messages" hx-target="#msgs-dev" hx-swap="afterbegin" hx-include="#mcount-dev">
+            <input type="hidden" id="mcount-dev" name="skip" value="100" />
+            <button id="btn-more-dev" class="icon-btn" type="submit" >Load older (<span id="remaining-dev">982</span>)</button>
+          </form>
+          <form hx-post="/ui/clear/dev" hx-target="#msgs-dev" hx-swap="innerHTML">
+            <button class="icon-btn" type="submit" onclick="return confirm('Clear history for dev?')">Clear</button>
+          </form>
+        </div>
+        
+          
+            <div class="msg from-dev">
+              /open FEAT.md
+              <div class="timestamp">user • 01:58</div>
+            </div>
+          
+        
+          
+            
+              <div class="msg from-dev">
+                {&#34;type&#34;: &#34;done&#34;}
+                <div class="timestamp">dev • done • 01:58</div>
+              </div>
+            
+          
+        
+          
+            <div class="msg from-user">
+              hello
+              <div class="timestamp">you • 01:58</div>
+            </div>
+          
+        
+          
+            
+              <div class="msg from-dev">
+                {&#34;type&#34;: &#34;done&#34;}
+                <div class="timestamp">dev • done • 01:58</div>
+              </div>
+            
+          
+        
+          
+            <div class="msg from-dev">
+              /open FEAT.md
+              <div class="timestamp">user • 01:58</div>
+            </div>
+          
+        
+          
+            
+              <div class="msg from-dev">
+                {&#34;type&#34;: &#34;done&#34;}
+                <div class="timestamp">dev • done • 01:58</div>
+              </div>
+            
+          
+        
+          
+            <div class="msg from-user">
+              hello
+              <div class="timestamp">you • 01:58</div>
+            </div>
+          
+        
+          
+            
+              <div class="msg from-dev">
+                {&#34;type&#34;: &#34;done&#34;}
+                <div class="timestamp">dev • done • 01:58</div>
+              </div>
+            
+          
+        
+          
+            <div class="msg from-dev">
+              /open FEAT.md
+              <div class="timestamp">user • 01:58</div>
+            </div>
+          
+        
+          
+            
+              <div class="msg from-dev">
+                {&#34;type&#34;: &#34;done&#34;}
+                <div class="timestamp">dev • done • 01:58</div>
+              </div>
+            
+          
+        
+          
+            <div class="msg from-user">
+              hello
+              <div class="timestamp">you • 01:58</div>
+            </div>
+          
+        
+          
+            
+              <div class="msg from-dev">
+                {&#34;type&#34;: &#34;done&#34;}
+                <div class="timestamp">dev • done • 01:58</div>
+              </div>
+            
+          
+        
+          
+            <div class="msg from-dev">
+              /open FEAT.md
+              <div class="timestamp">user • 01:59</div>
+            </div>
+          
+        
+          
+            
+              <div class="msg from-dev">
+                {&#34;type&#34;: &#34;done&#34;}
+                <div class="timestamp">dev • done • 01:59</div>
+              </div>
+            
+          
+        
+          
+            <div class="msg from-user">
+              hello
+              <div class="timestamp">you • 01:59</div>
+            </div>
+          
+        
+          
+            
+              <div class="msg from-dev">
+                {&#34;type&#34;: &#34;done&#34;}
+                <div class="timestamp">dev • done • 01:59</div>
+              </div>
+            
+          
+        
+          
+            <div class="msg from-dev">
+              /open FEAT.md
+              <div class="timestamp">user • 02:03</div>
+            </div>
+          
+        
+          
+            
+              <div class="msg from-dev">
+                {&#34;type&#34;: &#34;done&#34;}
+                <div class="timestamp">dev • done • 02:03</div>
+              </div>
+            
+          
+        
+          
+            <div class="msg from-user">
+              msg-0
+              <div class="timestamp">you • 02:03</div>
+            </div>
+          
+        
+          
+            <div class="msg from-user">
+              msg-1
+              <div class="timestamp">you • 02:03</div>
+            </div>
+          
+        
+          
+            <div class="msg from-user">
+              msg-2
+              <div class="timestamp">you • 02:03</div>
+            </div>
+          
+        
+          
+            <div class="msg from-user">
+              msg-3
+              <div class="timestamp">you • 02:03</div>
+            </div>
+          
+        
+          
+            <div class="msg from-user">
+              msg-4
+              <div class="timestamp">you • 02:03</div>
+            </div>
+          
+        
+          
+            <div class="msg from-user">
+              msg-5
+              <div class="timestamp">you • 02:03</div>
+            </div>
+          
+        
+          
+            <div class="msg from-user">
+              msg-6
+              <div class="timestamp">you • 02:03</div>
+            </div>
+          
+        
+          
+            <div class="msg from-user">
+              msg-7
+              <div class="timestamp">you • 02:03</div>
+            </div>
+          
+        
+          
+            <div class="msg from-user">
+              msg-8
+              <div class="timestamp">you • 02:03</div>
+            </div>
+          
+        
+          
+            <div class="msg from-user">
+              msg-9
+              <div class="timestamp">you • 02:03</div>
+            </div>
+          
+        
+          
+            <div class="msg from-user">
+              msg-10
+              <div class="timestamp">you • 02:03</div>
+            </div>
+          
+        
+          
+            <div class="msg from-user">
+              msg-11
+              <div class="timestamp">you • 02:03</div>
+            </div>
+          
+        
+          
+            <div class="msg from-user">
+              msg-12
+              <div class="timestamp">you • 02:03</div>
+            </div>
+          
+        
+          
+            <div class="msg from-user">
+              msg-13
+              <div class="timestamp">you • 02:03</div>
+            </div>
+          
+        
+          
+            <div class="msg from-user">
+              msg-14
+              <div class="timestamp">you • 02:03</div>
+            </div>
+          
+        
+          
+            <div class="msg from-user">
+              msg-15
+              <div class="timestamp">you • 02:03</div>
+            </div>
+          
+        
+          
+            <div class="msg from-user">
+              msg-16
+              <div class="timestamp">you • 02:03</div>
+            </div>
+          
+        
+          
+            <div class="msg from-user">
+              msg-17
+              <div class="timestamp">you • 02:03</div>
+            </div>
+          
+        
+          
+            <div class="msg from-user">
+              msg-18
+              <div class="timestamp">you • 02:03</div>
+            </div>
+          
+        
+          
+            <div class="msg from-user">
+              msg-19
+              <div class="timestamp">you • 02:03</div>
+            </div>
+          
+        
+          
+            <div class="msg from-user">
+              msg-20
+              <div class="timestamp">you • 02:03</div>
+            </div>
+          
+        
+          
+            <div class="msg from-user">
+              msg-21
+              <div class="timestamp">you • 02:03</div>
+            </div>
+          
+        
+          
+            <div class="msg from-user">
+              msg-22
+              <div class="timestamp">you • 02:03</div>
+            </div>
+          
+        
+          
+            <div class="msg from-user">
+              msg-23
+              <div class="timestamp">you • 02:03</div>
+            </div>
+          
+        
+          
+            <div class="msg from-user">
+              msg-24
+              <div class="timestamp">you • 02:03</div>
+            </div>
+          
+        
+          
+            <div class="msg from-user">
+              msg-25
+              <div class="timestamp">you • 02:03</div>
+            </div>
+          
+        
+          
+            <div class="msg from-user">
+              msg-26
+              <div class="timestamp">you • 02:03</div>
+            </div>
+          
+        
+          
+            <div class="msg from-user">
+              msg-27
+              <div class="timestamp">you • 02:03</div>
+            </div>
+          
+        
+          
+            <div class="msg from-user">
+              msg-28
+              <div class="timestamp">you • 02:03</div>
+            </div>
+          
+        
+          
+            <div class="msg from-user">
+              msg-29
+              <div class="timestamp">you • 02:03</div>
+            </div>
+          
+        
+          
+            <div class="msg from-user">
+              hello
+              <div class="timestamp">you • 02:03</div>
+            </div>
+          
+        
+          
+            
+              <div class="msg from-dev">
+                {&#34;type&#34;: &#34;done&#34;}
+                <div class="timestamp">dev • done • 02:03</div>
+              </div>
+            
+          
+        
+          
+            <div class="msg from-dev">
+              /open FEAT.md
+              <div class="timestamp">user • 02:09</div>
+            </div>
+          
+        
+          
+            
+              <div class="msg from-dev">
+                {&#34;type&#34;: &#34;done&#34;}
+                <div class="timestamp">dev • done • 02:09</div>
+              </div>
+            
+          
+        
+          
+            <div class="msg from-user">
+              msg-0
+              <div class="timestamp">you • 02:09</div>
+            </div>
+          
+        
+          
+            <div class="msg from-user">
+              msg-1
+              <div class="timestamp">you • 02:09</div>
+            </div>
+          
+        
+          
+            <div class="msg from-user">
+              msg-2
+              <div class="timestamp">you • 02:09</div>
+            </div>
+          
+        
+          
+            <div class="msg from-user">
+              msg-3
+              <div class="timestamp">you • 02:09</div>
+            </div>
+          
+        
+          
+            <div class="msg from-user">
+              msg-4
+              <div class="timestamp">you • 02:09</div>
+            </div>
+          
+        
+          
+            <div class="msg from-user">
+              msg-5
+              <div class="timestamp">you • 02:09</div>
+            </div>
+          
+        
+          
+            <div class="msg from-user">
+              msg-6
+              <div class="timestamp">you • 02:09</div>
+            </div>
+          
+        
+          
+            <div class="msg from-user">
+              msg-7
+              <div class="timestamp">you • 02:09</div>
+            </div>
+          
+        
+          
+            <div class="msg from-user">
+              msg-8
+              <div class="timestamp">you • 02:09</div>
+            </div>
+          
+        
+          
+            <div class="msg from-user">
+              msg-9
+              <div class="timestamp">you • 02:09</div>
+            </div>
+          
+        
+          
+            <div class="msg from-user">
+              msg-10
+              <div class="timestamp">you • 02:09</div>
+            </div>
+          
+        
+          
+            <div class="msg from-user">
+              msg-11
+              <div class="timestamp">you • 02:09</div>
+            </div>
+          
+        
+          
+            <div class="msg from-user">
+              msg-12
+              <div class="timestamp">you • 02:09</div>
+            </div>
+          
+        
+          
+            <div class="msg from-user">
+              msg-13
+              <div class="timestamp">you • 02:09</div>
+            </div>
+          
+        
+          
+            <div class="msg from-user">
+              msg-14
+              <div class="timestamp">you • 02:09</div>
+            </div>
+          
+        
+          
+            <div class="msg from-user">
+              msg-15
+              <div class="timestamp">you • 02:09</div>
+            </div>
+          
+        
+          
+            <div class="msg from-user">
+              msg-16
+              <div class="timestamp">you • 02:09</div>
+            </div>
+          
+        
+          
+            <div class="msg from-user">
+              msg-17
+              <div class="timestamp">you • 02:09</div>
+            </div>
+          
+        
+          
+            <div class="msg from-user">
+              msg-18
+              <div class="timestamp">you • 02:09</div>
+            </div>
+          
+        
+          
+            <div class="msg from-user">
+              msg-19
+              <div class="timestamp">you • 02:09</div>
+            </div>
+          
+        
+          
+            <div class="msg from-user">
+              msg-20
+              <div class="timestamp">you • 02:09</div>
+            </div>
+          
+        
+          
+            <div class="msg from-user">
+              msg-21
+              <div class="timestamp">you • 02:09</div>
+            </div>
+          
+        
+          
+            <div class="msg from-user">
+              msg-22
+              <div class="timestamp">you • 02:09</div>
+            </div>
+          
+        
+          
+            <div class="msg from-user">
+              msg-23
+              <div class="timestamp">you • 02:09</div>
+            </div>
+          
+        
+          
+            <div class="msg from-user">
+              msg-24
+              <div class="timestamp">you • 02:09</div>
+            </div>
+          
+        
+          
+            <div class="msg from-user">
+              msg-25
+              <div class="timestamp">you • 02:09</div>
+            </div>
+          
+        
+          
+            <div class="msg from-user">
+              msg-26
+              <div class="timestamp">you • 02:09</div>
+            </div>
+          
+        
+          
+            <div class="msg from-user">
+              msg-27
+              <div class="timestamp">you • 02:09</div>
+            </div>
+          
+        
+          
+            <div class="msg from-user">
+              msg-28
+              <div class="timestamp">you • 02:09</div>
+            </div>
+          
+        
+          
+            <div class="msg from-user">
+              msg-29
+              <div class="timestamp">you • 02:09</div>
+            </div>
+          
+        
+          
+            <div class="msg from-user">
+              hello
+              <div class="timestamp">you • 02:09</div>
+            </div>
+          
+        
+          
+            
+              <div class="msg from-dev">
+                {&#34;type&#34;: &#34;done&#34;}
+                <div class="timestamp">dev • done • 02:09</div>
+              </div>
+            
+          
+        
+          
+            <div class="msg from-dev">
+              /open FEAT.md
+              <div class="timestamp">user • 02:09</div>
+            </div>
+          
+        
+          
+            
+              <div class="msg from-dev">
+                {&#34;type&#34;: &#34;done&#34;}
+                <div class="timestamp">dev • done • 02:09</div>
+              </div>
+            
+          
+        
+          
+            <div class="msg from-user">
+              msg-0
+              <div class="timestamp">you • 02:09</div>
+            </div>
+          
+        
+          
+            <div class="msg from-user">
+              msg-1
+              <div class="timestamp">you • 02:09</div>
+            </div>
+          
+        
+          
+            <div class="msg from-user">
+              msg-2
+              <div class="timestamp">you • 02:09</div>
+            </div>
+          
+        
+          
+            <div class="msg from-user">
+              msg-3
+              <div class="timestamp">you • 02:09</div>
+            </div>
+          
+        
+          
+            <div class="msg from-user">
+              msg-4
+              <div class="timestamp">you • 02:09</div>
+            </div>
+          
+        
+          
+            <div class="msg from-user">
+              msg-5
+              <div class="timestamp">you • 02:09</div>
+            </div>
+          
+        
+          
+            <div class="msg from-user">
+              msg-6
+              <div class="timestamp">you • 02:09</div>
+            </div>
+          
+        
+          
+            <div class="msg from-user">
+              msg-7
+              <div class="timestamp">you • 02:09</div>
+            </div>
+          
+        
+          
+            <div class="msg from-user">
+              msg-8
+              <div class="timestamp">you • 02:09</div>
+            </div>
+          
+        
+          
+            <div class="msg from-user">
+              msg-9
+              <div class="timestamp">you • 02:09</div>
+            </div>
+          
+        
+          
+            <div class="msg from-user">
+              msg-10
+              <div class="timestamp">you • 02:09</div>
+            </div>
+          
+        
+          
+            <div class="msg from-user">
+              msg-11
+              <div class="timestamp">you • 02:09</div>
+            </div>
+          
+        
+          
+            <div class="msg from-user">
+              msg-12
+              <div class="timestamp">you • 02:09</div>
+            </div>
+          
+        
+          
+            <div class="msg from-user">
+              msg-13
+              <div class="timestamp">you • 02:09</div>
+            </div>
+          
+        
+      </div>
+      
+      <div class="input-bar">
+        <form hx-post="/ui/send/dev" hx-target="#msgs-dev" hx-swap="beforeend" style="display:flex; gap:8px; width:100%;">
+          <input id="input-dev" class="input" name="message" placeholder="Message dev… (use /open FEAT.md; include [task:N] if replying to a task)" />
+          
+          <button class="btn" type="submit">Send</button>
+        </form>
+      </div>
+    </section>
+    
+  </main>
+</div>
+
+    <script src="/static/app.js"></script>
+  </body>
+  <!-- Server-rendered HTMX views; SSE handled by app.js -->
+</html>
