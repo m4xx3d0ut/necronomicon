@@ -86,9 +86,36 @@ async def next_and_dispatch(enqueue_message, room: str) -> Optional[int]:
 
 async def final_summary(enqueue_message, room: str) -> None:
     tasks = list_tasks(room)
-    done = [t for t in tasks if t["status"] == "done"]
     total = len(tasks)
-    text = f"PM summary: {len(done)}/{total} tasks completed."
+    done = [t for t in tasks if t["status"] == "done"]
+    api_key = os.getenv("OPENAI_API_KEY")
+    model = os.getenv("OPENAI_MODEL", "gpt-4o-mini")
+    base_url = os.getenv("OPENAI_BASE_URL", "https://api.openai.com/v1").rstrip("/")
+    summary = None
+    if api_key and total > 0:
+        checklist = "\n".join(
+            [f"- [{'x' if t['status']=='done' else ' '}] {t['title']}" for t in tasks]
+        )
+        prompt = (
+            "Summarize these tasks and outcomes in <= 120 words and include the "
+            "checklist:\n\n" + checklist
+        )
+        try:
+            async with httpx.AsyncClient(base_url=base_url, timeout=15) as ac:
+                resp = await ac.post(
+                    "/chat/completions",
+                    headers={"Authorization": f"Bearer {api_key}"},
+                    json={
+                        "model": model,
+                        "messages": [{"role": "user", "content": prompt}],
+                        "temperature": 0.2,
+                    },
+                )
+            resp.raise_for_status()
+            summary = resp.json()["choices"][0]["message"]["content"]
+        except Exception:
+            summary = None
+    text = summary or f"PM summary: {len(done)}/{total} tasks completed."
     await enqueue_message("pm", text, role="pm-agent")
 
 

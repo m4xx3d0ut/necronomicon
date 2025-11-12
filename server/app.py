@@ -229,8 +229,16 @@ async def _startup():
                     ),
                     ("pm",),
                 )
+                # Prefer explicit active task id if present
+                active_id = _get("pm", "pm_active_task")
                 row = cur.fetchone()
-                if row:
+                if active_id:
+                    try:
+                        _set_status(int(active_id), "done")
+                    except Exception:
+                        if row:
+                            _set_status(row[0], "done")
+                elif row:
                     _set_status(row[0], "done")
                     nxt = await pm_next_and_dispatch(_enqueue_message, "pm")
                     if nxt is None:
@@ -470,6 +478,15 @@ async def ui_task_status(request: Request) -> HTMLResponse:
 
 
 app.add_route("/ui/task/status", ui_task_status, methods=["POST"])
+
+
+async def ui_task_dispatch(request: Request) -> HTMLResponse:
+    # manually dispatch next task
+    await pm_next_and_dispatch(_enqueue_message, "pm")
+    return HTMLResponse("", status_code=204)
+
+
+app.add_route("/ui/task/dispatch", ui_task_dispatch, methods=["POST"])
 
 
 async def ui_login_form(request: Request) -> HTMLResponse:

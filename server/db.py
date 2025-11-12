@@ -285,3 +285,12 @@ def pending_count(room: str) -> int:
         (room,),
     )
     return int(cur.fetchone()[0])
+
+
+def last_message(room: str) -> Optional[sqlite3.Row]:
+    cx = _get_conn()
+    cur = cx.execute(
+        "SELECT id, role, message FROM messages WHERE room=? ORDER BY id DESC LIMIT 1",
+        (room,),
+    )
+    return cur.fetchone()

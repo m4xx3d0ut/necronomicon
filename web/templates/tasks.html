@@ -1,5 +1,10 @@
 <div class="pane" style="margin: 8px;">
-  <div class="pane-header"><strong>Tasks</strong></div>
+  <div class="pane-header" style="display:flex; justify-content:space-between; align-items:center;">
+    <strong>Tasks</strong>
+    <form hx-post="/ui/task/dispatch" hx-swap="none">
+      <button class="icon-btn" type="submit">Dispatch next</button>
+    </form>
+  </div>
   <div class="messages" style="height:auto;">
     {% if tasks|length == 0 %}
       <div class="msg">No tasks. Upload a Markdown spec to start.</div>
