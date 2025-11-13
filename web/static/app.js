@@ -334,6 +334,68 @@ window.newDevAgent = function (path) {
   showToast(`New DEV agent in repo: ${path} (todo)`);
 };
 
+// Right-click on a file row should reveal its action menu immediately
+(function enableFileContextMenus(){
+  const CLASS_OPEN = 'file-row-context-open';
+  let currentRow = null;
+
+  const findRow = (target) => {
+    if (!target) return null;
+    if (target.classList && target.classList.contains('file-row')) return target;
+    if (typeof target.closest === 'function') return target.closest('.file-row');
+    return null;
+  };
+
+  const closeRow = (row) => {
+    if (!row) return;
+    row.removeEventListener('mouseleave', handleRowMouseLeave);
+    row.classList.remove(CLASS_OPEN);
+    if (currentRow === row) currentRow = null;
+  };
+
+  const handleRowMouseLeave = (event) => {
+    const row = event.currentTarget;
+    const next = event.relatedTarget;
+    if (!row) return;
+    if (next && row.contains(next)) return;
+    closeRow(row);
+  };
+
+  const openRow = (row) => {
+    if (!row) return;
+    if (currentRow && currentRow !== row) closeRow(currentRow);
+    row.removeEventListener('mouseleave', handleRowMouseLeave);
+    currentRow = row;
+    row.classList.add(CLASS_OPEN);
+    row.addEventListener('mouseleave', handleRowMouseLeave);
+  };
+
+  document.addEventListener('contextmenu', (event) => {
+    const row = findRow(event.target);
+    if (!row) {
+      closeRow(currentRow);
+      return;
+    }
+    event.preventDefault();
+    openRow(row);
+  });
+
+  document.addEventListener('click', (event) => {
+    const row = findRow(event.target);
+    if (row && row === currentRow) return;
+    closeRow(currentRow);
+  });
+
+  document.addEventListener('keydown', (event) => {
+    if (event.key === 'Escape') closeRow(currentRow);
+  });
+
+  document.body.addEventListener('htmx:afterSwap', (event) => {
+    const detail = event.detail || {};
+    if (detail.target && detail.target.id === 'files-list') closeRow(currentRow);
+  });
+})();
+
 // Multiline input behavior: Enter to send; Ctrl+Enter to newline
 document.addEventListener("keydown", (e) => {
   const ta = e.target;

@@ -187,16 +187,14 @@ body {
   transition: opacity .15s ease, max-height .2s ease, transform .15s ease;
   transition-delay:0s;
 }
-.file-row:hover .file-actions,
-.file-row:focus-within .file-actions {
+.file-row.file-row-context-open .file-actions {
   opacity:1;
   max-height:300px;
   pointer-events:auto;
   transform:none;
-  transition-delay:1.5s;
+  transition-delay:0s;
 }
-.file-row:hover .file-name,
-.file-row:focus-within .file-name {
+.file-row.file-row-context-open .file-name {
   color: var(--color-primary);
 }
 .file-actions .icon-btn {
