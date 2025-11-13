@@ -7,7 +7,7 @@ PYTEST=$(VENV)/bin/pytest
 PRECOMMIT=$(VENV)/bin/pre-commit
 BACKEND_PORT?=8800
 
-.PHONY: setup dev dev-backend dev-backend-noreload dev-codex test fmt lint hooks build clean
+.PHONY: setup dev dev-backend dev-backend-noreload dev-codex test fmt lint hooks build clean kill
 
 setup:
 	$(PY) -m venv $(VENV)
@@ -48,6 +48,10 @@ build:
 
 clean:
 	rm -rf $(VENV) .pytest_cache .ruff_cache htmlcov coverage.xml
+
+kill:
+	# Force-stop lingering dev services (uvicorn + codex adapter)
+	BACKEND_PORT=$(BACKEND_PORT) bash tools/kill_dev.sh
 
 compose-up:
 	cd infra && docker compose up --build

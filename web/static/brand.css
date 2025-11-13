@@ -22,8 +22,10 @@
 .agent-card { position: relative; }
 .agent-card.is-left { border-left: 3px solid var(--color-accent, var(--color-primary)); }
 .agent-card.is-right { border-right: 3px solid var(--color-secondary); }
+.agent-card.is-single { border:2px solid var(--color-secondary); box-shadow:0 0 0 1px rgba(0,0,0,.35) inset; }
 .agent-card.is-left::after,
-.agent-card.is-right::after {
+.agent-card.is-right::after,
+.agent-card.is-single::after {
   content: attr(data-side);
   position: absolute;
   top: 6px; right: 8px;
@@ -39,6 +41,10 @@
 #pane-right.active-right .pane-header {
   outline: 2px solid var(--color-secondary);
   box-shadow: 0 0 0 2px rgba(0,0,0,.25) inset;
+}
+#pane-single.active-single .pane-header {
+  outline: 2px solid var(--color-primary);
+  box-shadow: 0 0 0 2px rgba(0,0,0,.28) inset;
 }
 
 /* Header logo: double size and remove any visible background edge */

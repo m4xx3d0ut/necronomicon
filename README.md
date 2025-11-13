@@ -7,6 +7,7 @@ Quickstart
   - make setup
   - make dev (app on :8000)
   - make dev-codex (adapter on :8787)
+  - make kill (cleanup lingering dev services if a port is stuck)
   - Open http://localhost:8000
 - Docker Compose (app + adapter):
   - make compose-up
@@ -15,6 +16,7 @@ Make Targets
 - make setup — create venv, install deps, install git hooks
 - make dev — run Starlette app with reload on :8000
 - make dev-codex — run Node adapter on :8787
+- make kill — stop lingering uvicorn/node dev processes (uses BACKEND_PORT)
 - make test — run pytest with coverage
 - make fmt — format Python via Black
 - make lint — run Ruff checks

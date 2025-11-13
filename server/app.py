@@ -706,7 +706,16 @@ app.add_route("/ui/tasks/{room}/export", ui_tasks_export, methods=["GET"])
 async def ui_agents_list(request: Request) -> HTMLResponse:
     from .db import list_agents as _list_agents
 
-    agents = [row["room"] for row in _list_agents()]
+    rows = _list_agents()
+    agents = [
+        {
+            "room": row["room"],
+            "kind": row["kind"],
+            "label": row["label"],
+            "path": row["path"],
+        }
+        for row in rows
+    ]
     return TEMPLATES.TemplateResponse(
         request,
         "partials/_agents.html",

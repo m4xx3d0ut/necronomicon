@@ -159,66 +159,125 @@ window.agentAddMenu = function () {
   };
 };
 
-window.toggleSinglePane = function (room) {
-  const pmPane = document.getElementById("pane-pm");
-  const devPane = document.getElementById("pane-dev");
-  if (!pmPane || !devPane) return;
-  const onlyPm = room === "pm";
-  pmPane.style.display = onlyPm ? "block" : "none";
-  devPane.style.display = onlyPm ? "none" : "block";
-};
-
 let __left = 'pm';
 let __right = 'dev';
-let __pairPending = null;
-let __pairTimer = null;
-function getPairTimeoutMs(){
-  const v = parseInt(localStorage.getItem('pair.timeoutMs') || '3000', 10);
-  return Number.isFinite(v) && v >= 500 ? v : 3000;
-}
-window.setPairTimeout = function(ms){
-  try { const n = parseInt(ms, 10); if (Number.isFinite(n) && n >= 500) localStorage.setItem('pair.timeoutMs', String(n)); } catch {}
-};
+let __single = null;
+let __pairSeed = null;
+let __clickTimer = null;
+const AGENT_CLICK_DELAY_MS = 260;
 
 function markActiveCards() {
   document.querySelectorAll('.agent-card').forEach((el) => {
     const r = el.getAttribute('data-room');
-    el.classList.toggle('is-left', r === __left);
-    el.classList.toggle('is-right', r === __right);
-    if (r === __left) el.setAttribute('data-side', 'L'); else if (r === __right) el.setAttribute('data-side', 'R'); else el.removeAttribute('data-side');
+    const isSingle = Boolean(__single && r === __single);
+    const isLeft = !__single && r === __left;
+    const isRight = !__single && r === __right;
+    el.classList.toggle('is-left', isLeft);
+    el.classList.toggle('is-right', isRight);
+    el.classList.toggle('is-single', isSingle);
+    if (isSingle) el.setAttribute('data-side', 'FULL');
+    else if (isLeft) el.setAttribute('data-side', 'L');
+    else if (isRight) el.setAttribute('data-side', 'R');
+    else el.removeAttribute('data-side');
   });
 }
+
+function handleCtrlPair(room) {
+  if (!room) return;
+  if (__single) exitSinglePane();
+  if (!__pairSeed || __pairSeed === room) {
+    loadPane('right', room);
+    __pairSeed = room;
+    showToast('Ctrl+click another agent to open both panes');
+    return;
+  }
+  const first = __pairSeed;
+  __pairSeed = null;
+  loadPane('left', first);
+  loadPane('right', room);
+}
+
+function handleAgentSelection(payload) {
+  const room = payload.room;
+  const kind = (payload.kind || '').toLowerCase();
+  if (!room) return;
+  if (payload.ctrl) {
+    handleCtrlPair(room);
+    return;
+  }
+  __pairSeed = null;
+  if (__single) exitSinglePane();
+  const side = kind === 'pm' ? 'left' : 'right';
+  loadPane(side, room);
+}
+
+function handleAgentDoubleClick(room) {
+  __pairSeed = null;
+  if (!room) return;
+  if (__single === room) {
+    exitSinglePane();
+    return;
+  }
+  loadPane('single', room);
+}
+
 document.addEventListener('click', (e) => {
   const card = e.target.closest('.agent-card');
   if (!card) return;
-  const room = card.getAttribute('data-room');
-  // Pairing behavior: first click -> show in Right; second click within timeout -> shift right to left, load second in right
-  const LOAD_TIMEOUT_MS = getPairTimeoutMs();
-  const loadLeft = (r) => { if (window.htmx) htmx.ajax('GET', `/ui/pane/${r}`, { target: '#pane-left', swap: 'innerHTML' }); __left = r; };
-  const loadRight = (r) => { if (window.htmx) htmx.ajax('GET', `/ui/pane/${r}`, { target: '#pane-right', swap: 'innerHTML' }); __right = r; };
-  if (!__pairPending) {
-    __pairPending = room;
-    if (__pairTimer) clearTimeout(__pairTimer);
-    __pairTimer = setTimeout(() => { __pairPending = null; }, LOAD_TIMEOUT_MS);
-    loadRight(room);
-    showToast('Choose a second agent…');
-  } else {
-    if (__pairTimer) { clearTimeout(__pairTimer); __pairTimer = null; }
-    if (__pairPending !== room) {
-      loadLeft(__right);
-      loadRight(room);
-    } else {
-      loadRight(room);
-    }
-    __pairPending = null;
+  const payload = {
+    room: card.getAttribute('data-room'),
+    kind: card.getAttribute('data-kind') || 'dev',
+    ctrl: Boolean(e.ctrlKey || e.metaKey),
+  };
+  if (__clickTimer) clearTimeout(__clickTimer);
+  __clickTimer = setTimeout(() => {
+    __clickTimer = null;
+    handleAgentSelection(payload);
+  }, AGENT_CLICK_DELAY_MS);
+});
+
+document.addEventListener('dblclick', (e) => {
+  const card = e.target.closest('.agent-card');
+  if (!card) return;
+  e.preventDefault();
+  if (__clickTimer) { clearTimeout(__clickTimer); __clickTimer = null; }
+  handleAgentDoubleClick(card.getAttribute('data-room'));
+});
+
+window.addEventListener('keyup', (e) => {
+  if (e.key === 'Control' || e.key === 'Meta') {
+    __pairSeed = null;
   }
-  markActiveCards();
 });
 
 // Helpers for external calls
 function loadPane(side, room){
-  if (side === 'left') { if (window.htmx) htmx.ajax('GET', `/ui/pane/${room}`, { target: '#pane-left', swap: 'innerHTML' }); __left = room; localStorage.setItem('pane.left', room); }
-  else { if (window.htmx) htmx.ajax('GET', `/ui/pane/${room}`, { target: '#pane-right', swap: 'innerHTML' }); __right = room; localStorage.setItem('pane.right', room); }
+  if (!room) return;
+  if (side === 'single') {
+    __single = room;
+    const layout = document.querySelector('.content');
+    if (layout) layout.classList.add('single-pane-mode');
+    if (window.htmx) htmx.ajax('GET', `/ui/pane/${room}`, { target: '#pane-single', swap: 'innerHTML' });
+    localStorage.setItem('pane.single', room);
+  } else {
+    exitSinglePane();
+    const target = side === 'left' ? '#pane-left' : '#pane-right';
+    if (window.htmx) htmx.ajax('GET', `/ui/pane/${room}`, { target, swap: 'innerHTML' });
+    if (side === 'left') { __left = room; localStorage.setItem('pane.left', room); }
+    else { __right = room; localStorage.setItem('pane.right', room); }
+  }
+  markActiveCards();
+  markActivePanes();
+}
+
+function exitSinglePane(){
+  if (!__single) return;
+  __single = null;
+  const layout = document.querySelector('.content');
+  if (layout) layout.classList.remove('single-pane-mode');
+  const single = document.getElementById('pane-single');
+  if (single) single.innerHTML = '';
+  localStorage.removeItem('pane.single');
   markActiveCards();
   markActivePanes();
 }
@@ -227,8 +286,13 @@ function loadPane(side, room){
 window.addEventListener('DOMContentLoaded', () => {
   const lsLeft = localStorage.getItem('pane.left');
   const lsRight = localStorage.getItem('pane.right');
-  if (lsLeft && lsLeft !== __left) loadPane('left', lsLeft);
-  if (lsRight && lsRight !== __right) loadPane('right', lsRight);
+  const lsSingle = localStorage.getItem('pane.single');
+  if (lsSingle) {
+    loadPane('single', lsSingle);
+  } else {
+    if (lsLeft && lsLeft !== __left) loadPane('left', lsLeft);
+    if (lsRight && lsRight !== __right) loadPane('right', lsRight);
+  }
   markActiveCards();
   markActivePanes();
 });
@@ -238,7 +302,7 @@ document.body.addEventListener('htmx:afterSwap', (e) => {
   try {
     const tgt = e.detail && e.detail.target;
     if (tgt && tgt.id === 'agents-list') markActiveCards();
-    if (tgt && (tgt.id === 'pane-left' || tgt.id === 'pane-right')) markActivePanes();
+    if (tgt && (tgt.id === 'pane-left' || tgt.id === 'pane-right' || tgt.id === 'pane-single')) markActivePanes();
   } catch {}
 });
 
@@ -257,8 +321,12 @@ document.body.addEventListener('htmx:afterRequest', (event) => {
 function markActivePanes(){
   const L = document.getElementById('pane-left');
   const R = document.getElementById('pane-right');
-  if (L) { L.classList.add('active-left'); }
-  if (R) { R.classList.add('active-right'); }
+  const S = document.getElementById('pane-single');
+  const layout = document.querySelector('.content');
+  if (L) L.classList.toggle('active-left', !__single);
+  if (R) R.classList.toggle('active-right', !__single);
+  if (S) S.classList.toggle('active-single', Boolean(__single));
+  if (layout) layout.classList.toggle('single-pane-mode', Boolean(__single));
 }
 
 // Hover actions for files already handled via CSS; provide stubs

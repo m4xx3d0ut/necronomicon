@@ -2,9 +2,16 @@
   {% for path, is_dir in items %}
     <li>
       {% if is_dir %}
-        <details>
+        <details class="tree-node" data-path="{{ path }}">
           <summary>{{ path }}</summary>
-          <div hx-get="/ui/tree?rel={{ path|urlencode }}" hx-trigger="revealed" hx-swap="outerHTML"></div>
+          <div
+            class="tree-children"
+            hx-get="/ui/tree?rel={{ path|urlencode }}"
+            hx-trigger="toggle from:closest details once"
+            hx-swap="innerHTML"
+          >
+            <div class="tree-placeholder">Expand to load...</div>
+          </div>
         </details>
       {% else %}
         <div class="file-row">

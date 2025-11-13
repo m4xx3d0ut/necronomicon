@@ -1,4 +1,12 @@
-{% for a in agents %}
-  <div class="list-item agent-card active" data-room="{{ a }}" ondblclick="window.toggleSinglePane('{{ a }}')">{{ a }}</div>
+{% for agent in agents %}
+  <div
+    class="list-item agent-card active"
+    data-room="{{ agent.room }}"
+    data-kind="{{ agent.kind or 'dev' }}"
+    {% if agent.label %}data-label="{{ agent.label }}"{% endif %}
+    title="{{ agent.label or agent.room }}"
+  >
+    <div class="agent-room">{{ agent.room }}</div>
+    {% if agent.label %}<div class="agent-label">{{ agent.label }}</div>{% endif %}
+  </div>
 {% endfor %}
-
