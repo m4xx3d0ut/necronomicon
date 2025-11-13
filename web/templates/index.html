@@ -9,89 +9,67 @@
       </div>
       <div class="sidebar-section files-section">
         <div class="section-title">Files</div>
-        <form hx-get="/ui/tree" hx-target="#files-list" hx-swap="innerHTML" style="display:flex; gap:6px; margin:6px 0;">
-          <input class="input" name="rel" value="." placeholder="Set base directory (relative)" style="max-width: 70%;" />
-          <button class="icon-btn" type="submit">Browse</button>
+        <form
+          id="files-browse-form"
+          data-files-form
+          hx-get="/ui/tree"
+          hx-target="#files-list"
+          hx-swap="innerHTML"
+          style="display:flex; gap:6px; margin:6px 0; align-items:flex-start;"
+        >
+          <select
+            class="input"
+            id="files-rel-select"
+            name="rel"
+            data-files-select
+            style="max-width: 70%;"
+          >
+            {% if file_roots %}
+              {% for repo in file_roots %}
+                <option value="{{ repo.value }}" {% if loop.first %}selected{% endif %}>{{ repo.label }}</option>
+              {% endfor %}
+            {% else %}
+              <option value=".">Current Repo</option>
+            {% endif %}
+          </select>
+          <button class="icon-btn" type="submit" id="files-browse-btn">Browse</button>
         </form>
-        <div id="files-list" class="file-browser" hx-get="/ui/tree" hx-trigger="load" hx-swap="innerHTML"></div>
+        <div id="files-list" class="file-browser">
+          <div class="tree-placeholder">Select a repo and click Browse to load its tree.</div>
+        </div>
       </div>
     </div>
   </aside>
   <main class="content">
-    {% for room in rooms %}
-    <div id="pane-{{ 'left' if loop.index0 == 0 else 'right' }}">
-    <section class="pane" id="pane-{{ room }}">
-      <div class="pane-header">
-        <div class="tabs"><div class="tab active">{{ room|upper }} Agent</div>
-          <div class="tab">{{ providers[room]|upper }}</div>
-        </div>
-        <form hx-post="/ui/provider/{{ room }}" hx-swap="none" style="display:flex; gap:8px; align-items:center;">
-          <label style="font-size:12px; color:#9aa0a6;">Provider</label>
-          <select name="provider" class="icon-btn" onchange="this.form.requestSubmit()">
-            <option value="echo" {% if providers[room]=='echo' %}selected{% endif %}>Echo</option>
-            <option value="openai" {% if providers[room]=='openai' %}selected{% endif %}>OpenAI</option>
-          </select>
-        </form>
-        <div style="color:#8f8f8f; font-size:12px;">Room: {{ room }}{% if labels[room] %} • {{ labels[room] }}{% endif %}</div>
-      </div>
-      {% if room == 'pm' %}
-      <details class="collapsible">
-        <summary>Run Spec</summary>
-        <div class="input-bar">
-          <form hx-post="/ui/upload/{{ room }}" hx-target="#tasks-{{ room }}-inner" hx-swap="innerHTML" enctype="multipart/form-data" style="display:flex; gap:8px; width:100%;">
-            <input type="file" name="file" accept=".md,text/markdown" class="icon-btn" />
-            <button class="btn" type="submit">Run Spec</button>
-          </form>
-        </div>
-      </details>
-      <details class="collapsible" id="tasks-{{ room }}">
-        <summary>Tasks</summary>
-        <div id="tasks-{{ room }}-inner" hx-get="/ui/tasks/{{ room }}" hx-trigger="revealed" hx-swap="innerHTML" class="messages"></div>
-      </details>
+    {% for slot in ['left', 'right'] %}
+    {% set room = rooms[loop.index0] if loop.index0 < rooms|length else None %}
+    <div id="pane-{{ slot }}">
+      {% if room %}
+        {% with
+          room=room,
+          provider=providers[room],
+          history=history[room],
+          count=counts[room],
+          label=labels[room],
+          agent_kind=kinds[room],
+          agent_path=paths[room]
+        %}
+          {% include "partials/_pane.html" %}
+        {% endwith %}
+      {% elif slot == 'right' %}
+        <section class="pane pane-empty" aria-live="polite">
+          <div class="pane-empty-body">
+            <h3>Add a DEV agent</h3>
+            <p>
+              Only the PM room is created by default. Use the “+” button in the Agents
+              sidebar to add a DEV agent rooted in the repo you want to work in.
+            </p>
+            <button class="btn" type="button" onclick="window.agentAddMenu && window.agentAddMenu()">
+              Add DEV Agent
+            </button>
+          </div>
+        </section>
       {% endif %}
-      <div class="messages-shell">
-        <div class="messages-controls">
-          <form hx-get="/ui/history/{{ room }}/messages" hx-target="#msgs-{{ room }}" hx-swap="afterbegin" hx-include="#mcount-{{ room }}">
-            <input type="hidden" id="mcount-{{ room }}" name="skip" value="{{ history[room].timeline|length }}" />
-            <button id="btn-more-{{ room }}" class="icon-btn" type="submit" {% if counts[room] - history[room].timeline|length <= 0 %}disabled{% endif %}>Load older (<span id="remaining-{{ room }}">{{ counts[room] - history[room].timeline|length }}</span>)</button>
-          </form>
-          <form hx-post="/ui/clear/{{ room }}" hx-target="#msgs-{{ room }}" hx-swap="innerHTML">
-            <button class="icon-btn" type="submit" onclick="return confirm('Clear history for {{ room }}?')">Clear</button>
-          </form>
-        </div>
-        <div class="messages" id="msgs-{{ room }}">
-          {% for item in history[room].timeline %}
-            {% if item['kind']=='msg' %}
-              <div class="msg {% if item['role']=='you' %}from-user{% elif room=='dev' %}from-dev{% else %}from-pm{% endif %}">
-                {{ item['text'] }}
-                <div class="timestamp">{{ item['role'] or room }} • {{ item['ts']|time_hm }}</div>
-              </div>
-            {% elif item['kind']=='evt' %}
-              {% if item['type'] == 'patch' %}
-                <div class="msg {{ 'from-dev' if room == 'dev' else 'from-pm' }}">
-                  <div class="diff">{{ item['text'] }}</div>
-                  <div class="timestamp">{{ room }} • patch • {{ item['ts']|time_hm }}</div>
-                </div>
-              {% elif item['type'] in ['error','log','done'] %}
-                <div class="msg {{ 'from-dev' if room == 'dev' else 'from-pm' }}">
-                  {{ item['text'] }}
-                  <div class="timestamp">{{ room }} • {{ item['type'] }} • {{ item['ts']|time_hm }}</div>
-                </div>
-              {% endif %}
-            {% endif %}
-          {% endfor %}
-        </div>
-      </div>
-      <div class="input-bar">
-        <form hx-post="/ui/send/{{ room }}" hx-target="#msgs-{{ room }}" hx-swap="beforeend" style="display:flex; gap:8px; width:100%;" data-clear-on-send>
-          <textarea id="input-{{ room }}" class="input input-textarea" rows="4" name="message" placeholder="Message {{ room }}… (use /open FEAT.md; include [task:N] if replying to a task)"></textarea>
-          {% if room == 'pm' %}
-            <button class="icon-btn" type="button" onclick="window.sendToDev && window.sendToDev('{{ room }}')">Send to Dev</button>
-          {% endif %}
-          <button class="btn" type="submit">Send</button>
-        </form>
-      </div>
-    </section>
     </div>
     {% endfor %}
     <div id="pane-single"></div>

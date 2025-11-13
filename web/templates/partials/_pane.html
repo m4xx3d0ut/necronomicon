@@ -1,4 +1,6 @@
-<section class="pane" id="pane-{{ room }}">
+{% set pane_kind = agent_kind or ('pm' if room.startswith('pm') else 'dev') %}
+{% set pane_path = agent_path or ('.' if pane_kind == 'dev' else None) %}
+<section class="pane" id="pane-{{ room }}" data-kind="{{ pane_kind }}">
   <div class="pane-header">
     <div class="tabs"><div class="tab active">{{ room|upper }} Agent</div>
       <div class="tab">{{ provider|upper }}</div>
@@ -12,7 +14,7 @@
     </form>
     <div style="color:#8f8f8f; font-size:12px;">Room: {{ room }}{% if label %} • {{ label }}{% endif %}</div>
   </div>
-  {% if room == 'pm' %}
+  {% if pane_kind == 'pm' %}
   <details class="collapsible">
     <summary>Run Spec</summary>
     <div class="input-bar">
@@ -25,6 +27,19 @@
   <details class="collapsible" id="tasks-{{ room }}">
     <summary>Tasks</summary>
     <div id="tasks-{{ room }}-inner" hx-get="/ui/tasks/{{ room }}" hx-trigger="revealed" hx-swap="innerHTML" class="messages"></div>
+  </details>
+  {% endif %}
+  {% if pane_kind == 'dev' %}
+  <details class="collapsible" id="cwd-{{ room }}">
+    <summary>CWD</summary>
+    <div class="cwd-body">
+      {% if pane_path %}
+        <code class="cwd-path">{{ pane_path }}</code>
+        <div class="cwd-hint">Slash commands run from this directory.</div>
+      {% else %}
+        <div class="cwd-hint">No working directory set — defaulting to repo root.</div>
+      {% endif %}
+    </div>
   </details>
   {% endif %}
   <div class="messages-shell">
@@ -40,18 +55,18 @@
     <div class="messages" id="msgs-{{ room }}">
       {% for item in history.timeline %}
         {% if item['kind']=='msg' %}
-          <div class="msg {% if item['role']=='you' %}from-user{% elif room=='dev' %}from-dev{% else %}from-pm{% endif %}">
+          <div class="msg {% if item['role']=='you' %}from-user{% elif pane_kind=='dev' %}from-dev{% else %}from-pm{% endif %}">
             {{ item['text'] }}
             <div class="timestamp">{{ item['role'] or room }} • {{ item['ts']|time_hm }}</div>
           </div>
         {% elif item['kind']=='evt' %}
           {% if item['type'] == 'patch' %}
-            <div class="msg {{ 'from-dev' if room == 'dev' else 'from-pm' }}">
+            <div class="msg {{ 'from-dev' if pane_kind == 'dev' else 'from-pm' }}">
               <div class="diff">{{ item['text'] }}</div>
               <div class="timestamp">{{ room }} • patch • {{ item['ts']|time_hm }}</div>
             </div>
           {% elif item['type'] in ['error','log','done'] %}
-            <div class="msg {{ 'from-dev' if room == 'dev' else 'from-pm' }}">
+            <div class="msg {{ 'from-dev' if pane_kind == 'dev' else 'from-pm' }}">
               {{ item['text'] }}
               <div class="timestamp">{{ room }} • {{ item['type'] }} • {{ item['ts']|time_hm }}</div>
             </div>
@@ -63,7 +78,7 @@
   <div class="input-bar">
     <form hx-post="/ui/send/{{ room }}" hx-target="#msgs-{{ room }}" hx-swap="beforeend" style="display:flex; gap:8px; width:100%;" data-clear-on-send>
       <textarea id="input-{{ room }}" class="input input-textarea" rows="4" name="message" placeholder="Message {{ room }}… (use /open FEAT.md; include [task:N] if replying to a task)"></textarea>
-      {% if room == 'pm' %}
+      {% if pane_kind == 'pm' %}
         <button class="icon-btn" type="button" onclick="window.sendToDev && window.sendToDev('{{ room }}')">Send to Dev</button>
       {% endif %}
       <button class="btn" type="submit">Send</button>

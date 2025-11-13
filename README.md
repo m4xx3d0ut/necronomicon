@@ -22,6 +22,7 @@ Make Targets
 - make lint — run Ruff checks
 - make hooks — run pre-commit across repo
 - make compose-up / make compose-down — Docker compose
+- make reset-db — delete `var/data.db` and any stored transcripts; restarts will re-create the default PM agent
 
 PM Orchestrator (Markdown → Tasks → Dev)
 - In the PM pane, click “Run Spec” to upload a `.md` file. The PM agent extracts atomic tasks (OpenAI if configured; fallback uses headings).
@@ -40,6 +41,7 @@ Providers
 - Env defaults: `PROVIDER=openai` and `OPENAI_API_KEY` for global default; or choose in the UI per room.
 
 PM ↔ Dev
+- Only the PM room exists on first launch; use the “+” button in the Agents list to create your DEV agent (pick the repo path you want it to work in).
 - In the PM pane, click “Send to Dev” or type `/to-dev …` to forward a message to the Dev room. Optionally set `PM_AGENT_MODE=openai` to rewrite PM text into a developer instruction.
  - Strict ack: Dev should include `[task:N] done` when a step is complete (the PM reminder is sent with each dispatch).
 

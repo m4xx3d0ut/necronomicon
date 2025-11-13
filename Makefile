@@ -7,7 +7,7 @@ PYTEST=$(VENV)/bin/pytest
 PRECOMMIT=$(VENV)/bin/pre-commit
 BACKEND_PORT?=8800
 
-.PHONY: setup dev dev-backend dev-backend-noreload dev-codex test fmt lint hooks build clean kill
+.PHONY: setup dev dev-backend dev-backend-noreload dev-codex test fmt lint hooks build clean kill reset-db
 
 setup:
 	$(PY) -m venv $(VENV)
@@ -52,6 +52,11 @@ clean:
 kill:
 	# Force-stop lingering dev services (uvicorn + codex adapter)
 	BACKEND_PORT=$(BACKEND_PORT) bash tools/kill_dev.sh
+
+reset-db:
+	rm -f var/data.db
+	rm -f agents/transcripts/*.jsonl
+	@echo "Database and transcripts cleared. Restart the app to re-seed the default PM agent."
 
 compose-up:
 	cd infra && docker compose up --build

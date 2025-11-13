@@ -260,6 +260,28 @@ body {
   height:100%;
   flex:1;
 }
+.pane-empty {
+  align-items:center;
+  justify-content:center;
+  text-align:center;
+}
+.pane-empty-body {
+  display:flex;
+  flex-direction:column;
+  gap:12px;
+  padding:32px;
+  max-width:320px;
+}
+.pane-empty-body h3 {
+  margin:0;
+  font-size:18px;
+}
+.pane-empty-body p {
+  margin:0;
+  font-size:14px;
+  color: var(--color-muted);
+  line-height:1.4;
+}
 .content > * > .pane {
   flex:1;
 }
@@ -552,4 +574,28 @@ body {
   .first-run-overlay__panel {
     padding: 24px;
   }
+}
+
+.cwd-body {
+  padding: 12px 14px 14px;
+  border-top: 1px solid rgba(255,255,255,0.05);
+  background: rgba(255,255,255,0.02);
+  display: flex;
+  flex-direction: column;
+  gap: 6px;
+}
+
+.cwd-path {
+  font-family: "JetBrains Mono", "Fira Code", Consolas, monospace;
+  background: rgba(0,0,0,0.35);
+  border: 1px solid rgba(255,255,255,0.12);
+  border-radius: 8px;
+  padding: 6px 10px;
+  font-size: 12px;
+  overflow-wrap: anywhere;
+}
+
+.cwd-hint {
+  font-size: 11px;
+  color: var(--color-muted);
 }

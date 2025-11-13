@@ -1,0 +1,16 @@
+{
+  "repos": [
+    {
+      "label": "core-dev-pm-chat-htmx",
+      "path": "/home/m4xx3d0ut/git/core-dev-pm-chat-htmx"
+    },
+    {
+      "label": "k1s",
+      "path": "/home/m4xx3d0ut/git/k1s"
+    },
+    {
+      "label": "music-agent-poc",
+      "path": "/home/m4xx3d0ut/git/ir-napster-music-agent-personas/music-agent-poc"
+    }
+  ]
+}

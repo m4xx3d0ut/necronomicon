@@ -3,7 +3,7 @@
     <li>
       {% if is_dir %}
         <details class="tree-node" data-path="{{ path }}">
-          <summary>{{ path }}</summary>
+          <summary>{{ path|repo_path }}</summary>
           <div
             class="tree-children"
             hx-get="/ui/tree?rel={{ path|urlencode }}"
@@ -16,7 +16,7 @@
       {% else %}
         <div class="file-row">
           <div class="file-row-head">
-            <span class="file-name">{{ path }}</span>
+            <span class="file-name">{{ path|repo_path }}</span>
           </div>
           <div class="file-actions">
             <button class="icon-btn" type="button" data-path="{{ path }}" onclick="window.previewFile && window.previewFile(this.dataset.path)">Preview</button>

@@ -54,67 +54,199 @@ function scrollAllMessageLists() {
   }
 })();
 
-// Minimal SSE client that appends tokens to message panes
-(() => {
-  const rooms = ["pm", "dev"]; // match server rendering
-  const current = new Map(); // room -> {el, text}
-  rooms.forEach((room) => {
-    const target = document.getElementById(`msgs-${room}`);
-    if (!target) return;
-    let es = new EventSource(`/events/${room}`);
-    es.onerror = () => {
-      showToast(`Connection lost for ${room}, retrying…`);
-    };
-    es.onmessage = (ev) => {
-      try {
-        const data = JSON.parse(ev.data);
-        if (data.type === "token") {
-          appendOrGrowBubble(target, room, data.text);
-        } else if (data.type === "tool") {
-          handleToolEvent(target, room, data);
-          current.delete(room);
-        } else if (data.type === "patch") {
-          appendPatchBubble(target, room, data.text);
-          current.delete(room);
-        } else if (data.type === "error") {
-          const msg = data.text || data.message || "Adapter error";
-          appendOrGrowBubble(target, room, `Error: ${msg}`, true);
-          showToast(msg, "error");
-          current.delete(room);
-        } else if (data.type === "done") {
-          current.delete(room);
-        }
-      } catch {
-        // ignore
-      }
-    };
-  });
+const FILES_BASE_STORAGE_KEY = 'necronomicon.files.base';
 
-  function appendOrGrowBubble(container, room, text, isError) {
-    const existing = current.get(room);
-    if (!existing) {
-      const div = document.createElement("div");
-      div.className = `msg ${room === "dev" ? "from-dev" : "from-pm"}`;
-      if (isError) div.style.borderColor = "var(--color-error)";
-      div.innerHTML = `<span class=content></span><div class=timestamp>${room} • now</div>`;
-      container.appendChild(div);
-      current.set(room, { el: div, text: "" });
+function getStoredFilesBase(){
+  try {
+    return localStorage.getItem(FILES_BASE_STORAGE_KEY) || '.';
+  } catch {
+    return '.';
+  }
+}
+
+function setStoredFilesBase(value){
+  const trimmed = (value || '').trim() || '.';
+  window.currentFilesBase = trimmed;
+  try {
+    localStorage.setItem(FILES_BASE_STORAGE_KEY, trimmed);
+  } catch {}
+  document.dispatchEvent(new CustomEvent('files:base-change', { detail: trimmed }));
+  return trimmed;
+}
+
+window.currentFilesBase = window.currentFilesBase || getStoredFilesBase();
+
+function initFilesBrowseForm(){
+  const form = document.querySelector('[data-files-form]');
+  if (!form) return;
+  const select = form.querySelector('[data-files-select]') || form.querySelector('select[name="rel"]');
+  if (!select) return;
+  const options = Array.from(select.options || []);
+  const stored = getStoredFilesBase();
+  if (stored && options.some((opt) => opt.value === stored)) {
+    select.value = stored;
+    setStoredFilesBase(stored);
+  } else if (select.value) {
+    setStoredFilesBase(select.value);
+  } else if (options.length) {
+    select.value = options[0].value;
+    setStoredFilesBase(select.value);
+  }
+  const sync = () => setStoredFilesBase(select.value || '.');
+  form.addEventListener('submit', sync);
+  select.addEventListener('change', sync);
+}
+
+if (document.readyState === 'loading') {
+  document.addEventListener('DOMContentLoaded', initFilesBrowseForm);
+} else {
+  initFilesBrowseForm();
+}
+
+// Minimal SSE client that appends tokens to whichever panes are currently mounted
+const __roomStreams = new Map(); // room -> { source, target }
+const __roomBubbles = new Map(); // room -> { el, text }
+
+function escapeHtml(s) {
+  return String(s || "")
+    .replaceAll("&", "&amp;")
+    .replaceAll("<", "&lt;")
+    .replaceAll(">", "&gt;")
+    .replaceAll('"', "&quot;")
+    .replaceAll("'", "&#039;");
+}
+
+function getPaneForRoom(room) {
+  if (!room) return null;
+  const pane = document.getElementById(`pane-${room}`);
+  if (pane) return pane;
+  const msgs = document.getElementById(`msgs-${room}`);
+  return msgs ? msgs.closest('.pane') : null;
+}
+
+function getRoomKind(room) {
+  const pane = getPaneForRoom(room);
+  const kind = pane && pane.getAttribute('data-kind');
+  if (kind) return kind.toLowerCase();
+  if ((room || '').toLowerCase().startsWith('pm')) return 'pm';
+  return 'dev';
+}
+
+function getRoomBubbleClass(room) {
+  return getRoomKind(room) === 'dev' ? 'from-dev' : 'from-pm';
+}
+
+function appendOrGrowBubble(container, room, text, isError) {
+  if (!container) return;
+  let entry = __roomBubbles.get(room);
+  if (!entry) {
+    const div = document.createElement('div');
+    div.className = `msg ${getRoomBubbleClass(room)}`;
+    if (isError) div.style.borderColor = 'var(--color-error)';
+    div.innerHTML = `<span class=content></span><div class=timestamp>${room} • now</div>`;
+    container.appendChild(div);
+    entry = { el: div, text: '' };
+    __roomBubbles.set(room, entry);
+  }
+  entry.text += text || '';
+  const content = entry.el.querySelector('.content');
+  if (content) content.innerHTML = escapeHtml(entry.text);
+  scrollMessagesToBottom(container);
+}
+
+function closeRoomStream(room) {
+  const state = __roomStreams.get(room);
+  if (state && state.source) {
+    try { state.source.close(); } catch {}
+  }
+  __roomStreams.delete(room);
+  __roomBubbles.delete(room);
+}
+
+function handleStreamPayload(room, payload) {
+  const target = document.getElementById(`msgs-${room}`);
+  if (!target) return;
+  switch (payload.type) {
+    case 'token':
+      appendOrGrowBubble(target, room, payload.text);
+      break;
+    case 'tool':
+      handleToolEvent(target, room, payload);
+      __roomBubbles.delete(room);
+      break;
+    case 'patch':
+      appendPatchBubble(target, room, payload.text);
+      __roomBubbles.delete(room);
+      break;
+    case 'error': {
+      const msg = payload.text || payload.message || 'Adapter error';
+      appendOrGrowBubble(target, room, `Error: ${msg}`, true);
+      showToast(msg, 'error');
+      __roomBubbles.delete(room);
+      break;
     }
-    const entry = current.get(room);
-    entry.text += text;
-    entry.el.querySelector(".content").innerHTML = escapeHtml(entry.text);
-    scrollMessagesToBottom(container);
+    case 'done':
+      __roomBubbles.delete(room);
+      break;
+    default:
+      break;
   }
+}
 
-  function escapeHtml(s) {
-    return String(s)
-      .replaceAll("&", "&amp;")
-      .replaceAll("<", "&lt;")
-      .replaceAll(">", "&gt;")
-      .replaceAll('"', "&quot;")
-      .replaceAll("'", "&#039;");
+function createRoomStream(room, target) {
+  const state = { target, source: null };
+  try {
+    state.source = new EventSource(`/events/${room}`);
+  } catch (err) {
+    console.error('SSE unavailable', err);
+    return state;
   }
-})();
+  state.source.onerror = () => {
+    showToast(`Connection lost for ${room}, retrying…`);
+  };
+  state.source.onmessage = (event) => {
+    let payload = null;
+    try {
+      payload = JSON.parse(event.data);
+    } catch {
+      return;
+    }
+    handleStreamPayload(room, payload);
+  };
+  return state;
+}
+
+function syncRoomStreams() {
+  const desired = new Set();
+  document.querySelectorAll('.messages[id^="msgs-"]').forEach((node) => {
+    const match = node.id.match(/^msgs-(.+)$/);
+    if (!match) return;
+    const room = match[1];
+    desired.add(room);
+    const existing = __roomStreams.get(room);
+    if (existing) {
+      if (existing.target !== node) {
+        existing.target = node;
+        __roomBubbles.delete(room);
+      }
+      return;
+    }
+    __roomStreams.set(room, createRoomStream(room, node));
+  });
+  Array.from(__roomStreams.keys()).forEach((room) => {
+    if (!desired.has(room)) {
+      closeRoomStream(room);
+    }
+  });
+}
+
+const __syncStreamsNow = () => syncRoomStreams();
+if (document.readyState === 'loading') {
+  document.addEventListener('DOMContentLoaded', __syncStreamsNow);
+} else {
+  __syncStreamsNow();
+}
+document.body.addEventListener('htmx:afterSwap', __syncStreamsNow);
 
 // Agents UI: add menu and pane toggling
 window.agentAddMenu = function () {
@@ -145,6 +277,31 @@ window.agentAddMenu = function () {
   document.body.appendChild(el);
   el.querySelector('#agent-cancel').onclick = () => el.remove();
   el.addEventListener('click', (e) => { if (e.target === el) el.remove(); });
+  const kindSelect = el.querySelector('select[name="kind"]');
+  const pathInput = el.querySelector('input[name="path"]');
+  const autoFillPath = () => {
+    if (!pathInput) return;
+    pathInput.value = window.currentFilesBase || '.';
+    pathInput.dataset.autofilled = '1';
+  };
+  if (kindSelect && kindSelect.value === 'dev') {
+    autoFillPath();
+  }
+  if (kindSelect && pathInput) {
+    kindSelect.addEventListener('change', () => {
+      if (kindSelect.value === 'dev') {
+        if (!pathInput.value || pathInput.dataset.autofilled === '1') {
+          autoFillPath();
+        }
+      } else {
+        pathInput.dataset.autofilled = '0';
+        pathInput.value = '';
+      }
+    });
+    pathInput.addEventListener('input', () => {
+      pathInput.dataset.autofilled = '0';
+    });
+  }
   el.querySelector('#agent-form').onsubmit = async (e) => {
     e.preventDefault();
     const fd = new FormData(e.target);
@@ -159,8 +316,18 @@ window.agentAddMenu = function () {
   };
 };
 
-let __left = 'pm';
-let __right = 'dev';
+function resolveInitialRoom(slot) {
+  const host = document.getElementById(`pane-${slot}`);
+  if (!host) return null;
+  const pane = host.querySelector('.pane');
+  if (!pane) return null;
+  const id = pane.id || '';
+  if (id.startsWith('pane-')) return id.slice(5);
+  return pane.getAttribute('data-room') || null;
+}
+
+let __left = resolveInitialRoom('left') || 'pm';
+let __right = resolveInitialRoom('right');
 let __single = null;
 let __pairSeed = null;
 let __clickTimer = null;
@@ -280,6 +447,7 @@ function exitSinglePane(){
   localStorage.removeItem('pane.single');
   markActiveCards();
   markActivePanes();
+  syncRoomStreams();
 }
 
 // Restore last selection after load
@@ -329,9 +497,44 @@ function markActivePanes(){
   if (layout) layout.classList.toggle('single-pane-mode', Boolean(__single));
 }
 
-// Hover actions for files already handled via CSS; provide stubs
-window.newDevAgent = function (path) {
-  showToast(`New DEV agent in repo: ${path} (todo)`);
+// File browser helper: spawn a DEV agent rooted at the selected path
+window.newDevAgent = async function (path) {
+  let cwd = (path || '').trim();
+  if (!cwd) {
+    cwd = (window.currentFilesBase || '.').trim();
+  }
+  if (!cwd) {
+    showToast('Select a path in Files first.');
+    return;
+  }
+  const fd = new FormData();
+  fd.append('kind', 'dev');
+  fd.append('path', cwd);
+  const normalized = cwd.replace(/\\/g, '/').replace(/\/+/g, '/').replace(/\/$/, '');
+  const labelSource = normalized.split('/').filter(Boolean).pop() || cwd;
+  if (labelSource) {
+    fd.append('label', `DEV ${labelSource}`);
+  }
+  try {
+    const resp = await fetch('/ui/agents/add', { method: 'POST', body: fd });
+    if (!resp.ok) {
+      const msg = await resp.text();
+      throw new Error(msg || 'Failed to add agent');
+    }
+    const data = await resp.json().catch(() => null);
+    if (window.htmx) {
+      htmx.ajax('GET', '/ui/agents', { target: '#agents-list', swap: 'innerHTML' });
+    }
+    if (data && data.room) {
+      loadPane('right', data.room);
+      showToast(`DEV agent ${data.room} ready (cwd: ${cwd})`);
+    } else {
+      showToast('DEV agent created.');
+    }
+  } catch (err) {
+    console.error(err);
+    showToast('Unable to create DEV agent.');
+  }
 };
 
 // Right-click on a file row should reveal its action menu immediately
@@ -676,7 +879,7 @@ document.addEventListener("keydown", (e) => {
 
 function appendPatchBubble(container, room, patchText) {
   const div = document.createElement("div");
-  div.className = `msg ${room === "dev" ? "from-dev" : "from-pm"}`;
+  div.className = `msg ${getRoomBubbleClass(room)}`;
   const toolbar = document.createElement("div");
   toolbar.style.display = "flex";
   toolbar.style.gap = "8px";
@@ -735,7 +938,7 @@ function renderDiffLines(text) {
 
 function appendToolBubble(container, room, evt) {
   const div = document.createElement("div");
-  div.className = `msg ${room === "dev" ? "from-dev" : "from-pm"}`;
+  div.className = `msg ${getRoomBubbleClass(room)}`;
   const details = document.createElement("details");
   details.className = "tool";
   const summary = document.createElement("summary");
@@ -764,7 +967,7 @@ function handleToolEvent(container, room, evt) {
   const key = evt.name || "command";
   if (evt.phase === "start") {
     const div = document.createElement("div");
-    div.className = `msg ${room === "dev" ? "from-dev" : "from-pm"}`;
+    div.className = `msg ${getRoomBubbleClass(room)}`;
     const details = document.createElement("details");
     details.className = "tool";
     details.open = true;
@@ -819,6 +1022,11 @@ function showToast(text) {
 
 // PM helper: prefix '/to-dev ' and submit the PM form
 window.sendToDev = function(room){
+  const hasDev = document.querySelector('.agent-card[data-room="dev"]');
+  if (!hasDev) {
+    showToast('Add a DEV agent with the “+” button before sending.');
+    return;
+  }
   const input = document.getElementById(`input-${room}`);
   if (!input) return;
   if (!input.value.trim().startsWith('/to-dev ')) {

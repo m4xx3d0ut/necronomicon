@@ -10,6 +10,9 @@
   - `infra/` – Docker/compose, deployment scripts.
 
 ## Build, Test, and Development Commands
+
+**NOTE:** Test will hand in sandbox with the current state of project, provide user with local test sequence when needed.  DO NOT run in sandbox for testing requiring network or SSE.
+
 - Prefer a `Makefile` with these targets:
   - `make dev` – run backend (reload) and web dev server.
   - `make test` – run all tests (`pytest` and/or `vitest/jest`).

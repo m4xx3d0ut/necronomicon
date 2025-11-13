@@ -39,4 +39,3 @@ Thanks for helping improve Core Dev/PM Chat. This guide summarizes how we work i
 
 ## Release Notes
 - Maintain `CHANGELOG.md` (Keep a Changelog). Tag versions when releasing.
-

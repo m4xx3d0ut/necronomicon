@@ -26,12 +26,19 @@ from .db import (
     add_message,
     clear_history,
     ensure_default_agents,
+    ensure_dev_paths,
     init_db,
     recent_timeline,
     timeline_chunk,
     timeline_count,
 )
-from .fs import list_tree, read_snippet, safe_path
+from .fs import (
+    display_repo_path,
+    get_repo_choices,
+    list_tree,
+    read_snippet,
+    safe_path,
+)
 from .pm_agent import PMAgent
 from .pm_orchestrator import final_summary as pm_final_summary
 from .pm_orchestrator import next_and_dispatch as pm_next_and_dispatch
@@ -41,6 +48,7 @@ TRANSCRIPTS_DIR = Path("agents/transcripts")
 TRANSCRIPTS_DIR.mkdir(parents=True, exist_ok=True)
 init_db()
 ensure_default_agents()
+ensure_dev_paths(os.getenv("DEFAULT_DEV_CWD", "."))
 
 PREVIEW_TEXT_MAX_BYTES = int(os.getenv("PREVIEW_TEXT_MAX_BYTES", "65536"))
 PREVIEW_IMAGE_MAX_BYTES = int(os.getenv("PREVIEW_IMAGE_MAX_BYTES", "2097152"))
@@ -50,6 +58,18 @@ SSE_HEADERS = {
     "Connection": "keep-alive",
     "X-Accel-Buffering": "no",
 }
+
+
+def _resolve_agent_path(raw: str | None) -> str | None:
+    if not raw:
+        return None
+    try:
+        p = Path(raw)
+        if p.is_absolute():
+            return str(p)
+        return str(safe_path(raw))
+    except Exception:
+        return raw
 
 
 async def health(request: Request) -> JSONResponse:
@@ -150,15 +170,26 @@ async def _enqueue_message(room: str, message: str, role: str = "user") -> None:
         pm_agent = PMAgent()
         fwd = await pm_agent.maybe_forward_to_dev(message)
         if fwd:
-            # forward as pm-agent to dev room
-            await _enqueue_message("dev", fwd, role="pm-agent")
+            from .db import agent_exists as _agent_exists
+
+            if _agent_exists("dev"):
+                # forward as pm-agent to dev room
+                await _enqueue_message("dev", fwd, role="pm-agent")
+            else:
+                await _publish_event(
+                    "pm",
+                    {
+                        "type": "log",
+                        "text": "No DEV agent configured. Click '+' to add one.",
+                    },
+                )
 
     if message.strip().startswith("/"):
         client = get_codex_client()
         from .db import get_agent as _get_agent
 
         agent = _get_agent(room)
-        agent_path = agent["path"] if agent else None
+        agent_path = _resolve_agent_path(agent["path"]) if agent else None
 
         async def _run_codex() -> None:
             try:
@@ -253,6 +284,7 @@ def _filter_time_hm(value: str) -> str:
 
 
 TEMPLATES.env.filters["time_hm"] = _filter_time_hm
+TEMPLATES.env.filters["repo_path"] = display_repo_path
 
 
 async def _pm_watch_loop():
@@ -388,9 +420,13 @@ async def ui_index(request: Request) -> HTMLResponse:
     from .db import list_agents as _list_agents
 
     agents = [row["room"] for row in _list_agents()]
-    pref = [r for r in ["pm", "dev"] if r in agents]
-    others = [r for r in agents if r not in pref]
-    rooms = (pref + others)[:2] or ["pm", "dev"]
+    rooms: list[str] = []
+    if "pm" in agents:
+        rooms.append("pm")
+    elif agents:
+        rooms.append(agents[0])
+    else:
+        rooms.append("pm")
     history = {room: {"timeline": recent_timeline(room, limit=100)} for room in rooms}
     counts = {room: timeline_count(room) for room in rooms}
     # current provider per room
@@ -400,11 +436,25 @@ async def ui_index(request: Request) -> HTMLResponse:
         room: (_get_setting(room, "provider") or os.getenv("PROVIDER", "echo")).lower()
         for room in rooms
     }
-    # labels for pane headers
-    labels = {}
+    # metadata for pane headers
+    labels: dict[str, str | None] = {}
+    kinds: dict[str, str] = {}
+    paths: dict[str, str | None] = {}
     for r in rooms:
         a = _get_agent(r)
-        labels[r] = a["label"] if a else None
+        if a:
+            labels[r] = a["label"] if a else None
+            kind = a["kind"] or ("pm" if r.startswith("pm") else "dev")
+            kinds[r] = kind
+            raw_path = a["path"] if a else None
+        else:
+            kind = "pm" if r.startswith("pm") else "dev"
+            labels[r] = None
+            kinds[r] = kind
+            raw_path = None
+        if not raw_path and kind == "dev":
+            raw_path = "."
+        paths[r] = raw_path
     # adapter status (fast, best-effort)
     adapter_status = {"up": False, "version": None}
     try:
@@ -430,6 +480,9 @@ async def ui_index(request: Request) -> HTMLResponse:
             "providers": providers,
             "adapter_status": adapter_status,
             "labels": labels,
+            "kinds": kinds,
+            "paths": paths,
+            "file_roots": get_repo_choices(),
         },
     )
 
@@ -460,6 +513,10 @@ async def ui_pane(request: Request) -> HTMLResponse:
     count = timeline_count(room)
     a = _get_agent(room)
     label = a["label"] if a else None
+    agent_kind = a["kind"] if a else ("pm" if room.startswith("pm") else "dev")
+    agent_path = a["path"] if a else None
+    if (not agent_path) and agent_kind == "dev":
+        agent_path = "."
     return TEMPLATES.TemplateResponse(
         request,
         "partials/_pane.html",
@@ -469,6 +526,8 @@ async def ui_pane(request: Request) -> HTMLResponse:
             "history": history,
             "count": count,
             "label": label,
+            "agent_kind": agent_kind,
+            "agent_path": agent_path,
         },
     )
 
@@ -667,7 +726,7 @@ async def ui_apply(request: Request) -> HTMLResponse:
         from .db import get_agent as _get_agent
 
         agent = _get_agent(room)
-        agent_path = agent["path"] if agent else None
+        agent_path = _resolve_agent_path(agent["path"]) if agent else None
 
         async def _run_apply() -> None:
             try:
@@ -818,8 +877,10 @@ async def ui_agents_list(request: Request) -> HTMLResponse:
 async def ui_agents_add(request: Request) -> HTMLResponse:
     form = await request.form()
     kind = str(form.get("kind", "dev")).lower()
-    label = form.get("label") or None
-    path = form.get("path") or None
+    label_raw = form.get("label")
+    label = label_raw.strip() if label_raw and label_raw.strip() else None
+    path_raw = form.get("path")
+    path = path_raw.strip() if path_raw and path_raw.strip() else None
     from .db import add_agent as _add_agent
 
     room = _add_agent(kind=kind, room=None, label=label, path=path)
@@ -877,10 +938,21 @@ app.add_route("/tasks", ui_tasks_page, methods=["GET"])
 
 
 async def ui_admin(request: Request) -> HTMLResponse:
-    rooms = ["pm", "dev"]
     from .db import failed_tasks as _failed_tasks
     from .db import get_setting as _get_setting
+    from .db import list_agents as _list_agents
     from .db import tasks_counts as _tasks_counts
+
+    agent_rooms = [row["room"] for row in _list_agents()]
+    rooms: list[str] = []
+    if "pm" in agent_rooms:
+        rooms.append("pm")
+    elif agent_rooms:
+        rooms.append(agent_rooms[0])
+    else:
+        rooms.append("pm")
+    if "dev" in agent_rooms:
+        rooms.append("dev")
 
     counts = {room: timeline_count(room) for room in rooms}
     providers = {

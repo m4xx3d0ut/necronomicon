@@ -103,16 +103,36 @@ def now_iso() -> str:
 
 
 def ensure_default_agents() -> None:
-    """Ensure baseline 'pm' and 'dev' agents exist."""
+    """Ensure baseline PM agent exists; Dev must be user-created."""
     cx = _get_conn()
     ts = now_iso()
     cx.execute(
-        "INSERT OR IGNORE INTO agents(room,kind,label,path,created_ts) VALUES(?,?,?,?,?)",
+        (
+            "INSERT OR IGNORE INTO agents(room,kind,label,path,created_ts) "
+            "VALUES(?,?,?,?,?)"
+        ),
         ("pm", "pm", "PM Agent", None, ts),
     )
+    cx.commit()
+
+
+def agent_exists(room: str) -> bool:
+    cx = _get_conn()
+    cur = cx.execute("SELECT 1 FROM agents WHERE room=? LIMIT 1", (room,))
+    return cur.fetchone() is not None
+
+
+def ensure_dev_paths(default_path: str | None = ".") -> None:
+    """Backfill missing cwd entries for DEV agents."""
+    if default_path is None:
+        return
+    default_path = default_path.strip()
+    if not default_path:
+        return
+    cx = _get_conn()
     cx.execute(
-        "INSERT OR IGNORE INTO agents(room,kind,label,path,created_ts) VALUES(?,?,?,?,?)",
-        ("dev", "dev", "DEV Agent", None, ts),
+        "UPDATE agents SET path=? WHERE kind='dev' AND (path IS NULL OR path='')",
+        (default_path,),
     )
     cx.commit()
 
@@ -140,8 +160,15 @@ def next_dev_room() -> str:
         i += 1
 
 
-def add_agent(kind: str = "dev", room: str | None = None, label: str | None = None, path: str | None = None) -> str:
+def add_agent(
+    kind: str = "dev",
+    room: str | None = None,
+    label: str | None = None,
+    path: str | None = None,
+) -> str:
     kind = kind if kind in {"pm", "dev"} else "dev"
+    if kind == "dev":
+        path = (path or ".").strip() or "."
     if not room:
         room = next_dev_room() if kind == "dev" else "pm"
         if _room_exists(room):

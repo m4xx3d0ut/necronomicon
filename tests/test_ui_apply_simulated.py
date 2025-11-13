@@ -20,4 +20,3 @@ async def test_ui_apply_simulated_path(monkeypatch):
         assert r2.status_code == 200
         # It should include the simulated apply log line or patch echo rendered
         assert "simulate apply (UI)" in r2.text or "*** Begin Patch" in r2.text
-
