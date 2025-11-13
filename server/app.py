@@ -8,7 +8,7 @@ import os
 from contextlib import asynccontextmanager, suppress
 from datetime import UTC, datetime
 from pathlib import Path
-from typing import AsyncIterator, Iterable, Tuple
+from typing import Any, AsyncIterator, Iterable, Tuple
 
 from starlette.applications import Starlette
 from starlette.middleware import Middleware
@@ -76,6 +76,71 @@ async def health(request: Request) -> JSONResponse:
     return JSONResponse({"status": "ok", "ts": datetime.now(UTC).isoformat()})
 
 
+def _merge_message_with_context(
+    message: str, context_payload: Any
+) -> tuple[str, dict[str, Any] | None]:
+    if not context_payload:
+        return message, None
+    files: Any
+    if isinstance(context_payload, dict):
+        files = context_payload.get("files")
+    else:
+        files = context_payload
+    if not isinstance(files, list):
+        return message, None
+    merged: list[tuple[str, str]] = []
+    meta_files: list[dict[str, Any]] = []
+    for entry in files:
+        if not isinstance(entry, dict):
+            continue
+        raw_path = (entry.get("path") or "").strip()
+        content = entry.get("content")
+        if not raw_path or not isinstance(content, str):
+            continue
+        display = (entry.get("display") or raw_path).strip() or raw_path
+        truncated = bool(entry.get("truncated"))
+        size_raw = entry.get("bytes") or len(content.encode("utf-8"))
+        try:
+            size_int = int(size_raw)
+        except Exception:
+            size_int = len(content.encode("utf-8"))
+        merged.append((raw_path, content))
+        meta_files.append(
+            {
+                "path": raw_path,
+                "display": display,
+                "bytes": size_int,
+                "truncated": truncated,
+            }
+        )
+    if not merged:
+        return message, None
+    ctx_lines = [f">>> {path}\n{body}".rstrip() for path, body in merged]
+    base = message.strip()
+    combined = (
+        f"{base}\n\n" + "\n\n".join(ctx_lines) if base else "\n\n".join(ctx_lines)
+    )
+    return combined, {"files": meta_files, "original": message}
+
+
+def _prepare_timeline(rows: Iterable[Any]) -> list[dict[str, Any]]:
+    prepared: list[dict[str, Any]] = []
+    for row in rows:
+        item = dict(row)
+        ctx = item.get("context")
+        if isinstance(ctx, str) and ctx:
+            try:
+                item["context"] = json.loads(ctx)
+            except Exception:
+                item["context"] = None
+        elif isinstance(ctx, dict):
+            item["context"] = ctx
+        else:
+            item["context"] = None
+        prepared.append(item)
+    return prepared
+
+
 async def chat_send(request: Request) -> JSONResponse:
     room = request.path_params.get("room", "default")
     try:
@@ -88,7 +153,13 @@ async def chat_send(request: Request) -> JSONResponse:
     if not message:
         return JSONResponse({"error": "message required"}, status_code=422)
 
-    await _enqueue_message(room, message, role)
+    context_payload = (payload or {}).get("context") or (payload or {}).get(
+        "context_payload"
+    )
+    merged, context_meta = _merge_message_with_context(message, context_payload)
+    if not merged:
+        return JSONResponse({"error": "message required"}, status_code=422)
+    await _enqueue_message(room, merged, role, context=context_meta)
     # Return immediately; events will stream to listeners
     return JSONResponse({"queued": True, "room": room})
 
@@ -155,15 +226,27 @@ async def _publish_event(room: str, evt: dict) -> None:
     await broadcast.publish(room, evt)
 
 
-async def _enqueue_message(room: str, message: str, role: str = "user") -> None:
+async def _enqueue_message(
+    room: str,
+    message: str,
+    role: str = "user",
+    context: dict[str, Any] | None = None,
+) -> None:
     rec = {
         "ts": datetime.now(UTC).isoformat(),
         "room": room,
         "role": role,
         "message": message,
     }
+    context_json: str | None = None
+    if context:
+        rec["context"] = context
+        try:
+            context_json = json.dumps(context, ensure_ascii=False)
+        except Exception:
+            context_json = None
     _append_transcript(room, rec)
-    add_message(room, role, message)
+    add_message(room, role, message, context=context_json)
 
     # PM agent: optionally forward to Dev based on PM room message
     if room == "pm":
@@ -427,7 +510,10 @@ async def ui_index(request: Request) -> HTMLResponse:
         rooms.append(agents[0])
     else:
         rooms.append("pm")
-    history = {room: {"timeline": recent_timeline(room, limit=100)} for room in rooms}
+    history = {
+        room: {"timeline": _prepare_timeline(recent_timeline(room, limit=100))}
+        for room in rooms
+    }
     counts = {room: timeline_count(room) for room in rooms}
     # current provider per room
     from .db import get_setting as _get_setting
@@ -491,11 +577,26 @@ async def ui_send(request: Request) -> HTMLResponse:
     room = request.path_params.get("room", "default")
     form = await request.form()
     message = str(form.get("message", "")).strip()
-    if not message:
+    context_raw = form.get("context_payload")
+    context_obj = None
+    if context_raw:
+        try:
+            context_obj = json.loads(str(context_raw))
+        except Exception:
+            context_obj = None
+    merged, context_meta = _merge_message_with_context(message, context_obj)
+    if not merged:
         return HTMLResponse("", status_code=204)
-    await _enqueue_message(room, message, role="you")
+    await _enqueue_message(room, merged, role="you", context=context_meta)
     return TEMPLATES.TemplateResponse(
-        request, "_message.html", {"room": room, "role": "you", "text": message}
+        request,
+        "_message.html",
+        {
+            "room": room,
+            "role": "you",
+            "text": message,
+            "context": context_meta,
+        },
     )
 
 
@@ -509,7 +610,7 @@ async def ui_pane(request: Request) -> HTMLResponse:
     from .db import get_setting as _get_setting
 
     provider = (_get_setting(room, "provider") or os.getenv("PROVIDER", "echo")).lower()
-    history = {"timeline": recent_timeline(room, limit=100)}
+    history = {"timeline": _prepare_timeline(recent_timeline(room, limit=100))}
     count = timeline_count(room)
     a = _get_agent(room)
     label = a["label"] if a else None
@@ -541,27 +642,26 @@ async def ui_tree(request: Request) -> HTMLResponse:
     return TEMPLATES.TemplateResponse(request, "_file_tree.html", {"items": items})
 
 
-async def ui_snippet(request: Request) -> HTMLResponse:
+async def ui_snippet(request: Request) -> JSONResponse:
     rel = request.query_params.get("path")
-    room = request.query_params.get("room", "dev")
     if not rel:
-        return HTMLResponse("", status_code=400)
+        return JSONResponse({"error": "path required"}, status_code=400)
     try:
-        snippet = read_snippet(rel)
+        snippet, truncated = read_snippet(rel)
+        path = safe_path(rel)
+        file_size = path.stat().st_size
     except Exception as e:  # pragma: no cover
-        return HTMLResponse(f"<div class=toast>Error: {e}</div>", status_code=404)
-    # Out-of-band update of the input field for the room
-    escaped = (
-        snippet.replace("&", "&amp;")
-        .replace("<", "&lt;")
-        .replace(">", "&gt;")
-        .replace('"', "&quot;")
-        .replace("'", "&#039;")
-    )
-    # Prepend as a quoted block in the input
-    value = f">>> {rel}\n{escaped}\n\n"
-    html = f'<input id="input-{room}" value="{value}" hx-swap-oob="true" />'
-    return HTMLResponse(html)
+        return JSONResponse({"error": str(e)}, status_code=404)
+    display = display_repo_path(path)
+    payload = {
+        "path": rel,
+        "display": display,
+        "content": snippet,
+        "bytes": len(snippet.encode("utf-8")),
+        "file_bytes": file_size,
+        "truncated": truncated,
+    }
+    return JSONResponse(payload)
 
 
 app.add_route("/ui/tree", ui_tree, methods=["GET"])
@@ -696,7 +796,7 @@ async def ui_history_messages(request: Request) -> HTMLResponse:
         skip = int(request.query_params.get("skip", "0"))
     except ValueError:
         skip = 0
-    chunk = timeline_chunk(room, skip=skip, limit=20)
+    chunk = _prepare_timeline(timeline_chunk(room, skip=skip, limit=20))
     total = timeline_count(room)
     remaining = max(total - (skip + len(chunk)), 0)
     context = {"timeline": chunk, "room": room, "skip": skip, "remaining": remaining}

@@ -43,6 +43,7 @@ Providers
 PM ↔ Dev
 - Only the PM room exists on first launch; use the “+” button in the Agents list to create your DEV agent (pick the repo path you want it to work in).
 - In the PM pane, click “Send to Dev” or type `/to-dev …` to forward a message to the Dev room. Optionally set `PM_AGENT_MODE=openai` to rewrite PM text into a developer instruction.
+- In the Files sidebar, right-click any file and use “Send to PM/DEV” to attach the snippet to whichever pane is active. Attachments show up as chips next to the composer, can be stacked, and the file contents ride along with your next message without bloating chat history.
  - Strict ack: Dev should include `[task:N] done` when a step is complete (the PM reminder is sent with each dispatch).
 
 Security

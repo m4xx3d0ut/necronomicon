@@ -1,7 +1,23 @@
 {% for item in timeline %}
   {% if item['kind']=='msg' %}
+    {% set ctx = item['context'] %}
+    {% set has_files = ctx and ctx.files %}
+    {% set files = ctx.files if has_files else [] %}
+    {% set display_text = ctx.original if has_files and ctx.original is not none else item['text'] %}
     <div class="msg {% if item['role']=='you' %}from-user{% elif room=='dev' %}from-dev{% else %}from-pm{% endif %}">
-      {{ item['text'] }}
+      {% if display_text %}
+        <div class="msg-text">{{ display_text | e }}</div>
+      {% endif %}
+      {% if files %}
+        <div class="msg-context">
+          <span class="context-label">Context</span>
+          <div class="context-pill-wrap">
+            {% for file in files %}
+              <span class="context-pill" title="{{ file.path }}">{{ file.display or file.path }}</span>
+            {% endfor %}
+          </div>
+        </div>
+      {% endif %}
       <div class="timestamp">{{ item['role'] or room }} • {{ item['ts']|time_hm }}</div>
     </div>
   {% elif item['kind']=='evt' %}

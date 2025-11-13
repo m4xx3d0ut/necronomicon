@@ -29,7 +29,8 @@ def init_db() -> None:
           ts TEXT NOT NULL,
           room TEXT NOT NULL,
           role TEXT NOT NULL,
-          message TEXT NOT NULL
+          message TEXT NOT NULL,
+          context TEXT
         )
         """
     )
@@ -93,6 +94,11 @@ def init_db() -> None:
         cx.execute(
             "ALTER TABLE tasks ADD COLUMN retry_count INTEGER NOT NULL DEFAULT 0"
         )
+    except Exception:
+        pass
+    # best-effort schema upgrade for messages.context
+    try:
+        cx.execute("ALTER TABLE messages ADD COLUMN context TEXT")
     except Exception:
         pass
     cx.commit()
@@ -187,11 +193,13 @@ def add_agent(
     return room
 
 
-def add_message(room: str, role: str, message: str) -> None:
+def add_message(
+    room: str, role: str, message: str, context: Optional[str] = None
+) -> None:
     cx = _get_conn()
     cx.execute(
-        "INSERT INTO messages(ts, room, role, message) VALUES(?,?,?,?)",
-        (now_iso(), room, role, message),
+        "INSERT INTO messages(ts, room, role, message, context) VALUES(?,?,?,?,?)",
+        (now_iso(), room, role, message, context),
     )
     cx.commit()
 
@@ -209,7 +217,7 @@ def recent_messages(room: str, limit: int = 50) -> List[sqlite3.Row]:
     cx = _get_conn()
     cur = cx.execute(
         (
-            "SELECT ts, room, role, message FROM messages "
+            "SELECT ts, room, role, message, context FROM messages "
             "WHERE room=? ORDER BY id DESC LIMIT ?"
         ),
         (room, limit),
@@ -240,7 +248,7 @@ def messages_chunk(room: str, skip: int, limit: int = 20) -> List[sqlite3.Row]:
     # select newest first with offset, then reverse for display order
     cur = cx.execute(
         (
-            "SELECT id, ts, room, role, message FROM messages "
+            "SELECT id, ts, room, role, message, context FROM messages "
             "WHERE room=? ORDER BY id DESC LIMIT ? OFFSET ?"
         ),
         (room, limit, skip),
@@ -261,10 +269,10 @@ def recent_timeline(room: str, limit: int = 100) -> List[sqlite3.Row]:
     # Normalize into (ts, kind, role, type, text)
     cur = cx.execute(
         (
-            "SELECT ts, 'msg' AS kind, role, NULL AS type, message AS text "
+            "SELECT ts, 'msg' AS kind, role, NULL AS type, message AS text, context "
             "FROM messages WHERE room=? "
             "UNION ALL "
-            "SELECT ts, 'evt' AS kind, NULL AS role, type, text "
+            "SELECT ts, 'evt' AS kind, NULL AS role, type, text, NULL AS context "
             "FROM events WHERE room=? "
             "ORDER BY ts ASC LIMIT ?"
         ),
@@ -277,11 +285,11 @@ def timeline_chunk(room: str, skip: int, limit: int = 50) -> List[sqlite3.Row]:
     cx = _get_conn()
     cur = cx.execute(
         (
-            "SELECT ts, kind, role, type, text FROM ("
-            "  SELECT ts, 'msg' AS kind, role, NULL AS type, message AS text "
+            "SELECT ts, kind, role, type, text, context FROM ("
+            "  SELECT ts, 'msg' AS kind, role, NULL AS type, message AS text, context "
             "  FROM messages WHERE room=? "
             "  UNION ALL "
-            "  SELECT ts, 'evt' AS kind, NULL AS role, type, text "
+            "  SELECT ts, 'evt' AS kind, NULL AS role, type, text, NULL AS context "
             "  FROM events WHERE room=? "
             ") ORDER BY ts DESC LIMIT ? OFFSET ?"
         ),

@@ -20,8 +20,8 @@
           </div>
           <div class="file-actions">
             <button class="icon-btn" type="button" data-path="{{ path }}" onclick="window.previewFile && window.previewFile(this.dataset.path)">Preview</button>
-            <button class="icon-btn" hx-get="/ui/snippet?path={{ path|urlencode }}&room=pm" hx-swap="none">Send to PM</button>
-            <button class="icon-btn" hx-get="/ui/snippet?path={{ path|urlencode }}&room=dev" hx-swap="none">Send to DEV</button>
+            <button class="icon-btn" type="button" onclick="window.attachFileContext && window.attachFileContext('pm', '{{ path|e }}')">Send to PM</button>
+            <button class="icon-btn" type="button" onclick="window.attachFileContext && window.attachFileContext('dev', '{{ path|e }}')">Send to DEV</button>
             <button class="icon-btn" type="button" onclick="window.newDevAgent && window.newDevAgent('{{ path|e }}')">New DEV agent in repo</button>
           </div>
         </div>

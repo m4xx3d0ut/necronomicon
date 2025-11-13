@@ -140,9 +140,10 @@ def list_tree(rel: str = ".", max_entries: int = 200) -> List[Tuple[str, bool]]:
     return items
 
 
-def read_snippet(rel: str, max_bytes: int = 4000) -> str:
+def read_snippet(rel: str, max_bytes: int = 4000) -> tuple[str, bool]:
     p = safe_path(rel)
     if not p.exists() or p.is_dir():
         raise FileNotFoundError(rel)
     data = p.read_text(encoding="utf-8", errors="ignore")
-    return data[:max_bytes]
+    truncated = len(data) > max_bytes
+    return data[:max_bytes], truncated

@@ -1,6 +1,6 @@
 {% set pane_kind = agent_kind or ('pm' if room.startswith('pm') else 'dev') %}
 {% set pane_path = agent_path or ('.' if pane_kind == 'dev' else None) %}
-<section class="pane" id="pane-{{ room }}" data-kind="{{ pane_kind }}">
+<section class="pane" id="pane-{{ room }}" data-kind="{{ pane_kind }}" data-room="{{ room }}">
   <div class="pane-header">
     <div class="tabs"><div class="tab active">{{ room|upper }} Agent</div>
       <div class="tab">{{ provider|upper }}</div>
@@ -55,8 +55,24 @@
     <div class="messages" id="msgs-{{ room }}">
       {% for item in history.timeline %}
         {% if item['kind']=='msg' %}
+          {% set ctx = item['context'] %}
+          {% set has_files = ctx and ctx.files %}
+          {% set files = ctx.files if has_files else [] %}
+          {% set display_text = ctx.original if has_files and ctx.original is not none else item['text'] %}
           <div class="msg {% if item['role']=='you' %}from-user{% elif pane_kind=='dev' %}from-dev{% else %}from-pm{% endif %}">
-            {{ item['text'] }}
+            {% if display_text %}
+              <div class="msg-text">{{ display_text | e }}</div>
+            {% endif %}
+            {% if files %}
+              <div class="msg-context">
+                <span class="context-label">Context</span>
+                <div class="context-pill-wrap">
+                  {% for file in files %}
+                    <span class="context-pill" title="{{ file.path }}">{{ file.display or file.path }}</span>
+                  {% endfor %}
+                </div>
+              </div>
+            {% endif %}
             <div class="timestamp">{{ item['role'] or room }} • {{ item['ts']|time_hm }}</div>
           </div>
         {% elif item['kind']=='evt' %}
@@ -76,8 +92,15 @@
     </div>
   </div>
   <div class="input-bar">
-    <form hx-post="/ui/send/{{ room }}" hx-target="#msgs-{{ room }}" hx-swap="beforeend" style="display:flex; gap:8px; width:100%;" data-clear-on-send>
-      <textarea id="input-{{ room }}" class="input input-textarea" rows="4" name="message" placeholder="Message {{ room }}… (use /open FEAT.md; include [task:N] if replying to a task)"></textarea>
+    <form hx-post="/ui/send/{{ room }}" hx-target="#msgs-{{ room }}" hx-swap="beforeend" style="display:flex; gap:8px; width:100%;" data-clear-on-send data-room="{{ room }}">
+      <div class="composer-body">
+        <textarea id="input-{{ room }}" class="input input-textarea" rows="4" name="message" placeholder="Message {{ room }}… (use /open FEAT.md; include [task:N] if replying to a task)"></textarea>
+        <div class="composer-context" data-context-room="{{ room }}" hidden>
+          <div class="context-pill-wrap" data-context-pills="{{ room }}"></div>
+          <button class="context-clear" type="button" data-context-clear="{{ room }}">Clear</button>
+        </div>
+      </div>
+      <input type="hidden" name="context_payload" data-context-input="{{ room }}" />
       {% if pane_kind == 'pm' %}
         <button class="icon-btn" type="button" onclick="window.sendToDev && window.sendToDev('{{ room }}')">Send to Dev</button>
       {% endif %}

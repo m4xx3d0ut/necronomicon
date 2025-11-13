@@ -1,4 +1,17 @@
+{% set files = context.files if context and context.files else [] %}
 <div class="msg{% if role == 'you' %} from-user{% elif role == 'dev' %} from-dev{% else %} from-pm{% endif %}">
-  {{ text | e }}
+  {% if text %}
+    <div class="msg-text">{{ text | e }}</div>
+  {% endif %}
+  {% if files %}
+    <div class="msg-context">
+      <span class="context-label">Context</span>
+      <div class="context-pill-wrap">
+        {% for file in files %}
+          <span class="context-pill" title="{{ file.path }}">{{ file.display or file.path }}</span>
+        {% endfor %}
+      </div>
+    </div>
+  {% endif %}
   <div class="timestamp">{{ role }} • now</div>
 </div>

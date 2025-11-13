@@ -21,3 +21,5 @@ htmlcov/
 codex-adapter/build/
 var/data.db
 agents/transcripts/*.jsonl
+
+.env
