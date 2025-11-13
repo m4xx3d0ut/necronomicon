@@ -1,3 +1,5 @@
+import json
+
 import httpx
 import pytest
 
@@ -30,3 +32,23 @@ async def test_codex_client_parses_sse_lines():
             break
     assert out[0]["type"] == "token"
     assert out[-1]["type"] == "done"
+
+
+@pytest.mark.anyio("asyncio")
+async def test_codex_client_start_task_posts_payload():
+    recorded = {}
+
+    def handler(request):
+        if request.url.path == "/codex/tasks":
+            recorded["json"] = json.loads(request.content.decode())
+            return httpx.Response(200, json={"id": "abc"})
+        return httpx.Response(404)
+
+    transport = httpx.MockTransport(handler)
+    client = CodexClient(base_url="http://test")
+    client._client = httpx.AsyncClient(transport=transport, base_url="http://test")  # type: ignore
+
+    tid = await client.start_task("/plan", "dev", path="/tmp/dev")
+    assert tid == "abc"
+    assert recorded["json"]["room"] == "dev"
+    assert recorded["json"]["path"] == "/tmp/dev"

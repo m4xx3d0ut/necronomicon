@@ -1,4 +1,7 @@
+import json
 import os
+import uuid
+
 import pytest
 
 
@@ -10,10 +13,10 @@ async def test_start_dispatch_and_summary(monkeypatch):
 
     from server import db as dbmod
     from server.pm_orchestrator import (
-        start_from_markdown,
-        next_and_dispatch,
-        final_summary,
         dispatch_task_by_id,
+        final_summary,
+        next_and_dispatch,
+        start_from_markdown,
     )
 
     # Fresh DB state for room 'pm'
@@ -58,3 +61,131 @@ async def test_start_dispatch_and_summary(monkeypatch):
     sent.clear()
     await final_summary(enqueue, "pm")
     assert any(m[0] == "pm" and m[1].startswith("PM summary:") for m in sent)
+
+
+@pytest.mark.anyio("asyncio")
+async def test_extract_tasks_from_markdown_openai(monkeypatch):
+    monkeypatch.setenv("OPENAI_API_KEY", "sk-test")
+    from server.pm_orchestrator import extract_tasks_from_markdown
+
+    class FakeResponse:
+        def raise_for_status(self):
+            return None
+
+        def json(self):
+            return {
+                "choices": [
+                    {
+                        "message": {
+                            "content": json.dumps(
+                                {"tasks": [{"title": "Delta", "detail": "Finish"}]}
+                            )
+                        }
+                    }
+                ]
+            }
+
+    class FakeClient:
+        def __init__(self, *args, **kwargs):
+            pass
+
+        async def __aenter__(self):
+            return self
+
+        async def __aexit__(self, exc_type, exc, tb):
+            return False
+
+        async def post(self, url, headers=None, json=None):
+            return FakeResponse()
+
+    monkeypatch.setattr("server.pm_orchestrator.httpx.AsyncClient", FakeClient)
+
+    tasks = await extract_tasks_from_markdown("Spec text")
+    assert tasks == [{"title": "Delta", "detail": "Finish"}]
+
+
+@pytest.mark.anyio("asyncio")
+async def test_final_summary_with_openai(monkeypatch):
+    monkeypatch.setenv("OPENAI_API_KEY", "sk-test")
+    from server import db as dbmod
+    from server.pm_orchestrator import final_summary
+
+    dbmod.init_db()
+    room = f"pm_cov_{uuid.uuid4().hex[:6]}"
+    dbmod.clear_tasks(room)
+    dbmod.add_tasks(
+        room,
+        "spec.md",
+        [
+            {"title": "Alpha", "detail": "Do alpha"},
+            {"title": "Beta", "detail": "Do beta"},
+        ],
+    )
+    tasks = dbmod.list_tasks(room)
+    dbmod.set_task_status(tasks[0]["id"], "done")
+
+    class FakeResponse:
+        def raise_for_status(self):
+            return None
+
+        def json(self):
+            return {"choices": [{"message": {"content": "AI summary"}}]}
+
+    class FakeClient:
+        def __init__(self, *args, **kwargs):
+            pass
+
+        async def __aenter__(self):
+            return self
+
+        async def __aexit__(self, exc_type, exc, tb):
+            return False
+
+        async def post(self, url, headers=None, json=None):
+            return FakeResponse()
+
+    monkeypatch.setattr("server.pm_orchestrator.httpx.AsyncClient", FakeClient)
+
+    sent = []
+
+    async def enqueue(room_name, msg, role="pm-agent"):
+        sent.append((room_name, msg, role))
+
+    recorded = {}
+
+    async def fake_webhook(payload):
+        recorded["payload"] = payload
+
+    monkeypatch.setattr("server.pm_orchestrator._webhook_notify", fake_webhook)
+
+    await final_summary(enqueue, room)
+    assert any(m[1] == "AI summary" for m in sent)
+    assert recorded["payload"]["done"] == 1
+
+
+@pytest.mark.anyio("asyncio")
+async def test_webhook_notify_posts(monkeypatch):
+    monkeypatch.setenv("WEBHOOK_URL", "https://example.com/hook")
+    from server.pm_orchestrator import _webhook_notify
+
+    recorded = {}
+
+    class FakeClient:
+        def __init__(self, *args, **kwargs):
+            pass
+
+        async def __aenter__(self):
+            return self
+
+        async def __aexit__(self, exc_type, exc, tb):
+            return False
+
+        async def post(self, url, json=None):
+            recorded["url"] = url
+            recorded["payload"] = json
+
+    monkeypatch.setattr("server.pm_orchestrator.httpx.AsyncClient", FakeClient)
+
+    await _webhook_notify({"hello": "world"})
+    assert recorded["url"].endswith("/hook")
+    assert recorded["payload"]["hello"] == "world"
