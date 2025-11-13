@@ -323,3 +323,138 @@ body {
 .tool .status { font-size: 12px; color: var(--color-muted); margin-left: 6px; }
 
 .toast { position: fixed; right: 16px; bottom: 16px; background:#1f1f1f; border:1px solid var(--color-outline); color:var(--color-on-surface); padding: 10px 12px; border-radius: 12px; box-shadow: 0 6px 16px rgba(0,0,0,.35); }
+
+/* First-run overlay */
+#first-run-toggle[aria-pressed="true"] {
+  border-color: var(--color-primary);
+  color: var(--color-primary);
+}
+
+.first-run-overlay {
+  position: fixed;
+  inset: 0;
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  padding: 24px;
+  background: rgba(3, 6, 8, 0.6);
+  backdrop-filter: blur(18px);
+  z-index: 2000;
+  opacity: 0;
+  pointer-events: none;
+  transition: opacity 0.3s ease;
+}
+
+.first-run-overlay.is-visible {
+  opacity: 1;
+  pointer-events: auto;
+}
+
+.first-run-overlay__panel {
+  width: min(640px, 100%);
+  border: 1px solid rgba(138, 180, 248, 0.35);
+  border-radius: 20px;
+  background: rgba(4, 8, 12, 0.88);
+  box-shadow: 0 30px 60px rgba(0, 0, 0, 0.65);
+  padding: 32px;
+  display: flex;
+  flex-direction: column;
+  gap: 18px;
+  text-align: center;
+}
+
+.first-run-overlay__logo {
+  width: 120px;
+  height: 120px;
+  border-radius: 32px;
+  border: 2px solid rgba(3, 218, 198, 0.8);
+  background: radial-gradient(circle, rgba(4, 120, 87, 0.45), rgba(2, 6, 8, 0.9));
+  margin: 0 auto;
+  display: grid;
+  place-items: center;
+  box-shadow: 0 0 30px rgba(3, 218, 198, 0.35);
+}
+
+.first-run-overlay__logo img {
+  width: 100px;
+  height: 100px;
+  object-fit: contain;
+  animation: cthulhu-bounce 3s ease-in-out infinite;
+}
+
+.first-run-overlay__title,
+.first-run-overlay__incantation,
+.first-run-overlay__subtext {
+  font-family: "Amazdoomright", var(--font);
+  letter-spacing: 0.08em;
+}
+
+.first-run-overlay__title {
+  font-size: clamp(32px, 5vw, 48px);
+  text-transform: uppercase;
+}
+
+.first-run-overlay__incantation {
+  font-size: clamp(20px, 3vw, 28px);
+  color: #9bf6d5;
+}
+
+.first-run-overlay__subtext {
+  font-size: 16px;
+  color: var(--color-muted);
+}
+
+.first-run-overlay__quickstart {
+  text-align: left;
+  background: rgba(9, 12, 18, 0.9);
+  border-radius: 16px;
+  padding: 20px;
+  border: 1px solid rgba(255, 255, 255, 0.05);
+}
+
+.first-run-overlay__quickstart-title {
+  font-weight: 600;
+  font-size: 15px;
+  text-transform: uppercase;
+  letter-spacing: 0.1em;
+  margin-bottom: 10px;
+}
+
+.first-run-overlay__quickstart ol {
+  margin: 0;
+  padding-left: 20px;
+  display: flex;
+  flex-direction: column;
+  gap: 8px;
+  font-size: 14px;
+}
+
+.first-run-overlay__quickstart li {
+  line-height: 1.5;
+}
+
+.first-run-overlay__actions {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 10px;
+  justify-content: center;
+}
+
+.first-run-overlay__actions .btn {
+  min-width: 200px;
+}
+
+.first-run-overlay__actions .icon-btn {
+  background: transparent;
+}
+
+@keyframes cthulhu-bounce {
+  0%, 100% { transform: translateY(4.5px); }
+  50% { transform: translateY(-4.5px) scale(1.02); }
+}
+
+@media (max-width: 540px) {
+  .first-run-overlay__panel {
+    padding: 24px;
+  }
+}

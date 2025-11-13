@@ -509,3 +509,70 @@ window.sendToDev = function(room){
   const form = input.closest('form');
   if (form && form.requestSubmit) form.requestSubmit();
 }
+
+// First-run overlay controller
+window.addEventListener('DOMContentLoaded', () => {
+  const overlay = document.getElementById('first-run-overlay');
+  const toggleBtn = document.getElementById('first-run-toggle');
+  if (!overlay || !toggleBtn) return;
+
+  const PREF_KEY = 'necronomicon.firstRun.enabled';
+  const SESSION_KEY = 'necronomicon.firstRun.dismissed';
+
+  const isEnabled = () => localStorage.getItem(PREF_KEY) !== 'false';
+  const setEnabled = (value) => localStorage.setItem(PREF_KEY, value ? 'true' : 'false');
+  const isSessionDismissed = () => sessionStorage.getItem(SESSION_KEY) === 'true';
+  const snoozeSession = () => sessionStorage.setItem(SESSION_KEY, 'true');
+  const resetSessionSnooze = () => sessionStorage.removeItem(SESSION_KEY);
+
+  const setVisible = (visible) => {
+    overlay.classList.toggle('is-visible', visible);
+    overlay.setAttribute('aria-hidden', visible ? 'false' : 'true');
+    toggleBtn.setAttribute('aria-pressed', visible ? 'true' : 'false');
+  };
+
+  const showOverlay = (manual = false) => {
+    if (manual) resetSessionSnooze();
+    setVisible(true);
+  };
+
+  const hideOverlay = () => {
+    setVisible(false);
+  };
+
+  const maybeShowOnLoad = () => {
+    if (isEnabled() && !isSessionDismissed()) {
+      showOverlay();
+    } else {
+      hideOverlay();
+    }
+  };
+
+  overlay.addEventListener('click', (event) => {
+    const btn = event.target.closest('[data-first-run-action]');
+    if (!btn) return;
+    const action = btn.getAttribute('data-first-run-action');
+    if (action === 'accept-disable') {
+      setEnabled(false);
+      snoozeSession();
+      hideOverlay();
+      showToast('First run guide disabled. Use “First Run” to reopen.');
+    } else if (action === 'accept-keep') {
+      setEnabled(true);
+      snoozeSession();
+      hideOverlay();
+      showToast('Guide will return on the next launch.');
+    }
+  });
+
+  toggleBtn.addEventListener('click', () => {
+    if (overlay.classList.contains('is-visible')) return;
+    showOverlay(true);
+  });
+
+  const clearSessionFlag = () => resetSessionSnooze();
+  window.addEventListener('beforeunload', clearSessionFlag);
+  window.addEventListener('pagehide', clearSessionFlag);
+
+  maybeShowOnLoad();
+});

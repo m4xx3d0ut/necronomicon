@@ -7,7 +7,7 @@
     <link rel="stylesheet" href="/static/styles.css" />
     <link rel="stylesheet" href="/brand/necronomicon.theme.css" />
     <link rel="stylesheet" href="/static/brand.css" />
-    <link rel="icon" type="image/png" sizes="any" href="/brand/necronomicon_glyph_1024.png" />
+    <link rel="icon" type="image/png" sizes="any" href="/brand/necronomicon_icon_1024.png" />
     <link rel="apple-touch-icon" href="/brand/apple-touch-icon.png" />
     <link rel="manifest" href="/brand/site.webmanifest" />
     <meta name="theme-color" content="#0B1214" />
@@ -16,7 +16,7 @@
   <body>
     <header class="app-bar">
       <div class="brand-logo-frame">
-        <img src="/brand/necronomicon_glyph_1024.png" alt="Necronomicon logo" class="brand-logo" />
+        <img src="/brand/necronomicon_icon_1024.png" alt="Necronomicon logo" class="brand-logo" />
       </div>
       <div class="app-title">Necronomicon</div>
       <div class="chip"><span class="dot"></span> HTMX + Starlette</div>
@@ -31,12 +31,46 @@
       <div class="chip" style="border-color:#7f1d1d;color:#fca5a5;background:#1f0f0f">Adapter: Down</div>
       {% endif %}
       <div style="margin-left:auto; display:flex; gap:8px; align-items:center;">
+        <button class="icon-btn" type="button" id="first-run-toggle" aria-haspopup="dialog" aria-controls="first-run-overlay">First Run</button>
         <a class="icon-btn" href="/admin">Admin</a>
         <form action="/logout" method="post"><button class="icon-btn" type="submit">Logout</button></form>
         <a class="icon-btn" href="/login">Login</a>
       </div>
     </header>
     {% block content %}{% endblock %}
+    <div
+      id="first-run-overlay"
+      class="first-run-overlay"
+      role="dialog"
+      aria-modal="true"
+      aria-labelledby="first-run-title"
+      aria-describedby="first-run-subtext"
+      aria-hidden="true"
+    >
+      <div class="first-run-overlay__panel">
+        <div class="first-run-overlay__logo" aria-hidden="true">
+          <img src="/brand/necronomicon_icon_1024.png" alt="" />
+        </div>
+        <div class="first-run-overlay__text">
+          <div class="first-run-overlay__title" id="first-run-title">Necronomicon</div>
+          <div class="first-run-overlay__incantation">“Ph'nglui mglw'nafh Cthulhu R'lyeh wgah'nagl fhtagn”</div>
+          <div class="first-run-overlay__subtext" id="first-run-subtext">In his house, dead Cthulhu of R'lyeh waits dreaming</div>
+        </div>
+        <div class="first-run-overlay__quickstart">
+          <div class="first-run-overlay__quickstart-title">Field Guide — Quickstart</div>
+          <ol>
+            <li><strong>Agents panel.</strong> Left slot defaults to PM, right to DEV—click a card to load it, double-click for a single-pane focus, Ctrl+click two cards to lock them into L/R, and use the “+” icon to add fresh agents.</li>
+            <li><strong>Send spec & tasks.</strong> In the PM pane, open <em>Run Spec</em> to upload a Markdown send spec; its steps flow into the Tasks accordion where each <code>[task:N]</code> stays linked for status updates.</li>
+            <li><strong>PM handoff.</strong> Compose briefs under the PM timeline and hit <em>Send to Dev</em> to auto-prefix <code>/to-dev</code>, piping the spec or task reply directly into the DEV agent’s chat.</li>
+            <li><strong>File browser.</strong> Browse the repo tree from the sidebar, then hover any file to reveal quick actions for sending snippets to PM/DEV or spawning a DEV agent rooted at that path.</li>
+          </ol>
+        </div>
+        <div class="first-run-overlay__actions">
+          <button type="button" class="btn" data-first-run-action="accept-disable">Seal The Grimoire</button>
+          <button type="button" class="icon-btn" data-first-run-action="accept-keep">Enter, Remind Me Later</button>
+        </div>
+      </div>
+    </div>
     <script src="/static/app.js"></script>
   </body>
   <!-- Server-rendered HTMX views; SSE handled by app.js -->
