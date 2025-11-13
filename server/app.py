@@ -4,12 +4,12 @@ import asyncio
 import base64
 import json
 import os
+from contextlib import asynccontextmanager, suppress
 from datetime import UTC, datetime
 from pathlib import Path
 from typing import AsyncIterator
 
 from starlette.applications import Starlette
-from contextlib import asynccontextmanager, suppress
 from starlette.middleware import Middleware
 from starlette.middleware.cors import CORSMiddleware
 from starlette.requests import Request
@@ -24,8 +24,8 @@ from .db import (
     add_event,
     add_message,
     clear_history,
-    init_db,
     ensure_default_agents,
+    init_db,
     recent_timeline,
     timeline_chunk,
     timeline_count,
@@ -134,6 +134,7 @@ async def _enqueue_message(room: str, message: str, role: str = "user") -> None:
     if message.strip().startswith("/"):
         client = get_codex_client()
         from .db import get_agent as _get_agent
+
         agent = _get_agent(room)
         agent_path = agent["path"] if agent else None
 
@@ -205,10 +206,6 @@ app = Starlette(
     middleware=middlewares,
     lifespan=lifespan,
 )
-if Path("web/mockups").exists():
-    app.mount(
-        "/ui/mockups", StaticFiles(directory="web/mockups", html=True), name="mockups"
-    )
 if Path("web/static").exists():
     app.mount("/static", StaticFiles(directory="web/static"), name="static")
 if Path("style/necronomicon_brand_pack").exists():
@@ -363,8 +360,8 @@ async def _pm_watch_loop():
 
 
 async def ui_index(request: Request) -> HTMLResponse:
-    from .db import list_agents as _list_agents
     from .db import get_agent as _get_agent
+    from .db import list_agents as _list_agents
 
     agents = [row["room"] for row in _list_agents()]
     pref = [r for r in ["pm", "dev"] if r in agents]
@@ -431,12 +428,10 @@ app.add_route("/ui/send/{room}", ui_send, methods=["POST"])
 
 async def ui_pane(request: Request) -> HTMLResponse:
     room = request.path_params.get("room", "pm")
-    from .db import get_setting as _get_setting
     from .db import get_agent as _get_agent
+    from .db import get_setting as _get_setting
 
-    provider = (
-        _get_setting(room, "provider") or os.getenv("PROVIDER", "echo")
-    ).lower()
+    provider = (_get_setting(room, "provider") or os.getenv("PROVIDER", "echo")).lower()
     history = {"timeline": recent_timeline(room, limit=100)}
     count = timeline_count(room)
     a = _get_agent(room)
@@ -578,13 +573,16 @@ async def ui_apply(request: Request) -> HTMLResponse:
     if os.getenv("APPLY_REAL", "0") == "1":
         client = get_codex_client()
         from .db import get_agent as _get_agent
+
         agent = _get_agent(room)
         agent_path = agent["path"] if agent else None
 
         async def _run_apply() -> None:
             try:
                 try:
-                    task_id = await client.start_task(f"/apply {patch}", room, path=agent_path)
+                    task_id = await client.start_task(
+                        f"/apply {patch}", room, path=agent_path
+                    )
                 except TypeError:
                     task_id = await client.start_task(f"/apply {patch}", room)
                 async for evt in client.stream_events(task_id):
@@ -719,8 +717,8 @@ async def ui_agents_list(request: Request) -> HTMLResponse:
 async def ui_agents_add(request: Request) -> HTMLResponse:
     form = await request.form()
     kind = str(form.get("kind", "dev")).lower()
-    label = (form.get("label") or None)
-    path = (form.get("path") or None)
+    label = form.get("label") or None
+    path = form.get("path") or None
     from .db import add_agent as _add_agent
 
     room = _add_agent(kind=kind, room=None, label=label, path=path)

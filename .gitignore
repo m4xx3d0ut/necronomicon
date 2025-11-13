@@ -3,6 +3,9 @@ __pycache__/
 .mypy_cache/
 .ruff_cache/
 .venv/
+.pre-commit-cache/
+web/mockups/
+var/snapshots/
 dist/
 node_modules/
 .DS_Store

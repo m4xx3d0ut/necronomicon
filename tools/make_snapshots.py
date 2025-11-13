@@ -37,13 +37,21 @@ def inline_css(html: str, include_brand: bool) -> str:
     if not include_brand:
         html = re.sub(r"\s*<img[^>]+/brand/icon_32\.png[^>]*>\s*", " ", html)
     # Inject styles right before closing </head>
-    style_block = "\n<style>\n" + app_css + "\n" + brand_theme_css + "\n" + brand_map_css + "\n</style>\n"
+    style_block = (
+        "\n<style>\n"
+        + app_css
+        + "\n"
+        + brand_theme_css
+        + "\n"
+        + brand_map_css
+        + "\n</style>\n"
+    )
     html = re.sub(r"</head>", style_block + "</head>", html, count=1, flags=re.I)
     return html
 
 
 async def main() -> None:
-    outdir = Path("web/mockups/screenshots")
+    outdir = Path("var/snapshots")
     outdir.mkdir(parents=True, exist_ok=True)
     after_html = await render_index()
     before_html = inline_css(after_html, include_brand=False)
@@ -51,22 +59,58 @@ async def main() -> None:
     (outdir / "before.html").write_text(before_html, encoding="utf-8")
     (outdir / "after.html").write_text(after_html, encoding="utf-8")
     # comparison wrapper
-    comp = f"""
+    comp = """
 <!doctype html>
-<html lang=\"en\">\n<head>\n<meta charset=\"utf-8\"/>\n<title>Before vs After</title>\n<style>
-body{{margin:0;font-family:ui-sans-serif,system-ui;}}
-.grid{{display:grid;grid-template-columns:1fr 1fr;gap:0; height:100vh;}}
-header{{position:sticky;top:0;padding:10px 12px;font-weight:600;border-bottom:1px solid #ddd;background:#fafafa;}}
-.pane header{{background:#fafafa;}}
-.pane{{display:flex;flex-direction:column;}}
-iframe{{flex:1;border:0;width:100%;}}
-</style>\n</head>
+<html lang=\"en\">
+<head>
+<meta charset=\"utf-8\"/>
+<title>Before vs After</title>
+<style>
+body {
+  margin: 0;
+  font-family: ui-sans-serif, system-ui;
+}
+.grid {
+  display: grid;
+  grid-template-columns: 1fr 1fr;
+  gap: 0;
+  height: 100vh;
+}
+header {
+  position: sticky;
+  top: 0;
+  padding: 10px 12px;
+  font-weight: 600;
+  border-bottom: 1px solid #ddd;
+  background: #fafafa;
+}
+.pane header {
+  background: #fafafa;
+}
+.pane {
+  display: flex;
+  flex-direction: column;
+}
+iframe {
+  flex: 1;
+  border: 0;
+  width: 100%;
+}
+</style>
+</head>
 <body>
   <div class=\"grid\">
-    <div class=\"pane\">\n<header>Before (pre-brand)</header>\n<iframe src=\"before.html\"></iframe>\n</div>
-    <div class=\"pane\">\n<header>After (brand applied)</header>\n<iframe src=\"after.html\"></iframe>\n</div>
+    <div class=\"pane\">
+<header>Before (pre-brand)</header>
+<iframe src=\"before.html\"></iframe>
+</div>
+    <div class=\"pane\">
+<header>After (brand applied)</header>
+<iframe src=\"after.html\"></iframe>
+</div>
   </div>
-</body>\n</html>
+</body>
+</html>
 """
     (outdir / "comparison.html").write_text(comp, encoding="utf-8")
 

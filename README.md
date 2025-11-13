@@ -60,7 +60,7 @@ Configuration
 Folder Map
 - `server/` Starlette app, providers, SSE broker, security, DB.
 - `codex-adapter/` Node CLI sidecar with SSE proxy and safety checks.
-- `web/` HTMX templates + static CSS/JS; mockups under `/ui/mockups`.
+- `web/` HTMX templates + static CSS/JS.
 - `tests/` pytest (httpx-based) with broker-level assertions.
 - `infra/` docker-compose.
  - `config/` env examples and MCP configs.

@@ -9,6 +9,9 @@ This project adheres to Keep a Changelog and (roughly) Semantic Versioning.
 - MCP connections (per‑agent/shared)
 - UI polish: syntax highlight, nicer timestamps, banners
 
+### Removed
+- `/ui/mockups` static route and header link; legacy mockup assets are no longer shipped in the repo.
+
 ## [0.1.0] – 2025-11-12
 ### Added
 - Starlette backend with SSE broker and endpoints: `/health`, `/chat/{room}`, `/events/{room}`.
@@ -22,7 +25,7 @@ This project adheres to Keep a Changelog and (roughly) Semantic Versioning.
 - Unified timeline (SQLite): messages + events with pagination and remaining count; “Load older” + “Clear history”.
 - Security: Basic auth (env), per‑IP path rate limiting, CORS config.
 - Dev tooling: Makefile, pre‑commit (black, ruff), docker‑compose (app + adapter), config/.env.example.
-- Mockups under `/ui/mockups` and AGENTS.md contributor guide.
+- AGENTS.md contributor guide.
 
 ### Changed
 - FEAT.md fully updated with current architecture, endpoints, config, and milestones.
