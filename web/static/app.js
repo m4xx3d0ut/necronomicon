@@ -350,6 +350,8 @@ window.newDevAgent = function (path) {
     if (!row) return;
     row.removeEventListener('mouseleave', handleRowMouseLeave);
     row.classList.remove(CLASS_OPEN);
+    const menu = row.querySelector('.file-actions');
+    if (menu) menu.style.removeProperty('--file-actions-offset');
     if (currentRow === row) currentRow = null;
   };
 
@@ -361,11 +363,32 @@ window.newDevAgent = function (path) {
     closeRow(row);
   };
 
-  const openRow = (row) => {
+  const computeMenuOffset = (row, sourceEvent) => {
+    if (!row) return null;
+    const menu = row.querySelector('.file-actions');
+    if (!menu) return null;
+    const rowRect = row.getBoundingClientRect();
+    if (!rowRect) return null;
+    const rowWidth = row.scrollWidth || rowRect.width || 0;
+    if (!rowWidth) return null;
+    const pointerX = sourceEvent ? sourceEvent.clientX : rowRect.left;
+    const relativeX = Math.min(Math.max(pointerX - rowRect.left, 0), rowWidth);
+    const menuWidth = menu.scrollWidth || menu.offsetWidth || 0;
+    const baseOffset = relativeX - 16; // keep menu slightly to the left of cursor
+    const maxOffset = Math.max(0, rowWidth - menuWidth);
+    return `${Math.max(0, Math.min(baseOffset, maxOffset))}px`;
+  };
+
+  const openRow = (row, sourceEvent) => {
     if (!row) return;
     if (currentRow && currentRow !== row) closeRow(currentRow);
     row.removeEventListener('mouseleave', handleRowMouseLeave);
     currentRow = row;
+    const offset = computeMenuOffset(row, sourceEvent);
+    if (offset) {
+      const menu = row.querySelector('.file-actions');
+      if (menu) menu.style.setProperty('--file-actions-offset', offset);
+    }
     row.classList.add(CLASS_OPEN);
     row.addEventListener('mouseleave', handleRowMouseLeave);
   };
@@ -377,7 +400,7 @@ window.newDevAgent = function (path) {
       return;
     }
     event.preventDefault();
-    openRow(row);
+    openRow(row, event);
   });
 
   document.addEventListener('click', (event) => {

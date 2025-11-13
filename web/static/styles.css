@@ -173,7 +173,9 @@ body {
   display:flex;
   flex-direction:column;
   gap:6px;
-  width:100%;
+  width:max-content;
+  min-width:220px;
+  align-self:flex-start;
   background: rgba(35,35,35,.9);
   border-radius: var(--radius);
   border:1px solid var(--color-outline);
@@ -183,7 +185,7 @@ body {
   max-height:0;
   overflow:hidden;
   pointer-events:none;
-  transform:translateY(-4px);
+  transform: translateX(var(--file-actions-offset, 0)) translateY(-4px);
   transition: opacity .15s ease, max-height .2s ease, transform .15s ease;
   transition-delay:0s;
 }
@@ -191,7 +193,7 @@ body {
   opacity:1;
   max-height:300px;
   pointer-events:auto;
-  transform:none;
+  transform: translateX(var(--file-actions-offset, 0)) translateY(0);
   transition-delay:0s;
 }
 .file-row.file-row-context-open .file-name {
