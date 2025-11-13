@@ -5,7 +5,7 @@ PYTHON=$(VENV)/bin/python
 UVICORN=$(VENV)/bin/uvicorn
 PYTEST=$(VENV)/bin/pytest
 PRECOMMIT=$(VENV)/bin/pre-commit
-BACKEND_PORT?=8700
+BACKEND_PORT?=8800
 
 .PHONY: setup dev dev-backend dev-backend-noreload dev-codex test fmt lint hooks build clean
 

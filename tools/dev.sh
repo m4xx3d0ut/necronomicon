@@ -9,7 +9,7 @@ cd "$ROOT_DIR"
 
 VENV=".venv"
 UVICORN="$VENV/bin/uvicorn"
-BACKEND_PORT="${BACKEND_PORT:-8700}"
+BACKEND_PORT="${BACKEND_PORT:-8800}"
 
 if [[ ! -x "$UVICORN" ]]; then
   echo "[dev] Missing $UVICORN. Run 'make setup' first." >&2
