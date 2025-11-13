@@ -3,11 +3,12 @@ from __future__ import annotations
 import asyncio
 import base64
 import json
+import mimetypes
 import os
 from contextlib import asynccontextmanager, suppress
 from datetime import UTC, datetime
 from pathlib import Path
-from typing import AsyncIterator
+from typing import AsyncIterator, Iterable, Tuple
 
 from starlette.applications import Starlette
 from starlette.middleware import Middleware
@@ -30,7 +31,7 @@ from .db import (
     timeline_chunk,
     timeline_count,
 )
-from .fs import list_tree, read_snippet
+from .fs import list_tree, read_snippet, safe_path
 from .pm_agent import PMAgent
 from .pm_orchestrator import final_summary as pm_final_summary
 from .pm_orchestrator import next_and_dispatch as pm_next_and_dispatch
@@ -40,6 +41,15 @@ TRANSCRIPTS_DIR = Path("agents/transcripts")
 TRANSCRIPTS_DIR.mkdir(parents=True, exist_ok=True)
 init_db()
 ensure_default_agents()
+
+PREVIEW_TEXT_MAX_BYTES = int(os.getenv("PREVIEW_TEXT_MAX_BYTES", "65536"))
+PREVIEW_IMAGE_MAX_BYTES = int(os.getenv("PREVIEW_IMAGE_MAX_BYTES", "2097152"))
+PREVIEW_CHUNK_SIZE = int(os.getenv("PREVIEW_CHUNK_SIZE", "4096"))
+SSE_HEADERS = {
+    "Cache-Control": "no-cache",
+    "Connection": "keep-alive",
+    "X-Accel-Buffering": "no",
+}
 
 
 async def health(request: Request) -> JSONResponse:
@@ -79,18 +89,30 @@ async def sse_events(request: Request) -> StreamingResponse:
         except asyncio.CancelledError:
             return
 
-    headers = {
-        "Cache-Control": "no-cache",
-        "Connection": "keep-alive",
-        "X-Accel-Buffering": "no",
-    }
     return StreamingResponse(
-        event_gen(), media_type="text/event-stream", headers=headers
+        event_gen(), media_type="text/event-stream", headers=SSE_HEADERS
     )
 
 
 def _sse_data(obj: dict) -> str:
     return "data: " + json.dumps(obj, separators=(",", ":")) + "\n\n"
+
+
+def _chunk_text(text: str, size: int = PREVIEW_CHUNK_SIZE) -> Iterable[str]:
+    if size <= 0:
+        size = PREVIEW_CHUNK_SIZE
+    for idx in range(0, len(text), size):
+        yield text[idx : idx + size]
+
+
+def _read_limited_bytes(path: Path, limit: int) -> Tuple[bytes, bool]:
+    max_bytes = max(0, limit)
+    with path.open("rb") as handle:
+        data = handle.read(max_bytes + 1)
+    if max_bytes == 0:
+        return data, False
+    truncated = len(data) > max_bytes
+    return data[:max_bytes], truncated
 
 
 def _append_transcript(room: str, record: dict) -> None:
@@ -485,6 +507,74 @@ async def ui_snippet(request: Request) -> HTMLResponse:
 
 app.add_route("/ui/tree", ui_tree, methods=["GET"])
 app.add_route("/ui/snippet", ui_snippet, methods=["GET"])
+
+
+async def preview_stream(request: Request) -> StreamingResponse:
+    rel = request.query_params.get("path")
+    if not rel:
+        return JSONResponse({"error": "path required"}, status_code=400)
+
+    async def event_gen() -> AsyncIterator[bytes]:
+        try:
+            path = safe_path(rel)
+            if not path.exists():
+                raise FileNotFoundError(rel)
+            if path.is_dir():
+                raise IsADirectoryError(rel)
+
+            stat = path.stat()
+            mime, _ = mimetypes.guess_type(path.name)
+            mime = mime or "text/plain"
+            is_image = mime.startswith("image/")
+
+            if is_image:
+                raw, truncated = await asyncio.to_thread(
+                    _read_limited_bytes, path, PREVIEW_IMAGE_MAX_BYTES
+                )
+                payload = {
+                    "type": "preview-meta",
+                    "path": rel,
+                    "mode": "image",
+                    "mime": mime,
+                    "size": stat.st_size,
+                    "truncated": truncated,
+                    "limit": PREVIEW_IMAGE_MAX_BYTES,
+                }
+                yield _sse_data(payload).encode()
+                encoded = base64.b64encode(raw).decode("ascii")
+                yield _sse_data(
+                    {"type": "preview-image", "data": encoded, "mime": mime}
+                ).encode()
+            else:
+                raw, truncated = await asyncio.to_thread(
+                    _read_limited_bytes, path, PREVIEW_TEXT_MAX_BYTES
+                )
+                if b"\x00" in raw:
+                    raise ValueError("Preview supports only text/code or images")
+                text = raw.decode("utf-8", errors="replace")
+                payload = {
+                    "type": "preview-meta",
+                    "path": rel,
+                    "mode": "text",
+                    "mime": mime if mime.startswith("text/") else "text/plain",
+                    "size": stat.st_size,
+                    "truncated": truncated,
+                    "limit": PREVIEW_TEXT_MAX_BYTES,
+                }
+                yield _sse_data(payload).encode()
+                for chunk in _chunk_text(text):
+                    yield _sse_data({"type": "preview-chunk", "chunk": chunk}).encode()
+        except Exception as exc:
+            yield _sse_data({"type": "preview-error", "message": str(exc)}).encode()
+        finally:
+            yield _sse_data({"type": "preview-complete"}).encode()
+
+    return StreamingResponse(
+        event_gen(), media_type="text/event-stream", headers=SSE_HEADERS
+    )
+
+
+app.add_route("/preview", preview_stream, methods=["GET"])
 
 
 async def ui_upload(request: Request) -> HTMLResponse:

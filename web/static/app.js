@@ -396,6 +396,239 @@ window.newDevAgent = function (path) {
   });
 })();
 
+// File preview overlay streamed via SSE for remote-friendly access
+(function setupFilePreviewOverlay(){
+  const overlay = document.getElementById('file-preview-overlay');
+  if (!overlay) return;
+  const titleEl = document.getElementById('file-preview-title');
+  const metaEl = document.getElementById('file-preview-meta');
+  const bodyEl = document.getElementById('file-preview-body');
+  const closeBtn = overlay.querySelector('[data-preview-close]');
+  let source = null;
+  const state = {
+    mode: null,
+    truncated: false,
+    limit: null,
+    buffer: '',
+    path: null,
+    node: null,
+    noteAdded: false,
+  };
+
+  const setBodyNode = (node) => {
+    bodyEl.innerHTML = '';
+    if (node) {
+      bodyEl.appendChild(node);
+      state.node = node;
+    } else {
+      state.node = null;
+    }
+    state.noteAdded = false;
+  };
+
+  const makePlaceholder = (text) => {
+    const div = document.createElement('div');
+    div.className = 'preview-placeholder';
+    div.textContent = text;
+    return div;
+  };
+
+  const makeSpinner = (text) => {
+    const div = document.createElement('div');
+    div.className = 'preview-spinner';
+    div.textContent = text || 'Loading preview…';
+    return div;
+  };
+
+  const makeErrorNode = (text) => {
+    const div = document.createElement('div');
+    div.className = 'preview-error';
+    div.textContent = text;
+    return div;
+  };
+
+  const stopStream = () => {
+    if (source) {
+      source.close();
+      source = null;
+    }
+  };
+
+  const closeOverlay = () => {
+    stopStream();
+    overlay.classList.remove('open');
+    overlay.setAttribute('aria-hidden', 'true');
+    titleEl.textContent = 'Preview';
+    metaEl.textContent = 'Right-click a file to open its preview.';
+    state.path = null;
+    state.mode = null;
+    state.truncated = false;
+    state.limit = null;
+    setBodyNode(makePlaceholder('Select a file from the sidebar to see its contents here.'));
+  };
+
+  const ensureOverlayOpen = () => {
+    overlay.classList.add('open');
+    overlay.setAttribute('aria-hidden', 'false');
+  };
+
+  const ensureTextNode = () => {
+    if (!state.node || state.node.tagName !== 'PRE') {
+      const pre = document.createElement('pre');
+      pre.className = 'preview-code';
+      pre.textContent = '';
+      setBodyNode(pre);
+    }
+    return state.node;
+  };
+
+  const ensureImageNode = (altText) => {
+    if (!state.node || state.node.tagName !== 'IMG') {
+      const img = document.createElement('img');
+      img.className = 'preview-image';
+      setBodyNode(img);
+    }
+    if (altText) state.node.alt = altText;
+    return state.node;
+  };
+
+  const bytesToHuman = (value) => {
+    if (typeof value !== 'number' || !isFinite(value) || value < 0) return '';
+    const units = ['B', 'KB', 'MB', 'GB'];
+    let v = value;
+    let idx = 0;
+    while (v >= 1024 && idx < units.length - 1) {
+      v /= 1024;
+      idx += 1;
+    }
+    const fixed = v >= 10 || idx === 0 ? v.toFixed(0) : v.toFixed(1);
+    return `${fixed} ${units[idx]}`;
+  };
+
+  const appendTruncationNote = () => {
+    if (!state.truncated || state.noteAdded) return;
+    const note = document.createElement('div');
+    note.className = 'preview-note';
+    const limitText = typeof state.limit === 'number' ? bytesToHuman(state.limit) : 'the configured limit';
+    note.textContent = `Preview truncated to ${limitText}. Open the file locally to view everything.`;
+    bodyEl.appendChild(note);
+    state.noteAdded = true;
+  };
+
+  const handleMeta = (payload) => {
+    state.mode = payload.mode;
+    state.truncated = Boolean(payload.truncated);
+    state.limit = typeof payload.limit === 'number' ? payload.limit : null;
+    state.buffer = '';
+    state.path = payload.path || state.path;
+    titleEl.textContent = state.path || 'Preview';
+    const parts = [];
+    if (payload.mime) parts.push(payload.mime);
+    if (typeof payload.size === 'number') parts.push(bytesToHuman(payload.size));
+    if (state.truncated) parts.push('truncated');
+    metaEl.textContent = parts.join(' • ');
+    if (state.mode === 'text') {
+      ensureTextNode();
+    } else if (state.mode === 'image') {
+      ensureImageNode(state.path || 'Preview image');
+    } else {
+      setBodyNode(makeErrorNode('Unsupported preview type.'));
+    }
+  };
+
+  const handleChunk = (payload) => {
+    if (state.mode && state.mode !== 'text') return;
+    const target = ensureTextNode();
+    state.buffer += String(payload.chunk || '');
+    target.textContent = state.buffer;
+  };
+
+  const handleImage = (payload) => {
+    const target = ensureImageNode(state.path || 'Preview image');
+    const mime = payload.mime || 'image/*';
+    target.src = `data:${mime};base64,${payload.data || ''}`;
+  };
+
+  const handleError = (payload) => {
+    metaEl.textContent = 'Preview failed';
+    setBodyNode(makeErrorNode(payload.message || 'Unable to load preview.'));
+    stopStream();
+  };
+
+  const handleComplete = () => {
+    stopStream();
+    appendTruncationNote();
+  };
+
+  const startPreviewStream = (path) => {
+    stopStream();
+    state.mode = null;
+    state.truncated = false;
+    state.limit = null;
+    state.buffer = '';
+    state.path = path;
+    state.noteAdded = false;
+    ensureOverlayOpen();
+    metaEl.textContent = 'Loading preview…';
+    setBodyNode(makeSpinner('Loading preview…'));
+
+    try {
+      const url = `/preview?path=${encodeURIComponent(path)}`;
+      source = new EventSource(url);
+      source.onmessage = (event) => {
+        let payload;
+        try {
+          payload = JSON.parse(event.data);
+        } catch {
+          return;
+        }
+        switch (payload.type) {
+          case 'preview-meta':
+            handleMeta(payload);
+            break;
+          case 'preview-chunk':
+            handleChunk(payload);
+            break;
+          case 'preview-image':
+            handleImage(payload);
+            break;
+          case 'preview-error':
+            handleError(payload);
+            break;
+          case 'preview-complete':
+            handleComplete();
+            break;
+          default:
+            break;
+        }
+      };
+      source.onerror = () => {
+        if (!overlay.classList.contains('open')) return;
+        handleError({ message: 'Connection lost while loading preview.' });
+      };
+    } catch (err) {
+      console.error('preview stream error', err);
+      handleError({ message: 'Preview connection could not be opened.' });
+    }
+  };
+
+  window.previewFile = (path) => {
+    if (!path) return;
+    startPreviewStream(path);
+  };
+
+  if (closeBtn) closeBtn.addEventListener('click', closeOverlay);
+  overlay.addEventListener('click', (event) => {
+    if (event.target === overlay) closeOverlay();
+  });
+  document.addEventListener('keydown', (event) => {
+    if (event.key === 'Escape' && overlay.classList.contains('open')) {
+      event.stopPropagation();
+      closeOverlay();
+    }
+  });
+})();
+
 // Multiline input behavior: Enter to send; Ctrl+Enter to newline
 document.addEventListener("keydown", (e) => {
   const ta = e.target;

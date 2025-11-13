@@ -71,6 +71,18 @@
         </div>
       </div>
     </div>
+    <div id="file-preview-overlay" class="preview-overlay" aria-hidden="true">
+      <div class="preview-panel" role="dialog" aria-modal="true" aria-labelledby="file-preview-title">
+        <div class="preview-header">
+          <div class="preview-title" id="file-preview-title">Preview</div>
+          <button class="icon-btn" type="button" data-preview-close>Close</button>
+        </div>
+        <div class="preview-meta" id="file-preview-meta">Right-click a file to open its preview.</div>
+        <div class="preview-body" id="file-preview-body">
+          <div class="preview-placeholder">Select a file from the sidebar to see its contents here.</div>
+        </div>
+      </div>
+    </div>
     <script src="/static/app.js"></script>
   </body>
   <!-- Server-rendered HTMX views; SSE handled by app.js -->
