@@ -7,9 +7,11 @@
           <div hx-get="/ui/tree?rel={{ path|urlencode }}" hx-trigger="revealed" hx-swap="outerHTML"></div>
         </details>
       {% else %}
-        <div class="file-row" style="display:flex; align-items:center; gap:8px; justify-content:space-between;">
-          <span class="file-name">{{ path }}</span>
-          <div class="file-actions" style="opacity:0; transition:opacity .12s; display:flex; gap:6px;">
+        <div class="file-row">
+          <div class="file-row-head">
+            <span class="file-name">{{ path }}</span>
+          </div>
+          <div class="file-actions">
             <button class="icon-btn" hx-get="/ui/snippet?path={{ path|urlencode }}&room=pm" hx-swap="none">Send to PM</button>
             <button class="icon-btn" hx-get="/ui/snippet?path={{ path|urlencode }}&room=dev" hx-swap="none">Send to DEV</button>
             <button class="icon-btn" type="button" onclick="window.newDevAgent && window.newDevAgent('{{ path|e }}')">New DEV agent in repo</button>
