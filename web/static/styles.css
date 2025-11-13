@@ -256,7 +256,7 @@ body {
   flex:1;
   min-height:0;
 }
-.msg { max-width:80%; padding:10px 12px; border-radius:14px; border:1px solid var(--color-outline); line-height:1.35; box-shadow: var(--shadow-1); }
+.msg { max-width:80%; min-width:50%; padding:10px 12px; border-radius:14px; border:1px solid var(--color-outline); line-height:1.35; box-shadow: var(--shadow-1); white-space:pre-line; overflow-wrap:anywhere; word-break:break-word; }
 .from-user { margin-left:auto; background:#263238; color:#e0f2f1; border-color:#1c2629; }
 .from-dev { background:#1c2331; color:#dbe9ff; border-color:#18202b; }
 .from-pm { background:#2a1c2e; color:#ffd7f0; border-color:#281a2b; }
