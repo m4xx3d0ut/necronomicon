@@ -214,6 +214,8 @@ if Path("style/necronomicon_brand_pack").exists():
         StaticFiles(directory="style/necronomicon_brand_pack"),
         name="brand",
     )
+if Path("style").exists():
+    app.mount("/style", StaticFiles(directory="style"), name="style")
 
 TEMPLATES = Jinja2Templates(directory="web/templates")
 
