@@ -5,8 +5,9 @@ PYTHON=$(VENV)/bin/python
 UVICORN=$(VENV)/bin/uvicorn
 PYTEST=$(VENV)/bin/pytest
 PRECOMMIT=$(VENV)/bin/pre-commit
+BACKEND_PORT?=8700
 
-.PHONY: setup dev dev-codex test fmt lint hooks build clean
+.PHONY: setup dev dev-backend dev-backend-noreload dev-codex test fmt lint hooks build clean
 
 setup:
 	$(PY) -m venv $(VENV)
@@ -15,7 +16,17 @@ setup:
 	$(PRECOMMIT) install
 
 dev:
-	$(UVICORN) server.app:app --reload --port 8000
+	# Run backend and codex-adapter concurrently with robust signal handling.
+	# Ctrl+C stops both processes cleanly.
+	BACKEND_PORT=$(BACKEND_PORT) exec bash tools/dev.sh
+
+dev-backend:
+	# Backend only; exec so SIGINT is delivered directly to uvicorn
+	exec $(UVICORN) server.app:app --reload --port $(BACKEND_PORT)
+
+dev-backend-noreload:
+	# Backend only, no autoreload (more stable for testing)
+	exec $(UVICORN) server.app:app --port $(BACKEND_PORT)
 
 dev-codex:
 	cd codex-adapter && npm install && npm run dev
