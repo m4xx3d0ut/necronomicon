@@ -1,3 +1,51 @@
+function scrollMessagesToBottom(container) {
+  if (!container || typeof container.scrollHeight !== "number") return;
+  requestAnimationFrame(() => {
+    container.scrollTop = container.scrollHeight;
+  });
+}
+
+function getSwapMode(elt) {
+  if (!elt || typeof elt.getAttribute !== "function") return null;
+  const raw = elt.getAttribute("hx-swap");
+  if (!raw) return null;
+  const mode = raw.trim().split(/\s+/)[0];
+  return mode ? mode.toLowerCase() : null;
+}
+
+function collectMessageContainers(target) {
+  const out = [];
+  if (!target) return out;
+  const isMessageList = (el) => Boolean(el && el.matches && el.matches('.messages[id^="msgs-"]'));
+  if (isMessageList(target)) out.push(target);
+  if (typeof target.querySelectorAll === "function") {
+    target.querySelectorAll('.messages[id^="msgs-"]').forEach((node) => out.push(node));
+  }
+  if (typeof target.closest === "function") {
+    const parent = target.closest('.messages[id^="msgs-"]');
+    if (parent) out.push(parent);
+  }
+  return out.filter((el, idx) => out.indexOf(el) === idx);
+}
+
+(function setupAutoScrollOnSwap(){
+  const attach = () => {
+    document.body.addEventListener('htmx:afterSwap', (event) => {
+      const detail = event.detail || {};
+      const containers = collectMessageContainers(detail.target);
+      if (!containers.length) return;
+      const mode = getSwapMode(detail.elt) || 'innerHTML';
+      if (mode === 'afterbegin') return;
+      containers.forEach(scrollMessagesToBottom);
+    });
+  };
+  if (document.readyState === 'loading') {
+    document.addEventListener('DOMContentLoaded', attach);
+  } else {
+    attach();
+  }
+})();
+
 // Minimal SSE client that appends tokens to message panes
 (() => {
   const rooms = ["pm", "dev"]; // match server rendering
@@ -47,7 +95,7 @@
     const entry = current.get(room);
     entry.text += text;
     entry.el.querySelector(".content").innerHTML = escapeHtml(entry.text);
-    container.scrollTop = container.scrollHeight;
+    scrollMessagesToBottom(container);
   }
 
   function escapeHtml(s) {
@@ -186,6 +234,18 @@ document.body.addEventListener('htmx:afterSwap', (e) => {
   } catch {}
 });
 
+// Clear composer inputs after successful sends to keep UX tidy
+document.body.addEventListener('htmx:afterRequest', (event) => {
+  const target = event.target;
+  if (!(target instanceof HTMLFormElement)) return;
+  if (!target.hasAttribute('data-clear-on-send')) return;
+  const detail = event.detail || {};
+  const status = detail.xhr ? detail.xhr.status : null;
+  const successful = detail.successful ?? (typeof status === 'number' ? status >= 200 && status < 400 : true);
+  if (!successful) return;
+  target.reset();
+});
+
 function markActivePanes(){
   const L = document.getElementById('pane-left');
   const R = document.getElementById('pane-right');
@@ -255,7 +315,7 @@ function appendPatchBubble(container, room, patchText) {
   ts.textContent = `${room} • patch`;
   div.appendChild(ts);
   container.appendChild(div);
-  container.scrollTop = container.scrollHeight;
+  scrollMessagesToBottom(container);
 }
 
 function renderDiffLines(text) {
@@ -299,7 +359,7 @@ function appendToolBubble(container, room, evt) {
   ts.textContent = `${room} • tool`;
   div.appendChild(ts);
   container.appendChild(div);
-  container.scrollTop = container.scrollHeight;
+  scrollMessagesToBottom(container);
 }
 
 // Grouped tool sessions (start/end)
@@ -330,7 +390,7 @@ function handleToolEvent(container, room, evt) {
     ts.textContent = `${room} • tool`;
     div.appendChild(ts);
     container.appendChild(div);
-    container.scrollTop = container.scrollHeight;
+    scrollMessagesToBottom(container);
     sessions.set(key, { div, details, pre, startedAt: Date.now(), summary });
   } else if (evt.phase === "end") {
     const s = sessions.get(key);
@@ -348,7 +408,7 @@ function handleToolEvent(container, room, evt) {
     if (s && evt.text) {
       s.pre.textContent += (s.pre.textContent ? "\n" : "") + evt.text;
       s.details.open = true;
-      container.scrollTop = container.scrollHeight;
+      scrollMessagesToBottom(container);
     } else {
       appendToolBubble(container, room, evt);
     }
