@@ -2,17 +2,17 @@
 {% block content %}
 <div class="root-grid">
   <aside class="sidebar">
-    <div>
+    <div class="sidebar-section agents-section">
       <div class="section-title">Agents <button class="icon-btn" type="button" onclick="window.agentAddMenu && window.agentAddMenu()" title="Add agent">+</button></div>
       <div class="list" id="agents-list" hx-get="/ui/agents" hx-trigger="load" hx-swap="innerHTML"></div>
     </div>
-    <div>
+    <div class="sidebar-section files-section">
       <div class="section-title">Files</div>
       <form hx-get="/ui/tree" hx-target="#files-list" hx-swap="innerHTML" style="display:flex; gap:6px; margin:6px 0;">
         <input class="input" name="rel" value="." placeholder="Set base directory (relative)" style="max-width: 70%;" />
         <button class="icon-btn" type="submit">Browse</button>
       </form>
-      <div id="files-list" hx-get="/ui/tree" hx-trigger="load" hx-swap="innerHTML"></div>
+      <div id="files-list" class="file-browser" hx-get="/ui/tree" hx-trigger="load" hx-swap="innerHTML"></div>
     </div>
   </aside>
   <main class="content">

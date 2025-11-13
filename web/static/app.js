@@ -28,6 +28,10 @@ function collectMessageContainers(target) {
   return out.filter((el, idx) => out.indexOf(el) === idx);
 }
 
+function scrollAllMessageLists() {
+  document.querySelectorAll('.messages[id^="msgs-"]').forEach(scrollMessagesToBottom);
+}
+
 (function setupAutoScrollOnSwap(){
   const attach = () => {
     document.body.addEventListener('htmx:afterSwap', (event) => {
@@ -39,10 +43,14 @@ function collectMessageContainers(target) {
       containers.forEach(scrollMessagesToBottom);
     });
   };
-  if (document.readyState === 'loading') {
-    document.addEventListener('DOMContentLoaded', attach);
-  } else {
+  const ready = () => {
     attach();
+    scrollAllMessageLists();
+  };
+  if (document.readyState === 'loading') {
+    document.addEventListener('DOMContentLoaded', ready);
+  } else {
+    ready();
   }
 })();
 
