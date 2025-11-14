@@ -7,9 +7,17 @@ set -Eeuo pipefail
 ROOT_DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")"/.. && pwd)"
 cd "$ROOT_DIR"
 
+if [[ -f .env ]]; then
+  set -a
+  # shellcheck disable=SC1091
+  source .env
+  set +a
+fi
+
 VENV=".venv"
 UVICORN="$VENV/bin/uvicorn"
 BACKEND_PORT="${BACKEND_PORT:-8800}"
+BACKEND_HOST="${BACKEND_HOST:-0.0.0.0}"
 
 if [[ ! -x "$UVICORN" ]]; then
   echo "[dev] Missing $UVICORN. Run 'make setup' first." >&2
@@ -24,8 +32,8 @@ cleanup() {
 
 trap cleanup INT TERM EXIT
 
-echo "[dev] starting backend: uvicorn server.app:app --reload --port ${BACKEND_PORT}"
-"$UVICORN" server.app:app --reload --port "${BACKEND_PORT}" &
+echo "[dev] starting backend: uvicorn server.app:app --reload --host ${BACKEND_HOST} --port ${BACKEND_PORT}"
+"$UVICORN" server.app:app --reload --host "${BACKEND_HOST}" --port "${BACKEND_PORT}" &
 BACK_PID=$!
 
 echo "[dev] starting codex-adapter: npm run dev"

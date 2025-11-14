@@ -13,6 +13,18 @@
         <option value="codex" {% if provider=='codex' %}selected{% endif %}>Codex</option>
       </select>
     </form>
+    {% if provider == 'codex' %}
+      <button
+        class="icon-btn"
+        type="button"
+        data-codex-login="{{ room }}"
+        title="Runs ‘codex auth login’ on the host and streams output here."
+      >Codex Auth</button>
+    {% endif %}
+    <div class="pane-status" data-room-status="{{ room }}" data-status="idle">
+      <span class="pane-status-dot"></span>
+      <span class="pane-status-label" data-room-status-label>Idle</span>
+    </div>
     <div style="color:#8f8f8f; font-size:12px;">Room: {{ room }}{% if label %} • {{ label }}{% endif %}</div>
   </div>
   {% if pane_kind == 'pm' %}
@@ -82,7 +94,7 @@
               <div class="diff">{{ item['text'] }}</div>
               <div class="timestamp">{{ room }} • patch • {{ item['ts']|time_hm }}</div>
             </div>
-          {% elif item['type'] in ['error','log','done'] %}
+          {% elif item['type'] in ['error','log','done','status'] %}
             <div class="msg {{ 'from-dev' if pane_kind == 'dev' else 'from-pm' }}">
               {{ item['text'] }}
               <div class="timestamp">{{ room }} • {{ item['type'] }} • {{ item['ts']|time_hm }}</div>

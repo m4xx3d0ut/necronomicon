@@ -5,11 +5,14 @@ import base64
 import json
 import mimetypes
 import os
+import shlex
+from asyncio.subprocess import PIPE
 from contextlib import asynccontextmanager, suppress
 from datetime import UTC, datetime
 from pathlib import Path
 from typing import Any, AsyncIterator, Iterable, Tuple
 
+import httpx
 from starlette.applications import Starlette
 from starlette.middleware import Middleware
 from starlette.middleware.cors import CORSMiddleware
@@ -58,6 +61,7 @@ SSE_HEADERS = {
     "Connection": "keep-alive",
     "X-Accel-Buffering": "no",
 }
+_CODEX_LOGIN_LOCK = asyncio.Lock()
 
 
 def _resolve_agent_path(raw: str | None) -> str | None:
@@ -137,6 +141,10 @@ def _prepare_timeline(rows: Iterable[Any]) -> list[dict[str, Any]]:
             item["context"] = ctx
         else:
             item["context"] = None
+        if item.get("kind") == "evt":
+            item["text"] = _format_timeline_event_text(
+                item.get("type"), item.get("text")
+            )
         prepared.append(item)
     return prepared
 
@@ -206,6 +214,88 @@ def _read_limited_bytes(path: Path, limit: int) -> Tuple[bytes, bool]:
     return data[:max_bytes], truncated
 
 
+def _event_payload_to_text(data: Any) -> str:
+    if isinstance(data, str):
+        return data.strip()
+    if isinstance(data, dict):
+        for key in ("text", "message", "detail", "error"):
+            val = data.get(key)
+            if isinstance(val, str) and val.strip():
+                return val.strip()
+        parts: list[str] = []
+        for key in ("type", "phase", "name", "id"):
+            val = data.get(key)
+            if isinstance(val, str) and val.strip():
+                parts.append(val.strip())
+        cmd = data.get("command") or data.get("cmd")
+        if isinstance(cmd, str) and cmd.strip():
+            parts.append(cmd.strip())
+        summary = data.get("summary") or data.get("info")
+        if isinstance(summary, str) and summary.strip():
+            parts.append(summary.strip())
+        if parts:
+            return " • ".join(parts)
+        try:
+            return json.dumps(data, ensure_ascii=False)
+        except Exception:
+            return str(data)
+    if data is None:
+        return ""
+    return str(data)
+
+
+def _normalize_event_text(evt: dict[str, Any]) -> str:
+    for key in ("text", "message"):
+        val = evt.get(key)
+        if isinstance(val, str) and val.strip():
+            return val.strip()
+    data = evt.get("data")
+    if data is not None:
+        text = _event_payload_to_text(data)
+        if text:
+            return text
+    code = evt.get("code")
+    if code not in (None, ""):
+        return f"exit code: {code}"
+    fallback = {
+        k: v for k, v in evt.items() if k not in {"type", "text", "message", "data"}
+    }
+    if fallback:
+        try:
+            return json.dumps(fallback, ensure_ascii=False)
+        except Exception:
+            return str(fallback)
+    return ""
+
+
+def _format_timeline_event_text(event_type: str | None, text: Any) -> str:
+    if isinstance(text, str):
+        stripped = text.strip()
+        if not stripped:
+            return ""
+        if stripped.startswith("{") and stripped.endswith("}"):
+            try:
+                data = json.loads(stripped)
+            except Exception:
+                return stripped
+            payload: dict[str, Any]
+            if isinstance(data, dict):
+                payload = dict(data)
+            else:
+                payload = {"data": data}
+            if event_type and "type" not in payload:
+                payload["type"] = event_type
+            normalized = _normalize_event_text(payload)
+            return normalized or stripped
+        return stripped
+    if isinstance(text, dict):
+        payload = dict(text)
+        if event_type and "type" not in payload:
+            payload["type"] = event_type
+        return _normalize_event_text(payload)
+    return _event_payload_to_text(text)
+
+
 def _append_transcript(room: str, record: dict) -> None:
     path = TRANSCRIPTS_DIR / f"{room}.jsonl"
     path.parent.mkdir(parents=True, exist_ok=True)
@@ -214,16 +304,15 @@ def _append_transcript(room: str, record: dict) -> None:
 
 
 async def _publish_event(room: str, evt: dict) -> None:
-    etype = evt.get("type")
+    payload = dict(evt)
+    etype = payload.get("type")
+    text_for_storage: str | None = None
     if etype and etype != "token":
-        text = evt.get("text")
-        if not isinstance(text, str):
-            try:
-                text = json.dumps(evt)
-            except Exception:
-                text = str(evt)
-        add_event(room, etype, text)
-    await broadcast.publish(room, evt)
+        text_for_storage = _normalize_event_text(payload) or None
+        if text_for_storage and not isinstance(payload.get("text"), str):
+            payload["text"] = text_for_storage
+        add_event(room, etype, text_for_storage)
+    await broadcast.publish(room, payload)
 
 
 async def _enqueue_message(
@@ -289,13 +378,37 @@ async def _enqueue_message(
                     task_id = await client.start_task(command, room, path=agent_path)
                 except TypeError:  # backwards compat for tests' dummy client
                     task_id = await client.start_task(command, room)
+                verb = command.split(maxsplit=1)[0]
+                dest = f"@ {agent_path}" if agent_path else ""
+                await _publish_event(
+                    room,
+                    {
+                        "type": "log",
+                        "text": f"codex: {verb} → task {task_id[:8]} {dest}".strip(),
+                    },
+                )
                 async for evt in client.stream_events(task_id):
                     if evt.get("type") in {"token", "done", "error", "log", "patch"}:
                         await _publish_event(room, evt)
                     else:
                         await _publish_event(room, {"type": "log", "data": evt})
+            except httpx.HTTPStatusError as exc:  # pragma: no cover
+                detail = None
+                try:
+                    data = exc.response.json()
+                    if isinstance(data, dict):
+                        detail = data.get("error") or data.get("detail")
+                except Exception:
+                    detail = None
+                if not detail:
+                    detail = exc.response.text.strip()
+                msg = detail or f"codex adapter HTTP {exc.response.status_code}"
+                await _publish_event(room, {"type": "error", "text": msg})
             except Exception as e:  # pragma: no cover
-                await broadcast.publish(room, {"type": "error", "text": str(e)})
+                await _publish_event(
+                    room,
+                    {"type": "error", "text": f"codex: {e}"},
+                )
 
         asyncio.create_task(_run_codex())
     else:
@@ -310,6 +423,94 @@ async def _enqueue_message(
                 await _publish_event(room, {"type": "error", "text": f"provider: {e}"})
 
         asyncio.create_task(_run_echo())
+
+
+async def _run_codex_auth_login(room: str) -> None:
+    # serialize login attempts to avoid overlapping CLI prompts
+    async with _CODEX_LOGIN_LOCK:
+        bin_path = (os.getenv("CODEX_BIN") or "codex").strip() or "codex"
+        raw_extra = (os.getenv("CODEX_AUTH_LOGIN_ARGS") or "").strip()
+        extra_args: list[str] = []
+        if raw_extra:
+            try:
+                extra_args = shlex.split(raw_extra)
+            except ValueError as exc:
+                await _publish_event(
+                    room,
+                    {
+                        "type": "error",
+                        "text": f"Invalid CODEX_AUTH_LOGIN_ARGS: {exc}",
+                    },
+                )
+                await _publish_event(room, {"type": "done"})
+                return
+
+        cmd = [bin_path, "auth", "login", *extra_args]
+
+        try:
+            proc = await asyncio.create_subprocess_exec(*cmd, stdout=PIPE, stderr=PIPE)
+        except FileNotFoundError:
+            await _publish_event(
+                room,
+                {
+                    "type": "error",
+                    "text": f"codex binary not found: {bin_path}",
+                },
+            )
+            await _publish_event(room, {"type": "done"})
+            return
+        except Exception as exc:  # pragma: no cover
+            await _publish_event(
+                room,
+                {
+                    "type": "error",
+                    "text": f"codex auth login spawn error: {exc}",
+                },
+            )
+            await _publish_event(room, {"type": "done"})
+            return
+
+        async def _relay(stream: asyncio.StreamReader | None, label: str) -> None:
+            if not stream:
+                return
+            while True:
+                line = await stream.readline()
+                if not line:
+                    break
+                text = line.decode("utf-8", "replace").rstrip()
+                if not text:
+                    continue
+                prefix = "" if label == "stdout" else "[stderr] "
+                await _publish_event(
+                    room,
+                    {"type": "log", "text": f"codex auth: {prefix}{text}"},
+                )
+
+        stdout_task = asyncio.create_task(_relay(proc.stdout, "stdout"))
+        stderr_task = asyncio.create_task(_relay(proc.stderr, "stderr"))
+        code = await proc.wait()
+        await asyncio.gather(stdout_task, stderr_task, return_exceptions=True)
+
+        if code == 0:
+            await _publish_event(
+                room,
+                {
+                    "type": "log",
+                    "text": (
+                        "codex auth login completed. "
+                        "Codex CLI should now be authenticated."
+                    ),
+                },
+            )
+        else:
+            await _publish_event(
+                room,
+                {
+                    "type": "error",
+                    "text": f"codex auth login exited with code {code}.",
+                },
+            )
+        await _publish_event(room, {"type": "done"})
 
 
 routes = [
@@ -875,6 +1076,39 @@ async def ui_apply(request: Request) -> HTMLResponse:
 
 
 app.add_route("/ui/apply/{room}", ui_apply, methods=["POST"])
+
+
+async def ui_codex_auth_login(request: Request) -> JSONResponse:
+    form = await request.form()
+    raw_room = str(form.get("room", "pm"))
+    room = raw_room.strip() or "pm"
+    if _CODEX_LOGIN_LOCK.locked():
+        await _publish_event(
+            room,
+            {
+                "type": "log",
+                "text": (
+                    "codex auth login already running elsewhere; "
+                    "wait for it to finish."
+                ),
+            },
+        )
+        return JSONResponse({"error": "already running"}, status_code=409)
+    await _publish_event(
+        room,
+        {
+            "type": "log",
+            "text": (
+                "codex auth login requested. "
+                "Follow the prompts below to complete the browser flow."
+            ),
+        },
+    )
+    asyncio.create_task(_run_codex_auth_login(room))
+    return JSONResponse({"started": True, "room": room})
+
+
+app.add_route("/ui/codex/auth/login", ui_codex_auth_login, methods=["POST"])
 
 
 async def ui_set_provider(request: Request) -> HTMLResponse:

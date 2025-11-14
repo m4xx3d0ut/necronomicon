@@ -14,6 +14,18 @@
   --shadow-1: 0 1px 2px rgba(0,0,0,.5);
   --gap: 12px;
   --font: ui-sans-serif, system-ui, -apple-system, Segoe UI, Roboto, "Helvetica Neue", Arial, "Noto Sans", "Liberation Sans", sans-serif;
+  --app-height: 100vh;
+  --viewport-bottom-buffer: 16px;
+}
+@supports (height: 100dvh) {
+  :root {
+    --app-height: 100dvh;
+  }
+}
+@supports (padding-bottom: env(safe-area-inset-bottom)) {
+  :root {
+    --viewport-bottom-buffer: calc(env(safe-area-inset-bottom) + 16px);
+  }
 }
 *, *::before, *::after {
   box-sizing:border-box;
@@ -24,7 +36,8 @@ body {
   background: var(--color-surface);
   color: var(--color-on-surface);
   font-family: var(--font);
-  height:100vh;
+  min-height: var(--app-height);
+  height: var(--app-height);
   display:flex;
   flex-direction:column;
   overflow:hidden;
@@ -36,7 +49,7 @@ body {
 .root-grid {
   display:grid;
   grid-template-columns:280px 1fr;
-  height: calc(100vh - 56px);
+  height: calc(var(--app-height) - 56px);
   flex:1;
   min-height:0;
 }
@@ -285,7 +298,16 @@ body {
 .content > * > .pane {
   flex:1;
 }
-.pane-header { display:flex; align-items:center; justify-content:space-between; padding:10px 14px; border-bottom:1px solid var(--color-outline); background:#191919; }
+.pane-header { display:flex; align-items:center; justify-content:space-between; gap:10px; padding:10px 14px; border-bottom:1px solid var(--color-outline); background:#191919; flex-wrap:wrap; }
+.pane-status { display:inline-flex; align-items:center; gap:6px; font-size:12px; color:var(--color-muted); padding:4px 10px; border:1px solid var(--color-outline); border-radius:999px; background:rgba(255,255,255,0.02); }
+.pane-status-dot { width:8px; height:8px; border-radius:999px; background:var(--color-muted); box-shadow:0 0 4px rgba(0,0,0,0.4); }
+@keyframes statusPulse { 0% { transform:scale(0.9); } 50% { transform:scale(1.1); } 100% { transform:scale(0.9); } }
+.pane-status[data-status="idle"] .pane-status-dot { background:var(--color-muted); opacity:0.6; }
+.pane-status[data-status="pending"] .pane-status-dot,
+.pane-status[data-status="running"] .pane-status-dot { background:var(--color-secondary); animation: statusPulse 1s infinite; }
+.pane-status[data-status="pending"] .pane-status-dot { background:#f6c343; }
+.pane-status[data-status="error"] .pane-status-dot { background:var(--color-error); animation:none; }
+.pane-status-label { white-space:nowrap; }
 .tabs { display:flex; gap:8px; }
 .tab { padding:6px 10px; border-radius:999px; border:1px solid var(--color-outline); color: var(--color-on-surface-variant); }
 .tab.active { background: var(--color-primary); color:#0b0b0b; border-color:transparent; }
@@ -317,6 +339,8 @@ body {
 }
 .msg { max-width:80%; min-width:50%; padding:10px 12px; border-radius:14px; border:1px solid var(--color-outline); line-height:1.35; box-shadow: var(--shadow-1); white-space:normal; overflow-wrap:anywhere; word-break:break-word; display:flex; flex-direction:column; gap:6px; }
 .msg-text, .msg .content { white-space:pre-line; }
+.msg-log { font-size:13px; opacity:0.95; }
+.msg-status { border-style:dashed; background:rgba(255,255,255,0.04); }
 .msg-context { display:flex; flex-direction:column; gap:4px; background:rgba(0,0,0,0.15); border:1px dashed rgba(255,255,255,0.15); border-radius:10px; padding:6px 8px; }
 .context-label { font-size:10px; text-transform:uppercase; letter-spacing:.6px; color: var(--color-muted); }
 .context-pill-wrap { display:flex; flex-wrap:wrap; gap:6px; }
@@ -433,13 +457,28 @@ body {
 @keyframes preview-spin {
   to { transform:rotate(360deg); }
 }
+@media (hover: none) and (pointer: coarse) {
+  .pane {
+    padding-bottom: var(--viewport-bottom-buffer);
+  }
+}
 @media (max-width: 1000px) {
+  body {
+    min-height: var(--app-height);
+    height: auto;
+    overflow:auto;
+  }
   .root-grid { grid-template-columns:1fr; }
   .sidebar { display:none; }
   .content {
     grid-template-columns:1fr;
-    height: calc(100vh - 56px);
+    height: auto;
+    min-height: calc(var(--app-height) - 56px);
+    overflow: visible;
   }
+  .content > * { height:auto; }
+  .pane { height:auto; overflow:visible; }
+  .messages-shell { flex:1; }
 }
 
 /* Diff rendering */

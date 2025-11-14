@@ -91,3 +91,5 @@ Operations
 - Codex adapter tuning:
   - `REPO_ROOT` must be the absolute project root so PM workspaces and DEV paths stay inside the allowed sandbox; `make dev` exports it automatically, but set it manually if you run `npm run dev` yourself.
   - `CODEX_FLAGS` (default `--search --full-auto`) prepends CLI flags, `CODEX_ALLOWED_ROOTS` whitelists extra repos, and `CODEX_TOKEN_PATH` lets the adapter pick up a host token automatically.
+  - When a pane’s provider is set to Codex you’ll see a **Codex Auth** button; it runs `codex auth login` on the host and streams the flow back into that pane so you can copy the magic link/code without leaving the UI.
+  - Headless Codex login: set `BROWSER=/bin/true` (or another no-op command) on the host so `codex auth login` only streams the magic link to the pane without spawning a local browser window.

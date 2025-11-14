@@ -6,6 +6,7 @@ UVICORN=$(VENV)/bin/uvicorn
 PYTEST=$(VENV)/bin/pytest
 PRECOMMIT=$(VENV)/bin/pre-commit
 BACKEND_PORT?=8800
+BACKEND_HOST?=0.0.0.0
 
 .PHONY: setup dev dev-backend dev-backend-noreload dev-codex test fmt lint hooks build clean kill reset-db
 
@@ -22,13 +23,16 @@ dev:
 
 dev-backend:
 	# Backend only; exec so SIGINT is delivered directly to uvicorn
-	exec $(UVICORN) server.app:app --reload --port $(BACKEND_PORT)
+	exec $(UVICORN) server.app:app --reload --host $(BACKEND_HOST) --port $(BACKEND_PORT)
 
 dev-backend-noreload:
 	# Backend only, no autoreload (more stable for testing)
-	exec $(UVICORN) server.app:app --port $(BACKEND_PORT)
+	exec $(UVICORN) server.app:app --host $(BACKEND_HOST) --port $(BACKEND_PORT)
 
 dev-codex:
+	set -a; \
+	. .env 2>/dev/null || true; \
+	set +a; \
 	cd codex-adapter && npm install && npm run dev
 
 test:

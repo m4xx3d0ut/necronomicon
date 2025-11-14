@@ -6,12 +6,22 @@ import path from 'node:path';
 import { randomUUID } from 'node:crypto';
 import { EOL, homedir } from 'node:os';
 
-const PORT = process.env.PORT || 8787;
+const PORT =
+  process.env.CODEX_ADAPTER_PORT ||
+  process.env.CODEX_PORT ||
+  process.env.PORT ||
+  8787;
 const REPO_ROOT = process.env.REPO_ROOT || process.cwd();
 const RESOLVED_ROOT = path.resolve(REPO_ROOT);
 const CODEX_BIN = process.env.CODEX_BIN || 'codex';
-const DEFAULT_FLAGS = (process.env.CODEX_FLAGS || '--search --full-auto').trim();
-const CODEX_PRE_ARGS = DEFAULT_FLAGS ? DEFAULT_FLAGS.split(/\s+/).filter(Boolean) : [];
+const RAW_FLAGS = (process.env.CODEX_FLAGS || '--search --full-auto').trim();
+const CODEX_PRE_ARGS = RAW_FLAGS ? RAW_FLAGS.split(/\s+/).filter(Boolean) : [];
+const wantsExperimental =
+  process.env.CODEX_ENABLE_EXPERIMENTAL_JSON === '1' ||
+  (!process.env.CODEX_DISABLE_EXPERIMENTAL_JSON && process.env.CODEX_ENABLE_EXPERIMENTAL_JSON !== '0');
+if (wantsExperimental && !CODEX_PRE_ARGS.includes('--experimental-json')) {
+  CODEX_PRE_ARGS.push('--experimental-json');
+}
 const EXTRA_ROOTS = (process.env.CODEX_ALLOWED_ROOTS || '')
   .split(',')
   .map((entry) => entry.trim())
@@ -22,6 +32,61 @@ const HOME_DIR = typeof homedir === 'function' ? homedir() : (process.env.HOME |
 const DEFAULT_TOKEN_PATH = process.env.CODEX_TOKEN_PATH || (HOME_DIR ? path.join(HOME_DIR, '.config/codex/token') : '');
 const ALWAYS_ALLOWED_COMMANDS = ['/chat'];
 let cachedHostToken;
+
+const isObject = (value) => Boolean(value) && typeof value === 'object' && !Array.isArray(value);
+
+const decodeChunk = (chunk) => {
+  if (typeof chunk !== 'string' || !chunk) return '';
+  try {
+    return Buffer.from(chunk, 'base64').toString('utf8');
+  } catch {
+    return chunk;
+  }
+};
+
+const coerceText = (...candidates) => {
+  for (const candidate of candidates) {
+    if (!candidate) continue;
+    if (typeof candidate === 'string' && candidate) return candidate;
+    if (isObject(candidate)) {
+      if (typeof candidate.text === 'string' && candidate.text) return candidate.text;
+      if (typeof candidate.message === 'string' && candidate.message) return candidate.message;
+    }
+  }
+  return '';
+};
+
+const summarizeTokenUsage = (info = {}) => {
+  if (!isObject(info)) return '';
+  const total = info.total_token_usage || info.total || {};
+  const last = info.last_token_usage || info.last || {};
+  const fmt = (obj) => {
+    const parts = [];
+    if (obj.input_tokens != null) parts.push(`in ${obj.input_tokens}`);
+    if (obj.cached_input_tokens != null) parts.push(`cached ${obj.cached_input_tokens}`);
+    if (obj.output_tokens != null) parts.push(`out ${obj.output_tokens}`);
+    if (obj.reasoning_output_tokens != null) parts.push(`reason ${obj.reasoning_output_tokens}`);
+    return parts.join(', ');
+  };
+  const totalLine = fmt(total);
+  const lastLine = fmt(last);
+  if (!totalLine && !lastLine) return '';
+  return [`usage: ${totalLine || 'n/a'}`, lastLine ? `last: ${lastLine}` : null]
+    .filter(Boolean)
+    .join(' • ');
+};
+
+const flagUnauthorized = (evt) => {
+  if (!evt || typeof evt !== 'object') return evt;
+  const text = typeof evt.text === 'string' ? evt.text : null;
+  if (text && /401|unauthorized/i.test(text)) {
+    return {
+      type: 'error',
+      text: 'Codex CLI rejected credentials (401). Run `codex auth login` or set CODEX_API_KEY.',
+    };
+  }
+  return evt;
+};
 
 function isWithinAllowedRoots(target) {
   for (const root of ALLOWED_ROOTS) {
@@ -45,6 +110,10 @@ function ensureHostToken(env) {
   if (!token) return;
   if (!env.CODEX_API_KEY) env.CODEX_API_KEY = token;
   if (!env.CODEX_AUTH_TOKEN) env.CODEX_AUTH_TOKEN = token;
+}
+
+function hasCodexAuth(env) {
+  return Boolean(env.CODEX_API_KEY || env.CODEX_AUTH_TOKEN);
 }
 
 function getHostToken() {
@@ -94,6 +163,7 @@ class TaskManager {
     const resolvedWorkdir = path.resolve(workdir);
     try { fsSync.mkdirSync(resolvedWorkdir, { recursive: true }); } catch {}
     const push = (evt) => {
+      if (!evt) return;
       buffer.push(evt);
       for (const fn of subscribers) fn(evt);
     };
@@ -158,42 +228,141 @@ class TaskManager {
     const argv = [...CODEX_PRE_ARGS, 'exec', '--json', command];
     const env = { ...process.env };
     ensureHostToken(env);
+    if (!hasCodexAuth(env)) {
+      push({
+        type: 'error',
+        text: 'Codex CLI auth missing. Set CODEX_API_KEY/CODEX_AUTH_TOKEN or run `codex auth login` on the host.'
+      });
+      push({ type: 'done' });
+      return id;
+    }
     const proc = spawn(CODEX_BIN, argv, { cwd: resolvedWorkdir, env });
     task.proc = proc;
 
     proc.stdout.setEncoding('utf8');
     let stdoutBuf = '';
+    const unwrapPayload = (evt) => {
+      if (!isObject(evt)) return null;
+      if (isObject(evt.msg)) return evt.msg;
+      if (isObject(evt.data) && isObject(evt.data.msg)) return evt.data.msg;
+      if (isObject(evt.data)) return evt.data;
+      return evt;
+    };
+
     const shapeEvent = (evt) => {
       try {
-        if (!evt || typeof evt !== 'object') return { type: 'log', data: evt };
-        if (['token', 'done', 'error', 'log', 'patch'].includes(evt.type)) return evt;
-        // Tool/command phases from Codex
-        const t = String(evt.type || '').toLowerCase();
-        if (t.startsWith('tool_') || t.startsWith('command_') || evt.command) {
-          const phase = t.endsWith('_start') ? 'start' : t.endsWith('_end') ? 'end' : 'info';
-          const name = evt.tool || evt.name || 'command';
-          const cmd = evt.command || evt.cmd || '';
-          const summary = `[tool:${phase}] ${name}${cmd ? `: ${cmd}` : ''}`;
-          return { type: 'tool', phase, name, text: summary };
+        const emit = (value) => flagUnauthorized(value);
+        if (evt == null) return null;
+        if (typeof evt === 'number' || typeof evt === 'boolean') return null;
+        if (typeof evt !== 'object') return emit({ type: 'log', text: String(evt) });
+        if (evt.type && evt.type !== 'log' && ['token', 'done', 'error', 'patch'].includes(evt.type)) {
+          return emit(evt);
         }
-        // Common shapes → normalized
-        if (evt.type === 'apply_patch' || evt.type === 'patch_generated') {
-          const text = evt.patch || evt.diff || evt.text || '';
-          return { type: 'patch', text };
+
+        const payload = unwrapPayload(evt) || {};
+        const rawType = payload.type || evt.type || '';
+        const t = String(rawType || '').toLowerCase();
+
+        const ensureToolEvent = () => {
+          if (t.startsWith('tool_') || t.startsWith('command_') || payload.command || evt.command) {
+            const phase = t.endsWith('_start') ? 'start' : t.endsWith('_end') ? 'end' : 'info';
+            const name = payload.tool || payload.name || evt.tool || evt.name || 'command';
+            const cmd = payload.command || evt.command || payload.cmd || '';
+            const summary = `[tool:${phase}] ${name}${cmd ? `: ${cmd}` : ''}`;
+            return emit({ type: 'tool', phase, name, text: summary });
+          }
+          return null;
+        };
+
+        const chunkLike =
+          t.includes('output_delta') ||
+          t.includes('response_delta') ||
+          t.endsWith('.delta') ||
+          typeof payload.chunk === 'string';
+
+        if (chunkLike) {
+          const chunk = decodeChunk(payload.chunk || '');
+          const text = chunk || coerceText(payload.delta, payload.text, payload.message, evt.delta, evt.token);
+          if (text) {
+            const prefix = payload.stream === 'stderr' ? '[stderr] ' : '';
+            return emit({ type: 'token', text: `${prefix}${text}` });
+          }
         }
-        if (evt.patch || evt.diff || (typeof evt.text === 'string' && evt.text.startsWith('*** Begin Patch'))) {
-          return { type: 'patch', text: evt.patch || evt.diff || evt.text };
+
+        if (t === 'agent_message' || t === 'assistant_message') {
+          const text = coerceText(payload.message, payload.text);
+          if (text) return emit({ type: 'token', text });
         }
-        if (evt.delta || evt.token) {
-          return { type: 'token', text: evt.delta || evt.token };
+
+        if (t === 'agent_reasoning_section_break') {
+          return null;
         }
+
+        if (t === 'agent_reasoning') {
+          const text = coerceText(payload.text, payload.reasoning, payload.message);
+          if (text) return emit({ type: 'log', text });
+        }
+
+        if (t === 'token_count' && payload.info) {
+          const summary = summarizeTokenUsage(payload.info);
+          if (summary) return emit({ type: 'log', text: summary });
+        }
+
+        if (t === 'exec_command_end') {
+          if (typeof payload.exit_code === 'number' && payload.exit_code !== 0) {
+            return emit({ type: 'error', text: `command exited with ${payload.exit_code}` });
+          }
+          return emit({ type: 'log', text: 'command finished' });
+        }
+
+        if (t === 'apply_patch' || t === 'patch_generated') {
+          const text = payload.patch || payload.diff || payload.text || '';
+          if (text) return emit({ type: 'patch', text });
+        }
+
+        if (payload.patch || payload.diff || (typeof payload.text === 'string' && payload.text.startsWith('*** Begin Patch'))) {
+          return emit({ type: 'patch', text: payload.patch || payload.diff || payload.text });
+        }
+
+        if (payload.stdout || payload.stderr) {
+          const text = [payload.stdout, payload.stderr].filter(Boolean).join('\n');
+          if (text) return emit({ type: 'log', text });
+        }
+
+        if (payload.delta || payload.token) {
+          const text = coerceText(payload.delta, payload.token);
+          if (text) return emit({ type: 'token', text });
+        }
+
+        const toolEvt = ensureToolEvent();
+        if (toolEvt) return toolEvt;
+
+        if (payload.text || payload.message) {
+          const text = coerceText(payload.text, payload.message, payload.reasoning);
+          if (text) return emit({ type: 'log', text });
+        }
+
+        if (payload.data) {
+          try {
+            return emit({ type: 'log', text: JSON.stringify(payload.data) });
+          } catch {
+            return emit({ type: 'log', data: payload.data });
+          }
+        }
+
         if (evt.stdout || evt.stderr) {
           const text = [evt.stdout, evt.stderr].filter(Boolean).join('\n');
-          return { type: 'log', text };
+          if (text) return emit({ type: 'log', text });
         }
-        return { type: 'log', data: evt };
+
+        if (evt.delta || evt.token) {
+          const text = coerceText(evt.delta, evt.token);
+          if (text) return emit({ type: 'token', text });
+        }
+
+        return emit(ensureToolEvent() || { type: 'log', data: payload });
       } catch (e) {
-        return { type: 'log', text: String(e && e.message || e) };
+        return emit({ type: 'log', text: String(e && e.message || e) });
       }
     };
 

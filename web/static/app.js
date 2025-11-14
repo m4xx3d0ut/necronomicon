@@ -106,6 +106,15 @@ if (document.readyState === 'loading') {
 // Minimal SSE client that appends tokens to whichever panes are currently mounted
 const __roomStreams = new Map(); // room -> { source, target }
 const __roomBubbles = new Map(); // room -> { el, text }
+const __roomStatus = new Map(); // room -> status
+const __roomStatusNotes = new Map(); // room -> string note
+const __pendingCodexAuth = new Map(); // room -> { popup }
+const ROOM_STATUS_LABELS = {
+  idle: 'Idle',
+  pending: 'Queued…',
+  running: 'Running…',
+  error: 'Error'
+};
 
 function escapeHtml(s) {
   return String(s || "")
@@ -114,6 +123,100 @@ function escapeHtml(s) {
     .replaceAll(">", "&gt;")
     .replaceAll('"', "&quot;")
     .replaceAll("'", "&#039;");
+}
+
+function getRoomStatusLabel(room, status) {
+  if (__roomStatusNotes.has(room)) return __roomStatusNotes.get(room);
+  return ROOM_STATUS_LABELS[status] || status;
+}
+
+function applyStatusToIndicator(room, status) {
+  const indicator = document.querySelector(`[data-room-status="${room}"]`);
+  if (!indicator) return;
+  indicator.setAttribute('data-status', status);
+  const label = indicator.querySelector('[data-room-status-label]');
+  if (label) label.textContent = getRoomStatusLabel(room, status);
+}
+
+function syncRoomStatusIndicators() {
+  document.querySelectorAll('[data-room-status]').forEach((node) => {
+    const room = node.getAttribute('data-room-status');
+    if (!room) return;
+    const status = __roomStatus.get(room) || 'idle';
+    if (!__roomStatus.has(room)) __roomStatus.set(room, status);
+    applyStatusToIndicator(room, status);
+  });
+}
+
+function setRoomStatus(room, status, note) {
+  if (!room || !status) return;
+  __roomStatus.set(room, status);
+  if (note && note.trim()) {
+    const trimmed = note.trim();
+    const normalized = trimmed.length > 80 ? `${trimmed.slice(0, 77)}…` : trimmed;
+    __roomStatusNotes.set(room, normalized);
+  } else {
+    __roomStatusNotes.delete(room);
+  }
+  applyStatusToIndicator(room, status);
+}
+
+function describePayloadText(payload) {
+  if (!payload || typeof payload !== 'object') return '';
+  for (const key of ['text', 'message', 'detail']) {
+    const val = payload[key];
+    if (typeof val === 'string' && val.trim()) return val.trim();
+  }
+  const data = payload.data;
+  if (typeof data === 'string' && data.trim()) return data.trim();
+  if (data && typeof data === 'object') {
+    for (const key of ['text', 'message', 'detail', 'error']) {
+      const val = data[key];
+      if (typeof val === 'string' && val.trim()) return val.trim();
+    }
+    const parts = [];
+    for (const key of ['type', 'phase', 'name', 'id']) {
+      const val = data[key];
+      if (typeof val === 'string' && val.trim()) parts.push(val.trim());
+    }
+    const cmd = data.command || data.cmd;
+    if (typeof cmd === 'string' && cmd.trim()) parts.push(cmd.trim());
+    if (parts.length) return parts.join(' • ');
+    try { return JSON.stringify(data); } catch {}
+  }
+  if (payload.code !== undefined && payload.code !== null) {
+    return `exit code ${payload.code}`;
+  }
+  return '';
+}
+
+function appendLogBubble(container, room, text, kind = 'log') {
+  if (!container || !text) return;
+  const div = document.createElement('div');
+  const extraClass = kind === 'status' ? 'msg-status' : 'msg-log';
+  div.className = `msg ${getRoomBubbleClass(room)} ${extraClass}`.trim();
+  const body = document.createElement('div');
+  body.className = 'msg-text';
+  body.append(renderTextWithLinks(text));
+  div.appendChild(body);
+  const ts = document.createElement('div');
+  ts.className = 'timestamp';
+  ts.textContent = `${room} • ${kind}`;
+  div.appendChild(ts);
+  container.appendChild(div);
+  scrollMessagesToBottom(container);
+}
+
+function getRoomFromTarget(target) {
+  if (!target || typeof target.closest !== 'function') return null;
+  if (target.matches && target.matches('form[data-room]')) {
+    return target.getAttribute('data-room');
+  }
+  const form = target.closest('form[data-room]');
+  if (form) return form.getAttribute('data-room');
+  const pane = target.closest('.pane[data-room]');
+  if (pane) return pane.getAttribute('data-room');
+  return null;
 }
 
 function getPaneForRoom(room) {
@@ -168,24 +271,51 @@ function handleStreamPayload(room, payload) {
   if (!target) return;
   switch (payload.type) {
     case 'token':
+      setRoomStatus(room, 'running');
       appendOrGrowBubble(target, room, payload.text);
       break;
+    case 'log': {
+      const text = describePayloadText(payload);
+      if (text) maybeLaunchPendingCodexAuth(room, payload.text || text);
+      if (text) appendLogBubble(target, room, text, 'log');
+      setRoomStatus(room, 'running', text || undefined);
+      break;
+    }
+    case 'status': {
+      const phase = (payload.phase || '').toLowerCase();
+      const text = describePayloadText(payload) || ROOM_STATUS_LABELS[phase] || '';
+      if (text) appendLogBubble(target, room, text, 'status');
+      let status = 'running';
+      if (phase === 'queued' || phase === 'pending') status = 'pending';
+      else if (phase === 'error' || phase === 'failed') status = 'error';
+      else if (phase === 'done' || phase === 'complete') status = 'idle';
+      else if (phase === 'idle') status = 'idle';
+      setRoomStatus(room, status, text || undefined);
+      __roomBubbles.delete(room);
+      break;
+    }
     case 'tool':
       handleToolEvent(target, room, payload);
+       setRoomStatus(room, 'running', payload.text || 'Tool');
       __roomBubbles.delete(room);
       break;
     case 'patch':
       appendPatchBubble(target, room, payload.text);
+      setRoomStatus(room, 'running', 'Patch ready');
       __roomBubbles.delete(room);
       break;
     case 'error': {
-      const msg = payload.text || payload.message || 'Adapter error';
+      clearPendingCodexAuth(room, true);
+      const msg = describePayloadText(payload) || 'Adapter error';
       appendOrGrowBubble(target, room, `Error: ${msg}`, true);
+      setRoomStatus(room, 'error', msg);
       showToast(msg, 'error');
       __roomBubbles.delete(room);
       break;
     }
     case 'done':
+      clearPendingCodexAuth(room, true);
+      setRoomStatus(room, 'idle');
       __roomBubbles.delete(room);
       break;
     default:
@@ -203,6 +333,7 @@ function createRoomStream(room, target) {
   }
   state.source.onerror = () => {
     showToast(`Connection lost for ${room}, retrying…`);
+    setRoomStatus(room, 'error', 'Stream lost');
   };
   state.source.onmessage = (event) => {
     let payload = null;
@@ -240,13 +371,39 @@ function syncRoomStreams() {
   });
 }
 
-const __syncStreamsNow = () => syncRoomStreams();
+const __syncStreamsNow = () => {
+  syncRoomStreams();
+  syncRoomStatusIndicators();
+};
 if (document.readyState === 'loading') {
   document.addEventListener('DOMContentLoaded', __syncStreamsNow);
 } else {
   __syncStreamsNow();
 }
 document.body.addEventListener('htmx:afterSwap', __syncStreamsNow);
+
+document.body.addEventListener('htmx:beforeRequest', (event) => {
+  const target = event.target;
+  if (!(target instanceof HTMLFormElement)) return;
+  if (!target.matches('form[data-clear-on-send]')) return;
+  const room = target.getAttribute('data-room');
+  if (room) setRoomStatus(room, 'pending');
+});
+
+function handleSendFailure(event) {
+  const room = getRoomFromTarget(event.target);
+  if (room) setRoomStatus(room, 'error', 'Send failed');
+}
+
+document.body.addEventListener('htmx:responseError', handleSendFailure);
+document.body.addEventListener('htmx:sendError', handleSendFailure);
+
+document.body.addEventListener('click', (event) => {
+  const trigger = event.target.closest('[data-codex-login]');
+  if (!trigger) return;
+  event.preventDefault();
+  requestCodexAuthLogin(trigger.getAttribute('data-codex-login'), trigger);
+});
 
 // Agents UI: add menu and pane toggling
 window.agentAddMenu = function () {
@@ -1145,6 +1302,158 @@ function showToast(text) {
   t.textContent = text;
   document.body.appendChild(t);
   setTimeout(() => t.remove(), 3500);
+}
+
+function renderTextWithLinks(text = '') {
+  const frag = document.createDocumentFragment();
+  if (!text) return frag;
+  const regex = /(https?:\/\/[^\s]+)/gi;
+  let lastIndex = 0;
+  let match;
+  while ((match = regex.exec(text)) !== null) {
+    if (match.index > lastIndex) {
+      frag.append(document.createTextNode(text.slice(lastIndex, match.index)));
+    }
+    const url = match[0];
+    const anchor = document.createElement('a');
+    anchor.href = url;
+    anchor.textContent = url;
+    anchor.target = '_blank';
+    anchor.rel = 'noreferrer noopener';
+    frag.append(anchor);
+    lastIndex = match.index + url.length;
+  }
+  if (lastIndex < text.length) {
+    frag.append(document.createTextNode(text.slice(lastIndex)));
+  }
+  return frag;
+}
+
+
+function openCodexAuthPlaceholder() {
+  try {
+    const popup = window.open('', '_blank');
+    if (popup && popup.document) {
+      popup.document.write(
+        '<!doctype html><title>Codex Login</title><body style="font-family:sans-serif;background:#0b0b0b;color:#e6e6e6;padding:24px;">Waiting for Codex login URL…<br /><small>You can keep this tab open; it will update once the CLI prints the link.</small></body>'
+      );
+      popup.document.close();
+      try { popup.opener = null; } catch {}
+    }
+    return popup;
+  } catch {
+    return null;
+  }
+}
+
+function registerPendingCodexAuth(room, popup) {
+  if (!room) return;
+  __pendingCodexAuth.set(room, { popup });
+}
+
+function clearPendingCodexAuth(room, closePopup = false) {
+  const entry = __pendingCodexAuth.get(room);
+  if (!entry) return;
+  __pendingCodexAuth.delete(room);
+  if (closePopup && entry.popup && !entry.popup.closed) {
+    try { entry.popup.close(); } catch {}
+  }
+}
+
+function renderCodexLinkInPopup(popup, url) {
+  try {
+    popup.document.open();
+    popup.document.write(
+      `<!doctype html><title>Codex Login</title><body style="font-family:sans-serif;background:#0b0b0b;color:#e6e6e6;padding:24px;">Tap <a href="${url}" style="color:#8ab4f8;">here</a> to open the Codex login flow.<br /><small>If the link doesn't open automatically, copy it into a new tab:</small><br /><code style="word-break:break-all;display:block;margin-top:12px;">${url}</code></body>`
+    );
+    popup.document.close();
+    return true;
+  } catch {
+    return false;
+  }
+}
+
+function attemptPopupNavigation(popup, url) {
+  if (!popup || popup.closed) return false;
+  try {
+    popup.location.replace(url);
+    if (popup.focus) popup.focus();
+    return true;
+  } catch {}
+  try {
+    popup.location.href = url;
+    if (popup.focus) popup.focus();
+    return true;
+  } catch {}
+  return renderCodexLinkInPopup(popup, url);
+}
+
+function maybeLaunchPendingCodexAuth(room, text) {
+  if (!room || !text || !__pendingCodexAuth.has(room)) return;
+  const match = String(text).match(/https:\/\/auth\.openai\.com\/[^\s"']+/i);
+  if (!match) return;
+  const url = match[0];
+  const entry = __pendingCodexAuth.get(room);
+  __pendingCodexAuth.delete(room);
+  let opened = false;
+  if (entry && entry.popup) {
+    opened = attemptPopupNavigation(entry.popup, url);
+  }
+  if (!opened) {
+    try {
+      const win = window.open(url, '_blank');
+      if (win) {
+        try { win.opener = null; } catch {}
+      }
+      opened = true;
+    } catch {
+      opened = false;
+    }
+  }
+  showToast(opened ? 'Codex login opened.' : 'Codex login ready – copy the link from the pane.');
+}
+
+async function requestCodexAuthLogin(room, triggerButton) {
+  const targetRoom = (room || '').trim() || 'pm';
+  const body = new FormData();
+  body.append('room', targetRoom);
+  clearPendingCodexAuth(targetRoom, true);
+  const placeholder = openCodexAuthPlaceholder();
+  if (triggerButton) {
+    triggerButton.disabled = true;
+    triggerButton.dataset.loading = '1';
+  }
+  try {
+    const resp = await fetch('/ui/codex/auth/login', {
+      method: 'POST',
+      body,
+      credentials: 'same-origin'
+    });
+    if (resp.ok) {
+      registerPendingCodexAuth(targetRoom, placeholder);
+      showToast('Codex auth login started — follow the stream in this pane.');
+    } else {
+      if (placeholder && !placeholder.closed) {
+        try { placeholder.close(); } catch {}
+      }
+      let msg = 'Unable to start Codex auth login';
+      try {
+        const data = await resp.json();
+        if (data && data.error) msg = data.error;
+      } catch {}
+      showToast(msg);
+    }
+  } catch (err) {
+    if (placeholder && !placeholder.closed) {
+      try { placeholder.close(); } catch {}
+    }
+    showToast('Failed to reach Codex auth login endpoint');
+  } finally {
+    if (triggerButton) {
+      triggerButton.disabled = false;
+      delete triggerButton.dataset.loading;
+    }
+  }
 }
 
 // PM helper: prefix '/to-dev ' and submit the PM form
