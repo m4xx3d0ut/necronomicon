@@ -30,8 +30,13 @@ const EXTRA_ROOTS = (process.env.CODEX_ALLOWED_ROOTS || '')
 const ALLOWED_ROOTS = new Set([RESOLVED_ROOT, ...EXTRA_ROOTS]);
 const HOME_DIR = typeof homedir === 'function' ? homedir() : (process.env.HOME || '');
 const DEFAULT_TOKEN_PATH = process.env.CODEX_TOKEN_PATH || (HOME_DIR ? path.join(HOME_DIR, '.config/codex/token') : '');
+const AUTH_JSON_PATH = process.env.CODEX_AUTH_JSON || (HOME_DIR ? path.join(HOME_DIR, '.codex/auth.json') : '');
 const ALWAYS_ALLOWED_COMMANDS = ['/chat'];
+const ADAPTER_ALLOW_ALL = ['1', 'true', 'on'].includes(
+  String(process.env.ADAPTER_ALLOW_ALL || '').toLowerCase()
+);
 let cachedHostToken;
+let cachedAuth;
 
 const isObject = (value) => Boolean(value) && typeof value === 'object' && !Array.isArray(value);
 
@@ -105,18 +110,60 @@ function resolveWorkdir(cwd) {
 }
 
 function ensureHostToken(env) {
-  if (env.CODEX_API_KEY && env.CODEX_AUTH_TOKEN) return;
-  const token = getHostToken();
-  if (!token) return;
-  if (!env.CODEX_API_KEY) env.CODEX_API_KEY = token;
-  if (!env.CODEX_AUTH_TOKEN) env.CODEX_AUTH_TOKEN = token;
+  if (!env.CODEX_API_KEY) {
+    const apiKey = getAuthApiKey();
+    if (apiKey) env.CODEX_API_KEY = apiKey;
+  }
+  if (!env.CODEX_AUTH_TOKEN) {
+    const bearer = getAuthAccessToken() || getLegacyToken();
+    if (bearer) env.CODEX_AUTH_TOKEN = bearer;
+  }
+  if (!env.CODEX_API_KEY && !env.CODEX_AUTH_TOKEN) {
+    const fallback = getLegacyToken();
+    if (fallback) env.CODEX_AUTH_TOKEN = env.CODEX_AUTH_TOKEN || fallback;
+  }
 }
 
 function hasCodexAuth(env) {
   return Boolean(env.CODEX_API_KEY || env.CODEX_AUTH_TOKEN);
 }
 
-function getHostToken() {
+function getAuthJson() {
+  if (!AUTH_JSON_PATH) return null;
+  if (cachedAuth !== undefined) return cachedAuth;
+  try {
+    const raw = fsSync.readFileSync(AUTH_JSON_PATH, 'utf8');
+    cachedAuth = JSON.parse(raw);
+  } catch {
+    cachedAuth = null;
+  }
+  return cachedAuth;
+}
+
+function getAuthAccessToken() {
+  const data = getAuthJson();
+  if (!isObject(data)) return null;
+  const tokens = data.tokens;
+  if (isObject(tokens) && typeof tokens.access_token === 'string' && tokens.access_token.trim()) {
+    return tokens.access_token.trim();
+  }
+  return null;
+}
+
+function getAuthApiKey() {
+  const data = getAuthJson();
+  if (!isObject(data)) return null;
+  if (typeof data.OPENAI_API_KEY === 'string' && data.OPENAI_API_KEY.trim()) {
+    return data.OPENAI_API_KEY.trim();
+  }
+  const tokens = data.tokens;
+  if (isObject(tokens) && typeof tokens.api_key === 'string' && tokens.api_key.trim()) {
+    return tokens.api_key.trim();
+  }
+  return null;
+}
+
+function getLegacyToken() {
   if (cachedHostToken !== undefined) return cachedHostToken;
   if (!DEFAULT_TOKEN_PATH) {
     cachedHostToken = null;
@@ -129,6 +176,11 @@ function getHostToken() {
     cachedHostToken = null;
   }
   return cachedHostToken;
+}
+
+function refreshAuthCache() {
+  cachedAuth = undefined;
+  cachedHostToken = undefined;
 }
 
 function json(res, status, data) {
@@ -434,6 +486,13 @@ const server = http.createServer((req, res) => {
     return;
   }
 
+  if (req.method === 'POST' && url.pathname === '/codex/auth/refresh') {
+    refreshAuthCache();
+    res.writeHead(204);
+    res.end();
+    return;
+  }
+
   // Start task
   if (req.method === 'POST' && url.pathname === '/codex/tasks') {
     let buf = '';
@@ -452,7 +511,7 @@ const server = http.createServer((req, res) => {
         .split(',').map(s => s.trim()).filter(Boolean);
       const deny = (process.env.ADAPTER_DENY_COMMANDS || '')
         .split(',').map(s => s.trim()).filter(Boolean);
-      const allowlisted = ALWAYS_ALLOWED_COMMANDS.includes(verb);
+      const allowlisted = ADAPTER_ALLOW_ALL || ALWAYS_ALLOWED_COMMANDS.includes(verb);
       if (!allowlisted) {
         if ((allow.length && !allow.includes(verb)) || (deny.length && deny.includes(verb))) {
           return json(res, 403, { error: `command not allowed: ${verb}` });

@@ -11,6 +11,8 @@ from server.pm_agent import PMAgent
 @pytest.mark.anyio("asyncio")
 async def test_pm_agent_forward_prefix(monkeypatch):
     monkeypatch.setenv("PM_AGENT_MODE", "forward")
+    if not dbmod.agent_exists("dev"):
+        dbmod.add_agent(kind="dev", room="dev", path=".")
     events = [{"type": "token", "text": "ok"}, {"type": "done"}]
 
     class DummyClient:
@@ -24,9 +26,13 @@ async def test_pm_agent_forward_prefix(monkeypatch):
                 await asyncio.sleep(0)
                 yield evt
 
+        async def aclose(self) -> None:
+            return None
+
     from server import codex_client as cc
 
     cc._codex_singleton = DummyClient()  # type: ignore
+    cc._codex_mode = "legacy"
 
     transport = httpx.ASGITransport(app=app)
     async with httpx.AsyncClient(

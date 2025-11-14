@@ -12,6 +12,7 @@ async def test_enqueue_message_streams_provider_tokens(monkeypatch, tmp_path):
     dbmod.init_db()
     room = f"room_{uuid.uuid4().hex[:6]}"
     events = []
+    monkeypatch.setenv("PROVIDER", "echo")
 
     class DummyProvider:
         def __init__(self) -> None:

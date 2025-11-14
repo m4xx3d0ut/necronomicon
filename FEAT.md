@@ -34,7 +34,7 @@ Endpoints
 
 Configuration
 - Server: BASIC_AUTH_USER/PASS, RATE_LIMIT_PER_MIN, CORS_ALLOW_ORIGINS, DB_PATH, CODEX_ADAPTER_URL, DEBUG, APPLY_REAL, PROVIDER, OPENAI_API_KEY, OPENAI_MODEL, OPENAI_BASE_URL, PM_AGENT_MODE, PM_MAX_RETRY, WEBHOOK_URL.
-- Adapter: REPO_ROOT, CODEX_BIN (default codex), CODEX_API_KEY, PORT, ADAPTER_ALLOW_REAL_APPLY, ADAPTER_ALLOW_COMMANDS, ADAPTER_DENY_COMMANDS.
+- Adapter: REPO_ROOT, CODEX_BIN (default codex), CODEX_API_KEY, PORT, ADAPTER_ALLOW_REAL_APPLY, ADAPTER_ALLOW_ALL, ADAPTER_ALLOW_COMMANDS, ADAPTER_DENY_COMMANDS.
 - Compose: infra/docker-compose.yml; example env in config/.env.example.
 
 Dev Commands
@@ -62,32 +62,6 @@ Open Questions
 - Persist tool run stdout/stderr in DB or only summarize?
 
 ---
-
-# TODO 111325
-
-# Task 1 Agent back end (codex)
-
-Time for us to wire up OpenAI Codex as our first back end provider!  The Necronimicon host has a working install, already logged in, and has config.toml settings for the dirs in our Necro config.
-
-One first start, we only have a PM chat by default.  Each PM, including the default, will need a little workspace of their own, we can assign this with PM_WORKDIRS in our .env and add it to our .env.example.  For the sake of dev, let's set it to a folder in repo root called local_pm_workdirs.  Each PM Agent will need a subfolder created in this dir, for our default PM chat the path will be "local_pm_workdirs/default", but any new PM agent we create will use the name we create it with as it's subfolder name with a datetime string automatically appended to it (but hidden in the UI).
-
-When the DB is reset, these workdirs can be deleted as they are no longer associated with valid agents or they can be retained for audit, add an env var that keeps/dels them with make reset-db calls and document it.
-
-when the default PM is created the flow will look like this from repo root:
-- mkdir local_pm_workdirs/default (if it doesn't exist)
-- init a git repo in the workdir with default settings, the agent will use git commits to track it's work progress over time and for historical refs
-- the codex backend provides the codex interface in the workdir
-  - when we chat with the PM, our chats go to the agent and responses stream back, as if we were using codex cli in the repo
-  - we must passthrough all codex "/" commnads to the chat msg input when "provider" is set to "Codex" (Diff from the "Echo" example and "OpenAI" backend, which will use the OpenAI API directly in upcoming feature)
-  - start codex bakcend with equivalent flags for "--search --full-auto"
-  - utilize host system codex auth token if possible, it is valid
-
-when a DEV agent is create, it uses the CWD of the current project focused in FILES, this is where the codex agent backend must run from:
-- similar to PM, passthrough "/" commands, start with default flags, and use host auth token if possible
-
-there may be many flags for codex CLI/SDK we are unaware of that may be useful, review them and report what might be useful, document here in full.
-
-addt info:
 
 Cool, let’s turn this little `codex-adapter` into a real “Codex connector” backend for a chat UI.
 
@@ -495,3 +469,103 @@ If you want, next step I can:
 [2]: https://developers.openai.com/codex/sdk/ "Codex SDK"
 [3]: https://github.com/apps/chatgpt-codex-connector?utm_source=chatgpt.com "GitHub Apps - ChatGPT Codex Connector"
 [4]: https://zenn.dev/taka000/articles/d164d55f6828a2?utm_source=chatgpt.com "Codex CLI 完全ガイド: Codex TypeScript SDK 活用"
+
+---
+
+## Codex Provider Backend Status Report (2025-11-14)
+
+### Components & Responsibilities
+- `server/app.py` is the control tower for provider selection. `_enqueue_message` routes every slash command (`/foo`) to Codex regardless of the room’s configured provider, and auto-wraps plain text as `/chat …` when the room provider is `codex`. Agent working directories are pulled from the DB and sanitized via `_resolve_agent_path`/`safe_path`, ensuring Codex only runs inside declared repo roots (plus the PM workspaces created in `server/workspaces.py`).
+- `server/codex_client.py` keeps a single `httpx.AsyncClient` pointed at `CODEX_ADAPTER_URL` (default `http://localhost:8787`). `start_task` posts `{command, room, path}` to `/codex/tasks` and mirrors `path` into `cwd`, while `stream_events` consumes the adapter’s SSE feed and yields decoded JSON events.
+- `codex-adapter/src/index.js` is a Node HTTP sidecar that enforces `REPO_ROOT`/`CODEX_ALLOWED_ROOTS`, injects CLI flags (`CODEX_FLAGS`, default `--search --full-auto` plus `--experimental-json` unless disabled), pulls host tokens/API keys from `~/.codex/auth.json` (or `.config/codex/token`) and exports them as `CODEX_API_KEY`/`CODEX_AUTH_TOKEN`, then spawns `codex exec --json …`. It buffers events per task, exposes `POST /codex/tasks`, `GET /codex/events/{id}` (SSE), and `GET /codex/version`, and provides offline shims for `/open` (stream file contents) and `/apply` (simulate stats) when `ADAPTER_ALLOW_REAL_APPLY` is `0`.
+ - `FEATURE_CODEX_MCP=1` switches the backend to the new OpenAI Agents SDK path: `server/codex_mcp.py` launches `codex mcp` with managed sandbox/network approvals, `server/codex_sdk.py` streams Codex MCP events through Agents `Runner.run_streamed`, and `server/codex_client.get_codex_client()` swaps the provider at runtime so Starlette reuses the same publishing flow.
+  - `server/codex_auth.ensure_openai_credentials()` mirrors the host CLI session by reading `~/.codex/auth.json` (or `CODEX_AUTH_JSON`) and setting `OPENAI_API_KEY`/`OPENAI_ORG_ID` for the Agents SDK, so operators don’t have to paste API keys when they’ve already run `codex auth login` on the machine.
+  - Because Codex CLI logins default to OAuth tokens that lack API scopes, operators must run `codex auth login --api-key sk-...` (or provide `OPENAI_API_KEY`) once so the key is persisted in `auth.json`. If the key is missing we emit a descriptive error back to the room instead of making a failing API call.
+- UI integration lives in `web/templates/partials/_pane.html` and `web/static/app.js`: every pane exposes a provider dropdown (`echo`, `openai`, `codex`) plus a **Codex Auth** button. Pressing the button hits `POST /ui/codex/auth/login` which runs `codex auth login` inside the backend process, streams stdout/stderr back to that pane, and gates concurrent logins with `_CODEX_LOGIN_LOCK`.
+- Tooling glue: `tools/dev.sh` boots uvicorn and the adapter together (exporting `REPO_ROOT` before `npm run dev`), `make dev-codex` starts just the adapter, and `.env.example` documents all Codex-specific knobs (adapter URL/port, CLI binary, token path, allow/deny lists, PM workdir pruning, etc.).
+
+### Execution Flow & Runtime Behaviors
+- Message ingress (`POST /chat/{room}` or HTMX form) lands in `_enqueue_message`. After transcript logging it decides between Codex and the fallback provider. For Codex, it spawns `_run_codex` (fire-and-forget) that calls `CodexClient.start_task`, publishes an acknowledgement log event (`codex: /verb → task …`), and then relays the adapter’s SSE events (`token`, `log`, `patch`, `error`, `done`) back onto the room broadcast channel.
+- `server/workspaces.ensure_pm_workspace` provisions `PM_WORKDIRS` (default `local_pm_workdirs/`) with per-room git repos, so Codex always has a concrete filesystem context. DEV agents reuse their configured path (default `.`). The adapter’s workdir sanitizer mirrors these values and refuses to run commands outside the allowlist, emitting a “workdir sanitized …” log if it had to clamp a request.
+- The adapter’s `TaskManager` buffers every event so late subscribers (e.g., when the UI reconnects) replay the full stream. Event shaping normalizes Codex CLI JSON into a smaller vocabulary: chunk/stream events become `token`, CLI tool phases become `tool`, exit codes >0 become `error`, and aggregated token usage is summarized into human-readable `log` entries.
+- `/ui/apply/{room}` defaults to in-app simulation (patch bubble + stats) but forwards to Codex when `APPLY_REAL=1`, mirroring the same `start_task`/`stream_events` path. Real apply also requires `ADAPTER_ALLOW_REAL_APPLY=1` on the adapter for symmetry.
+- Adapter health is surfaced in the UI header via a synchronous `GET /codex/version` probe during `ui_index`. Failures just mark the badge as “down”; the rest of the UI still works with echo/OpenAI providers.
+
+### Configuration, Auth, and Operational Tooling
+- `.env.example` captures every Codex knob: adapter URL/port, CLI flags, token path, allowed slash verbs, PM workspace pruning, and the `BROWSER=/bin/true` recommendation so `codex auth login` stays headless. `Makefile`’s `reset-db` also respects `PM_WORKDIRS_PRUNE_ON_RESET` so workspaces can persist for audit trails.
+- Provider selection is persisted per room via `POST /ui/provider/{room}` and stored in SQLite (`server.db`). Tests ensure that selecting `codex` sticks and that codex slash commands still route even when the provider is something else.
+- Auth: the Codex Auth button simply relays the local CLI login. There is no multi-user token management yet; the adapter either inherits the host CLI login or uses `CODEX_API_KEY/CODEX_AUTH_TOKEN` injected via env.
+
+### Test & Observability Coverage
+- `tests/test_app_enqueue.py` verifies that slash commands call `CodexClient`, plain text is coerced into `/chat …`, and Codex event streams deliver `done` back to the broker.
+- `tests/test_codex_client_parse.py` exercises both `start_task` payloads (ensuring `path` mirrors into `cwd`) and SSE parsing robustness.
+- `tests/test_codex_bridge.py` (and the skipped-but-documented `test_codex_bridge_patch.py`) ensure the ASGI app routes `/chat/{room}` through Codex and relays patch events. `tests/test_pm_agent_forward.py` covers PM forwarding into DEV when Codex is the transport. `tests/test_provider_select.py` and `tests/test_pm_workdirs.py` round out configuration persistence and workspace guarantees.
+- There are currently no automated tests inside `codex-adapter/`; its behavior is validated indirectly through the Python tests’ mocked client. Logging is limited to console output plus the SSE payloads, so we rely on UI visibility rather than metrics/traces.
+
+### Gaps, Risks, and Recommended Next Steps
+- The adapter still shells out to the Codex CLI; the ambitious Express/SDK plan sketched earlier in this file (`@openai/codex-sdk`, `/api/codex/*` endpoints, thread management) has not been implemented. Migrating the adapter to the SDK (or layering SDK support alongside the CLI path) remains the largest feature gap.
+- `package.json` lists no dependencies even though the future design anticipates `express`, `cors`, `dotenv`, and the Codex SDK. Today’s server relies solely on Node core modules, so `npm install` is effectively a no-op. Decide whether to keep this minimal CLI shim or adopt the richer SDK stack and update the manifest accordingly.
+- `TaskManager` never prunes completed tasks, so long-lived adapter processes will leak memory as buffers accumulate. We should add eviction (time- or count-based) once we retain transcripts elsewhere.
+- Real `/apply` execution is double-gated (`APPLY_REAL` + `ADAPTER_ALLOW_REAL_APPLY`) but there is no UI banner yet warning users when real apply is on, nor an allowlist for touched paths. That was part of Milestone #1 and still needs to land.
+- Observability gaps: there is no structured logging/metrics for Codex latency, exit codes, or token usage beyond the per-room log stream. Exposing Prometheus-style counters or at least rotating adapter logs would help production readiness.
+- Multi-tenant auth & provider settings remain global. Future OpenAI/Gemini/VLLM providers will need the same room-level plumbing Codex already enjoys; factoring the Codex client into a generic provider interface will simplify that work.
+
+In short, the CLI-based Codex provider works end-to-end today (commands flow from the UI to the adapter, events stream back, PM/DEV workdirs are enforced, and auth/login UX is in place). The next phase is to align the adapter with the documented SDK design, shore up memory/observability guardrails, and flesh out automated coverage on the Node side so regressions in slash-command handling or SSE shaping are caught early.
+
+## Codex SDK + MCP Integration Plan
+
+### Reality Check
+- We **are not** currently initializing Codex CLI as an MCP server. The existing Node adapter shells out to `codex exec` per request and manually reshapes stdout/stderr into SSE events. It never calls `codex mcp` or the Agents SDK, so we miss the streamed, tool-aware workflow and traceability described in the official integration guide. citeturn0search0
+
+### Target Architecture
+1. **Persistent Codex MCP server** – Launch `npx codex mcp` (or `codex mcp-server`) inside a managed process (`codex-mcp` service) and expose it over STDIO using `agents.mcp.MCPServerStdio`. This keeps Codex warm, reuses approval policies, and exposes the standardized `codex` / `codex-reply` tools. citeturn0search0turn0search2
+2. **Agents SDK bridge** – Add a Python sidecar (now `server/codex_sdk.py`) that embeds the OpenAI Agents SDK (`openai-agents` package). It will:
+   - Maintain per-room Runner instances (or pooled sessions) tied to MCP server handles.
+   - Forward UI prompts as `Agent` inputs, translating `/` commands into structured tool invocations instead of raw CLI strings.
+   - Stream responses back via the existing `_publish_event` broker by relaying SDK event hooks.
+3. **Session + trace management** – Store the Codex thread IDs / MCP session handles in SQLite so reconnects continue the same Codex conversation and so we can surface trace URLs in the UI headers.
+4. **Adapter retirement** – Once the SDK bridge is stable, deprecate the Node `codex-adapter` (or repurpose it to run the MCP process supervisor). All HTTP touchpoints (`/codex/tasks`, `/codex/events/:id`) will move to native Starlette routes backed by the Agents SDK stream to simplify deployment.
+
+### Implementation Steps
+1. **Introduce SDK dependencies**
+   - Add `openai`, `openai-agents`, and `python-dotenv` to `pyproject.toml`; pin Node `codex` CLI version in `package.json` for reproducibility.
+   - Extend `.env.example` with `AGENTS_DEFAULT_MODEL`, `CODEX_MCP_CMD`, and `CODEX_MCP_APPROVAL_POLICY` so operators can tweak sandbox policies (`workspace-write`, `danger-full-access`, etc.). citeturn0search0
+2. **MCP Supervisor**
+   - `server/codex_mcp.py` spawns `codex mcp` via `MCPServerStdio`, injects managed config derived from `CODEX_MCP_*` env vars (sandbox, approval, network, edit permissions), and reuses a singleton so the server stays warm between requests.
+   - Support env overrides for extra MCP servers (docs/wiki) per the Model Context Protocol guide. citeturn0search2
+3. **Agents SDK Bridge**
+   - Implement `CodexAgentSession` class that wraps an Agents SDK `Agent` + `Runner`. It should accept `provider_mode` (PM vs DEV), workspace path, and context metadata.
+   - Provide `async stream(message, context)` that yields normalized events (token/log/tool/patch) by tapping the SDK’s event stream. Map `codex()` tool deltas to our SSE format.
+   - Ensure `/` commands become structured instructions (e.g., `/open file` → send prompt instructing Codex to run `open` tool) or extend the Agents SDK prompt template so slash commands still behave predictably while respecting MCP guardrails.
+4. **Server integration**
+   - Replace `get_codex_client()` usage with the new bridge. `_enqueue_message` will acquire a session and call `session.stream(...)` instead of posting to the adapter.
+   - Keep `/ui/codex/auth/login` but update messaging to reflect MCP usage (e.g., “ensure `codex mcp` can authenticate”).
+5. **Streaming + SSE**
+   - Implement a converter that maps Agents SDK events to our UI schema:
+     - `agent.tool.start/end` → `tool` events
+     - `agent.output.delta` → `token`
+     - file writes reported by Codex → `patch` (diff) or `log` with metadata
+   - Emit trace links (URLs returned by the SDK) as clickable log entries so PM/Dev panes can jump into the OpenAI Traces dashboard. citeturn0search0
+6. **Testing**
+   - Add integration tests that spin up a fake MCP server (or patch `MCPServerStdio`) to assert that `/chat/{room}` flows through the Agents SDK.
+   - Unit-test session caching, workspace enforcement, and failure handling (e.g., MCP server crash).
+7. **Migration & Rollout**
+   - Ship behind `FEATURE_CODEX_MCP=1`. When enabled, bypass the Node adapter; otherwise fall back to the legacy CLI proxy for safety.
+   - Update `tools/dev.sh` to start the MCP supervisor (or skip when feature flag off).
+   - Document operator runbooks in `README.md` and `config/.env.example`.
+
+### Open Questions
+1. **Multi-agent orchestration** – Do we expose the full multi-agent pipeline (PM/Designer/Frontend/Backend/Tester) described in the Agents SDK guide, or stick to a single “Dev Agent” persona per pane and let the UI orchestrate tasks? citeturn0search0
+
+ANSWER: Yes, we will need to start with 2 agent types, the PM and DEV agents, but we will need to be able to easily add more (Eventually from the UI)
+
+
+2. **Approval policy UX** – How will users flip between `read-only`, `workspace-write`, or `danger-full-access` sandboxes from the UI? Should this ride on existing “Apply real” banners or new controls?
+
+ANSWER: When running in Codex provider mode, approval policy should be handled by the Codex "/approvals" slash command assuming this is available in SDK.  WE MUST SUPPORT AND PASS THROUGH TO MSG INPUT (SO THEY AUTOCOMPLETE AND HINT IN THE MSG INPUT) ALL AVAILABLE SLASH COMMANDS, the codex CLI uses them and we must verify we can in the sdk.
+
+3. **Trace retention & privacy** – Are OpenAI trace URLs safe to embed directly in the UI, or do we gate them via backend auth middleware?
+
+Safe for UI at this point.
+
+Once this plan is implemented, the app will align with the official MCP/Agents SDK workflow: Codex stays resident as a server, the Agents SDK manages conversations, and our UI simply becomes a thin layer over a standards-based connector.

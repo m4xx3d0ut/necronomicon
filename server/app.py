@@ -24,6 +24,7 @@ from starlette.templating import Jinja2Templates
 
 from .broker import broadcast
 from .codex_client import get_codex_client
+from .codex_mcp import shutdown_codex_mcp_server
 from .db import (
     add_event,
     add_message,
@@ -358,7 +359,7 @@ async def _enqueue_message(
 
     from .db import get_setting as _get_setting
 
-    pname = (_get_setting(room, "provider") or os.getenv("PROVIDER", "echo")).lower()
+    pname = (_get_setting(room, "provider") or os.getenv("PROVIDER", "codex")).lower()
     cleaned = message.strip()
     use_codex = cleaned.startswith("/") or pname == "codex"
     if use_codex:
@@ -502,6 +503,7 @@ async def _run_codex_auth_login(room: str) -> None:
                     ),
                 },
             )
+            await _refresh_adapter_auth_cache()
         else:
             await _publish_event(
                 room,
@@ -511,6 +513,18 @@ async def _run_codex_auth_login(room: str) -> None:
                 },
             )
         await _publish_event(room, {"type": "done"})
+
+
+async def _refresh_adapter_auth_cache() -> None:
+    base = (os.getenv("CODEX_ADAPTER_URL") or "http://localhost:8787").rstrip("/")
+    if not base:
+        return
+    url = f"{base}/codex/auth/refresh"
+    try:
+        async with httpx.AsyncClient(timeout=2) as ac:
+            await ac.post(url)
+    except Exception:
+        return
 
 
 routes = [
@@ -538,6 +552,7 @@ async def lifespan(app: Starlette):
         task.cancel()
         with suppress(asyncio.CancelledError):
             await task
+        await shutdown_codex_mcp_server()
 
 
 app = Starlette(
@@ -723,7 +738,7 @@ async def ui_index(request: Request) -> HTMLResponse:
     from .db import get_setting as _get_setting
 
     providers = {
-        room: (_get_setting(room, "provider") or os.getenv("PROVIDER", "echo")).lower()
+        room: (_get_setting(room, "provider") or os.getenv("PROVIDER", "codex")).lower()
         for room in rooms
     }
     # metadata for pane headers
@@ -808,33 +823,40 @@ app.add_route("/", ui_index, methods=["GET"])
 app.add_route("/ui/send/{room}", ui_send, methods=["POST"])
 
 
-async def ui_pane(request: Request) -> HTMLResponse:
-    room = request.path_params.get("room", "pm")
+def _pane_context(room: str) -> dict[str, Any]:
     from .db import get_agent as _get_agent
     from .db import get_setting as _get_setting
 
-    provider = (_get_setting(room, "provider") or os.getenv("PROVIDER", "echo")).lower()
+    provider = (
+        _get_setting(room, "provider") or os.getenv("PROVIDER", "codex")
+    ).lower()
     history = {"timeline": _prepare_timeline(recent_timeline(room, limit=100))}
     count = timeline_count(room)
-    a = _get_agent(room)
-    label = a["label"] if a else None
-    agent_kind = a["kind"] if a else ("pm" if room.startswith("pm") else "dev")
-    agent_path = a["path"] if a else None
+    agent = _get_agent(room)
+    label = agent["label"] if agent else None
+    agent_kind = agent["kind"] if agent else ("pm" if room.startswith("pm") else "dev")
+    agent_path = agent["path"] if agent else None
     if (not agent_path) and agent_kind == "dev":
         agent_path = "."
-    return TEMPLATES.TemplateResponse(
-        request,
-        "partials/_pane.html",
-        {
-            "room": room,
-            "provider": provider,
-            "history": history,
-            "count": count,
-            "label": label,
-            "agent_kind": agent_kind,
-            "agent_path": agent_path,
-        },
-    )
+    return {
+        "room": room,
+        "provider": provider,
+        "history": history,
+        "count": count,
+        "label": label,
+        "agent_kind": agent_kind,
+        "agent_path": agent_path,
+    }
+
+
+def _render_pane(request: Request, room: str) -> HTMLResponse:
+    context = _pane_context(room)
+    return TEMPLATES.TemplateResponse(request, "partials/_pane.html", context)
+
+
+async def ui_pane(request: Request) -> HTMLResponse:
+    room = request.path_params.get("room", "pm")
+    return _render_pane(request, room)
 
 
 app.add_route("/ui/pane/{room}", ui_pane, methods=["GET"])
@@ -1114,13 +1136,13 @@ app.add_route("/ui/codex/auth/login", ui_codex_auth_login, methods=["POST"])
 async def ui_set_provider(request: Request) -> HTMLResponse:
     room = request.path_params.get("room", "default")
     form = await request.form()
-    provider = str(form.get("provider", "echo")).lower()
+    provider = str(form.get("provider", "codex")).lower()
     if provider not in {"echo", "openai", "codex"}:
         return HTMLResponse("", status_code=400)
     from .db import set_setting as _set_setting
 
     _set_setting(room, "provider", provider)
-    return HTMLResponse("", status_code=204)
+    return _render_pane(request, room)
 
 
 app.add_route("/ui/provider/{room}", ui_set_provider, methods=["POST"])
@@ -1293,7 +1315,7 @@ async def ui_admin(request: Request) -> HTMLResponse:
 
     counts = {room: timeline_count(room) for room in rooms}
     providers = {
-        room: (_get_setting(room, "provider") or os.getenv("PROVIDER", "echo")).lower()
+        room: (_get_setting(room, "provider") or os.getenv("PROVIDER", "codex")).lower()
         for room in rooms
     }
     # pm settings

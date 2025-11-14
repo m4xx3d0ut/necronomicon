@@ -77,4 +77,4 @@ def get_provider_by_name(name: str) -> Provider:
 
 
 def get_provider() -> Provider:
-    return get_provider_by_name(os.getenv("PROVIDER", "echo").lower())
+    return get_provider_by_name(os.getenv("PROVIDER", "codex").lower())

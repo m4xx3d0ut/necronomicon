@@ -38,8 +38,8 @@ Run Modes
 - Offline Fallbacks: Adapter supports `/open <path>` and `/apply <patch>` without CLI. Real CLI requires the envs above.
 
 Providers
-- Per-room provider selection: Echo (default), OpenAI (API), or Codex (CLI). When a room is set to Codex, regular text is wrapped in `/chat …` and slash commands run verbatim via the adapter using the agent's workspace.
-- Env defaults: `PROVIDER=openai` and `OPENAI_API_KEY` for global default; or choose in the UI per room.
+- Per-room provider selection: Codex (default), Echo, or OpenAI. When a room is set to Codex, regular text is wrapped in `/chat …` and slash commands run verbatim via the adapter using the agent's workspace.
+- Env defaults: `PROVIDER=codex` out of the box; set `PROVIDER=openai` (and `OPENAI_API_KEY`) or `PROVIDER=echo` to change the global default, or just choose per room in the UI.
 
 PM ↔ Dev
 - Only the PM room exists on first launch; use the “+” button in the Agents list to create your DEV agent (pick the repo path you want it to work in).
@@ -80,6 +80,7 @@ Operations
 - Enable Real Apply safely:
   - App: `APPLY_REAL=1`; Adapter: `ADAPTER_ALLOW_REAL_APPLY=1`, set `CODEX_BIN`/`CODEX_API_KEY`.
   - Restrict commands with `ADAPTER_ALLOW_COMMANDS` and/or `ADAPTER_DENY_COMMANDS` (verbs like `/open`, `/apply`). The app-generated `/chat ...` helper is always permitted so Codex provider responses work out of the box.
+  - Local dev shortcut: set `ADAPTER_ALLOW_ALL=1` to bypass the allow/deny lists entirely so you can exercise every slash command without editing the allowlist.
   - Adapter enforces `REPO_ROOT` (plus any paths listed in `CODEX_ALLOWED_ROOTS`) as the only working directories.
 - Health:
   - Adapter badge uses a fast `GET /codex/version` probe; see header chips.
@@ -91,5 +92,8 @@ Operations
 - Codex adapter tuning:
   - `REPO_ROOT` must be the absolute project root so PM workspaces and DEV paths stay inside the allowed sandbox; `make dev` exports it automatically, but set it manually if you run `npm run dev` yourself.
   - `CODEX_FLAGS` (default `--search --full-auto`) prepends CLI flags, `CODEX_ALLOWED_ROOTS` whitelists extra repos, and `CODEX_TOKEN_PATH` lets the adapter pick up a host token automatically.
+  - The adapter also reads `~/.codex/auth.json` (override via `CODEX_AUTH_JSON`) and injects any stored API/access tokens into `CODEX_API_KEY`/`CODEX_AUTH_TOKEN`, so a normal `codex auth login` session is enough for CLI calls.
   - When a pane’s provider is set to Codex you’ll see a **Codex Auth** button; it runs `codex auth login` on the host and streams the flow back into that pane so you can copy the magic link/code without leaving the UI.
   - Headless Codex login: set `BROWSER=/bin/true` (or another no-op command) on the host so `codex auth login` only streams the magic link to the pane without spawning a local browser window.
+- Codex MCP/Agents SDK (experimental): set `FEATURE_CODEX_MCP=1` and configure the `CODEX_MCP_*` env vars if you want the backend to launch `codex mcp` as an MCP server and stream via the OpenAI Agents SDK instead of the legacy Node adapter. Sandbox/edit/network permissions are injected via a generated Codex config (base64 TOML), so you don’t have to guess CLI flags; see `config/.env.example` for knobs that match the [Edit + Network permissions](https://developers.openai.com/codex/sdk/?utm_source=openai#sandbox) guidance. When running this mode we read the host’s `~/.codex/auth.json` (or `CODEX_AUTH_JSON`) to hydrate `OPENAI_API_KEY`, so the same `codex auth login` session powers both the CLI and the SDK without copying keys around.
+  - Important: the stored `access_token` that `codex auth login` creates is **not** enough for the Agents SDK. Run `codex auth login --api-key sk-...` (or set `OPENAI_API_KEY`) once so the key is written to `auth.json`; afterward the backend will pick it up automatically.

@@ -3,7 +3,7 @@ import json
 import httpx
 import pytest
 
-from server.codex_client import CodexClient
+from server.codex_client import CodexClient, get_codex_client
 
 
 @pytest.mark.anyio("asyncio")
@@ -52,3 +52,21 @@ async def test_codex_client_start_task_posts_payload():
     assert tid == "abc"
     assert recorded["json"]["room"] == "dev"
     assert recorded["json"]["path"] == "/tmp/dev"
+
+
+def test_get_codex_client_feature_flag(monkeypatch):
+    from server import codex_client as cc
+
+    cc._codex_singleton = None
+    cc._codex_mode = None
+    monkeypatch.setenv("FEATURE_CODEX_MCP", "0")
+    client = get_codex_client()
+    assert isinstance(client, CodexClient)
+
+    cc._codex_singleton = None
+    cc._codex_mode = None
+    monkeypatch.setenv("FEATURE_CODEX_MCP", "1")
+    from server.codex_sdk import CodexMCPClient
+
+    client = get_codex_client()
+    assert isinstance(client, CodexMCPClient)

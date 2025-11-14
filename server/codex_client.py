@@ -1,5 +1,7 @@
 from __future__ import annotations
 
+import asyncio
+import inspect
 import json
 import os
 from typing import AsyncIterator, Optional
@@ -47,11 +49,49 @@ class CodexClient:
                 # ignore other SSE fields for MVP
 
 
-_codex_singleton: Optional[CodexClient] = None
+class CodexClientType:
+    async def start_task(
+        self, command: str, room: str, path: Optional[str] = None
+    ) -> str:  # pragma: no cover - interface
+        raise NotImplementedError
+
+    async def stream_events(
+        self, task_id: str
+    ) -> AsyncIterator[dict]:  # pragma: no cover - interface
+        raise NotImplementedError
+
+    async def aclose(self) -> None:  # pragma: no cover - default no-op
+        return None
 
 
-def get_codex_client() -> CodexClient:
-    global _codex_singleton
-    if _codex_singleton is None:
-        _codex_singleton = CodexClient()
+_codex_singleton: Optional[CodexClientType] = None
+_codex_mode: Optional[str] = None
+
+
+def _feature_codex_mcp_enabled() -> bool:
+    return os.getenv("FEATURE_CODEX_MCP", "0").strip() in {"1", "true", "on"}
+
+
+def get_codex_client() -> CodexClientType:
+    global _codex_singleton, _codex_mode
+    use_mcp = _feature_codex_mcp_enabled()
+    desired = "mcp" if use_mcp else "legacy"
+    if _codex_singleton is None or _codex_mode != desired:
+        if _codex_singleton is not None:
+            # best-effort cleanup of the previous implementation
+            maybe = _codex_singleton.aclose()
+            if inspect.isawaitable(maybe):
+                try:
+                    loop = asyncio.get_running_loop()
+                except RuntimeError:
+                    asyncio.run(maybe)
+                else:
+                    loop.create_task(maybe)  # type: ignore[arg-type]
+        if use_mcp:
+            from .codex_sdk import CodexMCPClient
+
+            _codex_singleton = CodexMCPClient()
+        else:
+            _codex_singleton = CodexClient()
+        _codex_mode = desired
     return _codex_singleton

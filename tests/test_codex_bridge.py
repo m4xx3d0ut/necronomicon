@@ -25,10 +25,14 @@ async def test_slash_command_uses_codex_adapter(monkeypatch):
                 await asyncio.sleep(0)
                 yield evt
 
+        async def aclose(self) -> None:
+            return None
+
     # Inject singleton
     from server import codex_client as cc
 
     cc._codex_singleton = DummyClient()  # type: ignore
+    cc._codex_mode = "legacy"
 
     transport = httpx.ASGITransport(app=app)
     async with httpx.AsyncClient(

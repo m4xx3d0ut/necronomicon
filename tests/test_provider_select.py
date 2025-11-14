@@ -12,7 +12,8 @@ async def test_set_provider_saves_setting():
         transport=transport, base_url="http://testserver"
     ) as ac:
         r = await ac.post("/ui/provider/dev", data={"provider": "openai"})
-        assert r.status_code == 204
+        assert r.status_code == 200
+        assert "pane" in r.text.lower()
     assert dbmod.get_setting("dev", "provider") == "openai"
 
 
@@ -25,5 +26,5 @@ async def test_set_provider_codex(monkeypatch):
         transport=transport, base_url="http://testserver"
     ) as ac:
         r = await ac.post(f"/ui/provider/{room}", data={"provider": "codex"})
-        assert r.status_code == 204
+        assert r.status_code == 200
     assert dbmod.get_setting(room, "provider") == "codex"
