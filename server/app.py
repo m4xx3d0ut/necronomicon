@@ -267,19 +267,28 @@ async def _enqueue_message(
                     },
                 )
 
-    if message.strip().startswith("/"):
+    from .db import get_setting as _get_setting
+
+    pname = (_get_setting(room, "provider") or os.getenv("PROVIDER", "echo")).lower()
+    cleaned = message.strip()
+    use_codex = cleaned.startswith("/") or pname == "codex"
+    if use_codex:
         client = get_codex_client()
         from .db import get_agent as _get_agent
 
         agent = _get_agent(room)
         agent_path = _resolve_agent_path(agent["path"]) if agent else None
+        if cleaned.startswith("/"):
+            command = message
+        else:
+            command = f"/chat {message}".strip() if message else "/chat"
 
         async def _run_codex() -> None:
             try:
                 try:
-                    task_id = await client.start_task(message, room, path=agent_path)
+                    task_id = await client.start_task(command, room, path=agent_path)
                 except TypeError:  # backwards compat for tests' dummy client
-                    task_id = await client.start_task(message, room)
+                    task_id = await client.start_task(command, room)
                 async for evt in client.stream_events(task_id):
                     if evt.get("type") in {"token", "done", "error", "log", "patch"}:
                         await _publish_event(room, evt)
@@ -290,12 +299,6 @@ async def _enqueue_message(
 
         asyncio.create_task(_run_codex())
     else:
-        # pick room-specific provider (fallback to env default)
-        from .db import get_setting as _get_setting
-
-        pname = (
-            _get_setting(room, "provider") or os.getenv("PROVIDER", "echo")
-        ).lower()
         provider = get_provider_by_name(pname)
 
         async def _run_echo() -> None:
@@ -878,7 +881,7 @@ async def ui_set_provider(request: Request) -> HTMLResponse:
     room = request.path_params.get("room", "default")
     form = await request.form()
     provider = str(form.get("provider", "echo")).lower()
-    if provider not in {"echo", "openai"}:
+    if provider not in {"echo", "openai", "codex"}:
         return HTMLResponse("", status_code=400)
     from .db import set_setting as _set_setting
 

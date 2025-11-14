@@ -35,7 +35,7 @@ echo "[dev] starting codex-adapter: npm run dev"
   if [[ ! -d node_modules ]]; then
     npm install --no-fund --no-audit --silent
   fi
-  npm run dev
+  REPO_ROOT="$ROOT_DIR" npm run dev
 ) &
 ADAPT_PID=$!
 

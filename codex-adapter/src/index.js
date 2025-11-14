@@ -1,13 +1,66 @@
 import http from 'node:http';
 import { spawn } from 'node:child_process';
 import fs from 'node:fs/promises';
+import fsSync from 'node:fs';
 import path from 'node:path';
 import { randomUUID } from 'node:crypto';
-import { EOL } from 'node:os';
+import { EOL, homedir } from 'node:os';
 
 const PORT = process.env.PORT || 8787;
 const REPO_ROOT = process.env.REPO_ROOT || process.cwd();
+const RESOLVED_ROOT = path.resolve(REPO_ROOT);
 const CODEX_BIN = process.env.CODEX_BIN || 'codex';
+const DEFAULT_FLAGS = (process.env.CODEX_FLAGS || '--search --full-auto').trim();
+const CODEX_PRE_ARGS = DEFAULT_FLAGS ? DEFAULT_FLAGS.split(/\s+/).filter(Boolean) : [];
+const EXTRA_ROOTS = (process.env.CODEX_ALLOWED_ROOTS || '')
+  .split(',')
+  .map((entry) => entry.trim())
+  .filter(Boolean)
+  .map((entry) => path.resolve(entry));
+const ALLOWED_ROOTS = new Set([RESOLVED_ROOT, ...EXTRA_ROOTS]);
+const HOME_DIR = typeof homedir === 'function' ? homedir() : (process.env.HOME || '');
+const DEFAULT_TOKEN_PATH = process.env.CODEX_TOKEN_PATH || (HOME_DIR ? path.join(HOME_DIR, '.config/codex/token') : '');
+const ALWAYS_ALLOWED_COMMANDS = ['/chat'];
+let cachedHostToken;
+
+function isWithinAllowedRoots(target) {
+  for (const root of ALLOWED_ROOTS) {
+    const rel = path.relative(root, target);
+    if (!rel.startsWith('..') && !path.isAbsolute(rel)) return true;
+  }
+  return false;
+}
+
+function resolveWorkdir(cwd) {
+  if (!cwd) return RESOLVED_ROOT;
+  const candidate = path.isAbsolute(cwd)
+    ? path.resolve(cwd)
+    : path.resolve(RESOLVED_ROOT, cwd);
+  return isWithinAllowedRoots(candidate) ? candidate : RESOLVED_ROOT;
+}
+
+function ensureHostToken(env) {
+  if (env.CODEX_API_KEY && env.CODEX_AUTH_TOKEN) return;
+  const token = getHostToken();
+  if (!token) return;
+  if (!env.CODEX_API_KEY) env.CODEX_API_KEY = token;
+  if (!env.CODEX_AUTH_TOKEN) env.CODEX_AUTH_TOKEN = token;
+}
+
+function getHostToken() {
+  if (cachedHostToken !== undefined) return cachedHostToken;
+  if (!DEFAULT_TOKEN_PATH) {
+    cachedHostToken = null;
+    return cachedHostToken;
+  }
+  try {
+    const text = fsSync.readFileSync(DEFAULT_TOKEN_PATH, 'utf8').trim();
+    cachedHostToken = text || null;
+  } catch {
+    cachedHostToken = null;
+  }
+  return cachedHostToken;
+}
 
 function json(res, status, data) {
   const body = JSON.stringify(data);
@@ -27,25 +80,35 @@ class TaskManager {
     this.tasks = new Map(); // id -> { buffer: [], resubscribers: Set }
   }
 
-  create({ command /*, cwd */ }) {
+  create({ command, cwd }) {
     const id = randomUUID();
     const buffer = [];
     const subscribers = new Set();
     const task = { id, buffer, subscribers, proc: null };
     this.tasks.set(id, task);
 
-    const workdir = REPO_ROOT; // ignore client-supplied cwd to enforce repo root
+    const requestedWorkdir = cwd
+      ? (path.isAbsolute(cwd) ? path.resolve(cwd) : path.resolve(RESOLVED_ROOT, cwd))
+      : null;
+    const workdir = resolveWorkdir(cwd);
+    const resolvedWorkdir = path.resolve(workdir);
+    try { fsSync.mkdirSync(resolvedWorkdir, { recursive: true }); } catch {}
     const push = (evt) => {
       buffer.push(evt);
       for (const fn of subscribers) fn(evt);
     };
 
+    if (requestedWorkdir && requestedWorkdir !== resolvedWorkdir) {
+      push({ type: 'log', text: `workdir sanitized to ${resolvedWorkdir}` });
+    }
+
     // Offline fallback: /open <path> reads a file and streams chunks as tokens
     if (command.startsWith('/open ')) {
       const target = command.slice(6).trim();
-      const abs = path.resolve(workdir, target);
-      if (!abs.startsWith(path.resolve(workdir))) {
-        push({ type: 'error', message: 'path escapes repo root' });
+      const abs = path.resolve(resolvedWorkdir, target);
+      const within = abs === resolvedWorkdir || abs.startsWith(`${resolvedWorkdir}${path.sep}`);
+      if (!within) {
+        push({ type: 'error', message: 'path escapes workdir' });
         push({ type: 'done' });
         return id;
       }
@@ -92,11 +155,10 @@ class TaskManager {
     }
 
     // Default: try Codex CLI
-    const argv = ['exec', '--json', command];
+    const argv = [...CODEX_PRE_ARGS, 'exec', '--json', command];
     const env = { ...process.env };
-    // pass through API key if provided
-    if (process.env.CODEX_API_KEY) env.CODEX_API_KEY = process.env.CODEX_API_KEY;
-    const proc = spawn(CODEX_BIN, argv, { cwd: workdir, env });
+    ensureHostToken(env);
+    const proc = spawn(CODEX_BIN, argv, { cwd: resolvedWorkdir, env });
     task.proc = proc;
 
     proc.stdout.setEncoding('utf8');
@@ -210,7 +272,10 @@ const server = http.createServer((req, res) => {
     req.on('end', () => {
       const body = buf ? JSON.parse(buf) : {};
       const command = String(body.command || '').trim();
-      const cwd = ''; // ignored for safety
+      const candidateCwd = typeof body.cwd === 'string' && body.cwd.trim()
+        ? body.cwd.trim()
+        : (typeof body.path === 'string' ? String(body.path).trim() : '');
+      const cwd = candidateCwd || '';
       if (!command) return json(res, 422, { error: 'command required' });
       if (!command.startsWith('/')) return json(res, 422, { error: 'command must start with /' });
       const verb = command.split(/\s+/, 1)[0];
@@ -218,8 +283,11 @@ const server = http.createServer((req, res) => {
         .split(',').map(s => s.trim()).filter(Boolean);
       const deny = (process.env.ADAPTER_DENY_COMMANDS || '')
         .split(',').map(s => s.trim()).filter(Boolean);
-      if ((allow.length && !allow.includes(verb)) || (deny.length && deny.includes(verb))) {
-        return json(res, 403, { error: `command not allowed: ${verb}` });
+      const allowlisted = ALWAYS_ALLOWED_COMMANDS.includes(verb);
+      if (!allowlisted) {
+        if ((allow.length && !allow.includes(verb)) || (deny.length && deny.includes(verb))) {
+          return json(res, 403, { error: `command not allowed: ${verb}` });
+        }
       }
       const id = tasks.create({ command, cwd });
       json(res, 200, { id });

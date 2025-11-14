@@ -56,6 +56,13 @@ kill:
 reset-db:
 	rm -f var/data.db
 	rm -f agents/transcripts/*.jsonl
+	@if [ "$${PM_WORKDIRS_PRUNE_ON_RESET:-1}" != "0" ]; then \
+		target="$${PM_WORKDIRS:-local_pm_workdirs}"; \
+		if [ -n "$$target" ]; then rm -rf "$$target"; fi; \
+		echo "PM workdirs cleared ($$target)"; \
+	else \
+		echo "PM workdirs preserved (PM_WORKDIRS_PRUNE_ON_RESET=0)"; \
+	fi
 	@echo "Database and transcripts cleared. Restart the app to re-seed the default PM agent."
 
 compose-up:

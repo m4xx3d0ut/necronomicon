@@ -6,10 +6,25 @@ from datetime import datetime, timezone
 from pathlib import Path
 from typing import List, Optional
 
-DB_PATH = Path(os.getenv("DB_PATH", "var/data.db"))
+from .workspaces import ensure_pm_workspace
+
+DB_PATH = Path(os.getenv("DB_PATH", "var/data.db")).resolve()
 DB_PATH.parent.mkdir(parents=True, exist_ok=True)
 
 _conn: Optional[sqlite3.Connection] = None
+
+
+def set_db_path(path: str | Path) -> None:
+    global DB_PATH, _conn
+    new_path = Path(path).resolve()
+    new_path.parent.mkdir(parents=True, exist_ok=True)
+    if _conn is not None:
+        try:
+            _conn.close()
+        except Exception:
+            pass
+        _conn = None
+    DB_PATH = new_path
 
 
 def _get_conn() -> sqlite3.Connection:
@@ -112,13 +127,31 @@ def ensure_default_agents() -> None:
     """Ensure baseline PM agent exists; Dev must be user-created."""
     cx = _get_conn()
     ts = now_iso()
-    cx.execute(
-        (
-            "INSERT OR IGNORE INTO agents(room,kind,label,path,created_ts) "
-            "VALUES(?,?,?,?,?)"
-        ),
-        ("pm", "pm", "PM Agent", None, ts),
-    )
+    cur = cx.execute("SELECT path FROM agents WHERE room=?", ("pm",))
+    row = cur.fetchone()
+    if row is None:
+        path_value = ensure_pm_workspace("pm", "PM Agent")
+        cx.execute(
+            (
+                "INSERT INTO agents(room,kind,label,path,created_ts) "
+                "VALUES(?,?,?,?,?)"
+            ),
+            ("pm", "pm", "PM Agent", path_value, ts),
+        )
+    else:
+        existing_path = row["path"]
+        if existing_path:
+            try:
+                normalized = ensure_pm_workspace("pm", "PM Agent", existing_path)
+            except ValueError:
+                normalized = ensure_pm_workspace("pm", "PM Agent")
+        else:
+            normalized = ensure_pm_workspace("pm", "PM Agent")
+        if existing_path != normalized:
+            cx.execute(
+                "UPDATE agents SET path=? WHERE room=?",
+                (normalized, "pm"),
+            )
     cx.commit()
 
 
@@ -173,8 +206,7 @@ def add_agent(
     path: str | None = None,
 ) -> str:
     kind = kind if kind in {"pm", "dev"} else "dev"
-    if kind == "dev":
-        path = (path or ".").strip() or "."
+    requested_path = path
     if not room:
         room = next_dev_room() if kind == "dev" else "pm"
         if _room_exists(room):
@@ -183,11 +215,15 @@ def add_agent(
             while _room_exists(f"{room}{j}"):
                 j += 1
             room = f"{room}{j}"
+    if kind == "dev":
+        final_path = (requested_path or ".").strip() or "."
+    else:
+        final_path = ensure_pm_workspace(room, label, requested_path)
     ts = now_iso()
     cx = _get_conn()
     cx.execute(
         "INSERT INTO agents(room,kind,label,path,created_ts) VALUES(?,?,?,?,?)",
-        (room, kind, label, path, ts),
+        (room, kind, label, final_path, ts),
     )
     cx.commit()
     return room

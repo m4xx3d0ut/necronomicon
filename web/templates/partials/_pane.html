@@ -10,6 +10,7 @@
       <select name="provider" class="icon-btn" onchange="this.form.requestSubmit()">
         <option value="echo" {% if provider=='echo' %}selected{% endif %}>Echo</option>
         <option value="openai" {% if provider=='openai' %}selected{% endif %}>OpenAI</option>
+        <option value="codex" {% if provider=='codex' %}selected{% endif %}>Codex</option>
       </select>
     </form>
     <div style="color:#8f8f8f; font-size:12px;">Room: {{ room }}{% if label %} • {{ label }}{% endif %}</div>

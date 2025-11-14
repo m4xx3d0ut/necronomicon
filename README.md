@@ -22,6 +22,7 @@ Make Targets
 - make lint — run Ruff checks
 - make hooks — run pre-commit across repo
 - make compose-up / make compose-down — Docker compose
+- tools/run_precommit.sh — convenience wrapper that sets PRE_COMMIT_HOME inside the repo before running all hooks (useful on hosts where ~/.cache is read-only).
 - make reset-db — delete `var/data.db` and any stored transcripts; restarts will re-create the default PM agent
 
 PM Orchestrator (Markdown → Tasks → Dev)
@@ -37,7 +38,7 @@ Run Modes
 - Offline Fallbacks: Adapter supports `/open <path>` and `/apply <patch>` without CLI. Real CLI requires the envs above.
 
 Providers
-- Per-room provider selection: Echo (default) or OpenAI.
+- Per-room provider selection: Echo (default), OpenAI (API), or Codex (CLI). When a room is set to Codex, regular text is wrapped in `/chat …` and slash commands run verbatim via the adapter using the agent's workspace.
 - Env defaults: `PROVIDER=openai` and `OPENAI_API_KEY` for global default; or choose in the UI per room.
 
 PM ↔ Dev
@@ -45,6 +46,11 @@ PM ↔ Dev
 - In the PM pane, click “Send to Dev” or type `/to-dev …` to forward a message to the Dev room. Optionally set `PM_AGENT_MODE=openai` to rewrite PM text into a developer instruction.
 - In the Files sidebar, right-click any file and use “Send to PM/DEV” to attach the snippet to whichever pane is active. Attachments show up as chips next to the composer, can be stacked, and the file contents ride along with your next message without bloating chat history.
  - Strict ack: Dev should include `[task:N] done` when a step is complete (the PM reminder is sent with each dispatch).
+
+PM Workspaces
+- Every PM agent gets a dedicated git-initialized workspace under `PM_WORKDIRS` (defaults to `local_pm_workdirs/`). The default PM lives in `local_pm_workdirs/default`; new rooms receive `<room>-<timestamp>` folders so the Codex CLI always runs from their sandbox.
+- `make reset-db` also prunes these directories unless `PM_WORKDIRS_PRUNE_ON_RESET=0`. Keep them around for audit trails by setting that env var to zero.
+- Codex commands always execute from the agent's workspace (PM) or the DEV path chosen when adding the agent, so slash commands are scoped safely.
 
 Security
 - Optional basic auth via `BASIC_AUTH_USER/PASS`. A simple login form sets a session cookie.
@@ -73,10 +79,15 @@ Folder Map
 Operations
 - Enable Real Apply safely:
   - App: `APPLY_REAL=1`; Adapter: `ADAPTER_ALLOW_REAL_APPLY=1`, set `CODEX_BIN`/`CODEX_API_KEY`.
-  - Restrict commands with `ADAPTER_ALLOW_COMMANDS` and/or `ADAPTER_DENY_COMMANDS` (verbs like `/open`, `/apply`).
-  - Adapter enforces `REPO_ROOT` as the only working directory.
+  - Restrict commands with `ADAPTER_ALLOW_COMMANDS` and/or `ADAPTER_DENY_COMMANDS` (verbs like `/open`, `/apply`). The app-generated `/chat ...` helper is always permitted so Codex provider responses work out of the box.
+  - Adapter enforces `REPO_ROOT` (plus any paths listed in `CODEX_ALLOWED_ROOTS`) as the only working directories.
 - Health:
   - Adapter badge uses a fast `GET /codex/version` probe; see header chips.
   - App health: `GET /health`.
 - Auth:
   - Set `BASIC_AUTH_USER`/`BASIC_AUTH_PASS` and use `/login` for a cookie session.
+- PM workspaces & reset:
+  - `PM_WORKDIRS` defines the PM sandbox root; `PM_WORKDIRS_PRUNE_ON_RESET=0` preserves workdirs when running `make reset-db`.
+- Codex adapter tuning:
+  - `REPO_ROOT` must be the absolute project root so PM workspaces and DEV paths stay inside the allowed sandbox; `make dev` exports it automatically, but set it manually if you run `npm run dev` yourself.
+  - `CODEX_FLAGS` (default `--search --full-auto`) prepends CLI flags, `CODEX_ALLOWED_ROOTS` whitelists extra repos, and `CODEX_TOKEN_PATH` lets the adapter pick up a host token automatically.

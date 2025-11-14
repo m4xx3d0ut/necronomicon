@@ -23,6 +23,7 @@ class CodexClient:
         payload = {"command": command, "room": room}
         if path:
             payload["path"] = path
+            payload["cwd"] = path
         resp = await self._client.post("/codex/tasks", json=payload)
         resp.raise_for_status()
         data = resp.json()
