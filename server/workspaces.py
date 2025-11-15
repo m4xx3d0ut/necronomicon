@@ -34,6 +34,12 @@ def _slugify(value: str) -> str:
     return text[:64] or "pm"
 
 
+def slugify_workspace_name(value: str) -> str:
+    """Public helper for generating filesystem-safe workspace names."""
+
+    return _slugify(value)
+
+
 def _ensure_git_repo(path: Path) -> None:
     git_dir = path / ".git"
     if git_dir.exists():
@@ -82,8 +88,52 @@ def ensure_pm_workspace(
         if room == "pm":
             folder = "default"
         else:
-            folder = f"{_slugify(label or room)}-{timestamp}"
+            folder = f"{slugify_workspace_name(label or room)}-{timestamp}"
         path = (root / folder).resolve()
         path.mkdir(parents=True, exist_ok=True)
     _ensure_git_repo(path)
     return str(path)
+
+
+def link_repo_into_workspace(
+    workspace: Path | str,
+    repo_root: Path | str,
+    alias: Optional[str] = None,
+) -> Path:
+    """Expose `repo_root` inside `workspace` via a deterministic symlink."""
+
+    workspace_path = Path(workspace).expanduser().resolve()
+    repo_path = Path(repo_root).expanduser().resolve()
+    repos_dir = workspace_path / "repos"
+    repos_dir.mkdir(parents=True, exist_ok=True)
+    base_alias = slugify_workspace_name(alias or repo_path.name or "repo")
+    if not base_alias:
+        base_alias = "repo"
+
+    def _points_to_target(candidate: Path) -> bool:
+        try:
+            return candidate.resolve() == repo_path
+        except FileNotFoundError:
+            return False
+
+    candidate = repos_dir / base_alias
+    suffix = 2
+    while candidate.exists() and not _points_to_target(candidate):
+        if candidate.is_symlink() or candidate.is_file():
+            try:
+                candidate.unlink()
+            except OSError:
+                pass
+            break
+        if candidate.is_dir():
+            try:
+                next(candidate.iterdir())
+            except StopIteration:
+                candidate.rmdir()
+                break
+        candidate = repos_dir / f"{base_alias}-{suffix}"
+        suffix += 1
+
+    if not candidate.exists():
+        candidate.symlink_to(repo_path, target_is_directory=True)
+    return candidate

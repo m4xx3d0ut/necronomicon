@@ -229,6 +229,12 @@ def add_agent(
     return room
 
 
+def update_agent_path(room: str, path: str) -> None:
+    cx = _get_conn()
+    cx.execute("UPDATE agents SET path=? WHERE room=?", (path, room))
+    cx.commit()
+
+
 def add_message(
     room: str, role: str, message: str, context: Optional[str] = None
 ) -> None:

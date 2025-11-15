@@ -2,9 +2,10 @@ from __future__ import annotations
 
 import json
 import os
+import time
 from dataclasses import dataclass
 from pathlib import Path
-from typing import List, Tuple
+from typing import Any, Dict, List, Tuple
 
 REPO_ROOT = Path.cwd().resolve()
 REPO_CONFIG_PATH = Path(os.getenv("FILES_REPO_CONFIG", "config/repos.json"))
@@ -72,9 +73,39 @@ def _load_repo_choices() -> List[RepoChoice]:
 _REPO_CHOICES = _load_repo_choices()
 _ALLOWED_ROOTS = {choice.base for choice in _REPO_CHOICES}
 
+FILE_INDEX_MAX_FILES = int(os.getenv("FILE_INDEX_MAX_FILES", "4000"))
+FILE_INDEX_TTL_SECONDS = int(os.getenv("FILE_INDEX_TTL_SECONDS", "30"))
+_INDEX_EXCLUDE_DIRS = {
+    ".git",
+    ".hg",
+    ".svn",
+    ".direnv",
+    ".venv",
+    "venv",
+    "node_modules",
+    "__pycache__",
+    ".mypy_cache",
+    ".pytest_cache",
+    ".ruff_cache",
+    "dist",
+    "build",
+}
+_repo_index_cache: Dict[Path, Dict[str, Any]] = {}
+
 
 def get_repo_choices() -> List[dict[str, str]]:
     return [{"label": choice.label, "value": choice.value} for choice in _REPO_CHOICES]
+
+
+def get_repo_choice_for_value(value: str | Path) -> RepoChoice | None:
+    try:
+        resolved = Path(value).expanduser().resolve()
+    except Exception:
+        return None
+    for choice in _REPO_CHOICES:
+        if resolved == choice.base:
+            return choice
+    return None
 
 
 def _root_for(path: Path) -> Path | None:
@@ -100,6 +131,48 @@ def display_repo_path(value: str | Path) -> str:
     if not rel_str or rel_str == ".":
         return "."
     return rel_str
+
+
+def _should_skip_dir(name: str) -> bool:
+    return name.lower() in _INDEX_EXCLUDE_DIRS
+
+
+def _scan_repo_files(base: Path) -> tuple[list[str], int, bool]:
+    limit = FILE_INDEX_MAX_FILES if FILE_INDEX_MAX_FILES > 0 else None
+    files: list[str] = []
+    truncated = False
+    for root, dirs, filenames in os.walk(base):
+        rel_root = Path(root).relative_to(base) if root != str(base) else Path(".")
+        dirs[:] = sorted([d for d in dirs if not _should_skip_dir(d)])
+        filenames = sorted(filenames)
+        for fname in filenames:
+            if limit is not None and len(files) >= limit:
+                truncated = True
+                break
+            rel_path = (rel_root / fname) if rel_root != Path(".") else Path(fname)
+            files.append(rel_path.as_posix())
+        if truncated:
+            break
+    return files, len(files), truncated
+
+
+def get_repo_index(
+    base: str | Path, *, force: bool = False
+) -> tuple[list[str], int, bool]:
+    resolved = Path(base).expanduser().resolve()
+    cache = _repo_index_cache.get(resolved)
+    ttl = max(0, FILE_INDEX_TTL_SECONDS)
+    if cache and not force:
+        if ttl == 0 or (time.time() - cache.get("ts", 0)) <= ttl:
+            return cache["files"], cache["total"], cache["truncated"]
+    files, total, truncated = _scan_repo_files(resolved)
+    _repo_index_cache[resolved] = {
+        "files": files,
+        "total": total,
+        "truncated": truncated,
+        "ts": time.time(),
+    }
+    return files, total, truncated
 
 
 def _is_within(path: Path, base: Path) -> bool:

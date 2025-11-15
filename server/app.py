@@ -3,6 +3,7 @@ from __future__ import annotations
 import asyncio
 import base64
 import json
+import logging
 import mimetypes
 import os
 import shlex
@@ -35,10 +36,13 @@ from .db import (
     recent_timeline,
     timeline_chunk,
     timeline_count,
+    update_agent_path,
 )
 from .fs import (
     display_repo_path,
+    get_repo_choice_for_value,
     get_repo_choices,
+    get_repo_index,
     list_tree,
     read_snippet,
     safe_path,
@@ -47,13 +51,21 @@ from .pm_agent import PMAgent
 from .pm_orchestrator import final_summary as pm_final_summary
 from .pm_orchestrator import next_and_dispatch as pm_next_and_dispatch
 from .providers import get_provider_by_name
-from .workspaces import get_pm_root
+from .workspaces import (
+    ensure_pm_workspace,
+    get_pm_root,
+    link_repo_into_workspace,
+    slugify_workspace_name,
+)
 
 TRANSCRIPTS_DIR = Path("agents/transcripts")
 TRANSCRIPTS_DIR.mkdir(parents=True, exist_ok=True)
 init_db()
 ensure_default_agents()
 ensure_dev_paths(os.getenv("DEFAULT_DEV_CWD", "."))
+
+
+logger = logging.getLogger(__name__)
 
 
 def _ensure_codex_home() -> None:
@@ -152,6 +164,41 @@ def _resolve_agent_path(raw: str | None) -> str | None:
         return str(safe_path(raw))
     except Exception:
         return raw
+
+
+def _pm_workspace_for_room(room: str) -> Path | None:
+    from .db import get_agent as _get_agent
+
+    agent = _get_agent(room)
+    if not agent:
+        return None
+    kind = agent["kind"] or ("pm" if room.startswith("pm") else "dev")
+    if kind != "pm":
+        return None
+    workspace = agent["path"]
+    if not workspace:
+        workspace = ensure_pm_workspace(room, agent["label"])
+        update_agent_path(room, workspace)
+    try:
+        return Path(workspace).expanduser().resolve()
+    except Exception:
+        return Path(workspace)
+
+
+def _ensure_pm_repo_link(
+    room: str, repo_root: Path, alias_hint: str | None = None
+) -> tuple[Path | None, str | None]:
+    workspace = _pm_workspace_for_room(room)
+    if not workspace:
+        return None, None
+    try:
+        mount = link_repo_into_workspace(workspace, repo_root, alias_hint)
+        return mount, None
+    except Exception as exc:
+        logger.warning(
+            "failed to link repo %s into workspace %s: %s", repo_root, workspace, exc
+        )
+        return None, str(exc)
 
 
 async def health(request: Request) -> JSONResponse:
@@ -1295,8 +1342,37 @@ async def ui_snippet(request: Request) -> JSONResponse:
     return JSONResponse(payload)
 
 
+async def ui_files_index(request: Request) -> JSONResponse:
+    base = request.query_params.get("base") or "."
+    room = (request.query_params.get("room") or "pm").strip() or "pm"
+    try:
+        resolved = safe_path(base)
+    except Exception as exc:
+        return JSONResponse({"error": str(exc)}, status_code=400)
+    files, total, truncated = get_repo_index(resolved)
+    choice = get_repo_choice_for_value(resolved)
+    label = choice.label if choice else (resolved.name or str(resolved))
+    alias_source = label or resolved.name or "repo"
+    alias = slugify_workspace_name(alias_source)
+    mount_path, mount_error = _ensure_pm_repo_link(room, resolved, alias)
+    payload = {
+        "base": str(resolved),
+        "room": room,
+        "label": label,
+        "alias": alias,
+        "files": files,
+        "total": total,
+        "truncated": truncated,
+        "mount_path": str(mount_path) if mount_path else None,
+    }
+    if mount_error:
+        payload["mount_error"] = mount_error
+    return JSONResponse(payload)
+
+
 app.add_route("/ui/tree", ui_tree, methods=["GET"])
 app.add_route("/ui/snippet", ui_snippet, methods=["GET"])
+app.add_route("/ui/files/index", ui_files_index, methods=["GET"])
 
 
 async def preview_stream(request: Request) -> StreamingResponse:

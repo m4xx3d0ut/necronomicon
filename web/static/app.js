@@ -76,6 +76,82 @@ function setStoredFilesBase(value){
 
 window.currentFilesBase = window.currentFilesBase || getStoredFilesBase();
 
+const FILE_INDEX_TTL_MS = 60_000;
+const __fileIndexCache = new Map();
+const __fileIndexPending = new Map();
+let __fileIndexErrorKey = null;
+let __fileIndexMountErrorKey = null;
+
+function normalizeFilesBase(value) {
+  const raw = (value || '.').trim();
+  return raw || '.';
+}
+
+function buildFilesIndexKey(base, room) {
+  return `${room || 'pm'}::${normalizeFilesBase(base)}`;
+}
+
+function getCachedFilesIndex(base, room) {
+  const key = buildFilesIndexKey(base, room);
+  const cached = __fileIndexCache.get(key);
+  if (!cached) return null;
+  if (FILE_INDEX_TTL_MS > 0 && (Date.now() - cached.fetchedAt) > FILE_INDEX_TTL_MS) {
+    __fileIndexCache.delete(key);
+    return null;
+  }
+  return cached;
+}
+
+function requestFilesIndex(base, room, options = {}) {
+  const normalizedBase = normalizeFilesBase(base);
+  const key = buildFilesIndexKey(normalizedBase, room);
+  if (!options.force) {
+    const cached = getCachedFilesIndex(normalizedBase, room);
+    if (cached) return Promise.resolve(cached);
+  }
+  if (__fileIndexPending.has(key)) return __fileIndexPending.get(key);
+  const params = new URLSearchParams({ base: normalizedBase, room: room || 'pm' });
+  const pending = fetch(`/ui/files/index?${params.toString()}`)
+    .then((resp) => {
+      if (!resp.ok) throw new Error(`HTTP ${resp.status}`);
+      return resp.json();
+    })
+    .then((data) => {
+      const payload = {
+        ...data,
+        base: data.base || normalizedBase,
+        room: data.room || room || 'pm',
+        fetchedAt: Date.now(),
+      };
+      __fileIndexCache.set(key, payload);
+      __fileIndexErrorKey = null;
+      if (payload.mount_error && __fileIndexMountErrorKey !== key) {
+        __fileIndexMountErrorKey = key;
+        showToast('PM workspace could not access the selected repo. Files may need attachments.');
+      }
+      document.dispatchEvent(new CustomEvent('files:index-loaded', { detail: payload }));
+      return payload;
+    })
+    .catch((err) => {
+      if (__fileIndexErrorKey !== key) {
+        __fileIndexErrorKey = key;
+        console.error('files index fetch failed', err);
+        showToast('Unable to load file list for the selected repo.');
+      }
+      throw err;
+    })
+    .finally(() => {
+      __fileIndexPending.delete(key);
+    });
+  __fileIndexPending.set(key, pending);
+  return pending;
+}
+
+function syncFilesIndexFor(room, base, options = {}) {
+  const normalizedBase = normalizeFilesBase(base);
+  return requestFilesIndex(normalizedBase, room || 'pm', options).catch(() => null);
+}
+
 function initFilesBrowseForm(){
   const form = document.querySelector('[data-files-form]');
   if (!form) return;
@@ -101,6 +177,20 @@ if (document.readyState === 'loading') {
   document.addEventListener('DOMContentLoaded', initFilesBrowseForm);
 } else {
   initFilesBrowseForm();
+}
+
+document.addEventListener('files:base-change', () => {
+  __fileIndexCache.clear();
+  __fileIndexPending.clear();
+  __fileIndexErrorKey = null;
+  __fileIndexMountErrorKey = null;
+  syncActivePmFilesIndex(true);
+});
+
+if (document.readyState === 'loading') {
+  document.addEventListener('DOMContentLoaded', () => syncActivePmFilesIndex());
+} else {
+  syncActivePmFilesIndex();
 }
 
 // Minimal SSE client that appends tokens to whichever panes are currently mounted
@@ -161,6 +251,14 @@ function setRoomStatus(room, status, note) {
     __roomStatusNotes.delete(room);
   }
   applyStatusToIndicator(room, status);
+  // Toggle typing indicator within the active reply bubble
+  try {
+    const entry = __roomAgentReplies.get(room);
+    if (entry && entry.activityEl) {
+      const s = (status || '').toLowerCase();
+      entry.activityEl.hidden = !(['running','pending'].includes(s));
+    }
+  } catch {}
 }
 
 function describePayloadText(payload) {
@@ -205,7 +303,13 @@ function appendLogBubble(container, room, text, kind = 'log') {
   ts.className = 'timestamp';
   ts.textContent = `${room} • ${kind}`;
   div.appendChild(ts);
-  container.appendChild(div);
+  // Keep agent reply as the last bubble: insert logs above it if present
+  const reply = __roomAgentReplies.get(room);
+  if (reply && reply.el && reply.el.parentNode === container) {
+    container.insertBefore(div, reply.el);
+  } else {
+    container.appendChild(div);
+  }
   scrollMessagesToBottom(container);
 }
 
@@ -299,10 +403,16 @@ function ensureAgentReply(room, container, itemId) {
     const reasoningEl = document.createElement('div');
     reasoningEl.className = 'msg-reasoning';
     reasoningEl.hidden = true;
+    // activity indicator between reasoning and final text
+    const activityEl = document.createElement('div');
+    activityEl.className = 'msg-activity';
+    activityEl.hidden = true;
+    activityEl.setAttribute('aria-live', 'polite');
+    activityEl.innerHTML = '<span class="dot"></span><span class="dot"></span><span class="dot"></span>';
     const agentEl = document.createElement('div');
     agentEl.className = 'msg-agent-text';
     agentEl.hidden = true;
-    body.append(reasoningEl, agentEl);
+    body.append(reasoningEl, activityEl, agentEl);
     const timestamp = document.createElement('div');
     timestamp.className = 'timestamp';
     timestamp.textContent = `${room} • now`;
@@ -311,6 +421,7 @@ function ensureAgentReply(room, container, itemId) {
     entry = {
       el: bubble,
       reasoningEl,
+      activityEl,
       agentEl,
       container,
       reasoningText: '',
@@ -406,7 +517,13 @@ function ensureCommandSession(room, container, payload) {
     ts.className = 'timestamp';
     ts.textContent = `${room} • command`;
     bubble.append(header, output, ts);
-    container.appendChild(bubble);
+    // Insert before agent reply to keep final agent message last
+    const reply = __roomAgentReplies.get(room);
+    if (reply && reply.el && reply.el.parentNode === container) {
+      container.insertBefore(bubble, reply.el);
+    } else {
+      container.appendChild(bubble);
+    }
     entry = {
       key,
       el: bubble,
@@ -472,6 +589,14 @@ function handleStreamPayload(room, payload) {
       __roomBubbles.delete(room);
       const entry = ensureAgentReply(room, target, payload.itemId);
       if (entry) applyAgentMessageChunk(entry, payload.text, payload.status);
+      // Hide activity if this chunk is marked final
+      try {
+        const st = (payload.status || '').toLowerCase();
+        if (['completed','succeeded','done','success'].includes(st)) {
+          const e = __roomAgentReplies.get(room);
+          if (e && e.activityEl) e.activityEl.hidden = true;
+        }
+      } catch {}
       break;
     }
     case 'command_execution': {
@@ -852,6 +977,7 @@ function loadPane(side, room){
   }
   markActiveCards();
   markActivePanes();
+  syncActivePmFilesIndex();
 }
 
 function exitSinglePane(){
@@ -875,6 +1001,7 @@ function exitSinglePane(){
   localStorage.removeItem('pane.single');
   markActiveCards();
   markActivePanes();
+  syncActivePmFilesIndex();
   syncRoomStreams();
 }
 
@@ -910,6 +1037,7 @@ document.body.addEventListener('htmx:afterSwap', (e) => {
         }
         syncComposerContext(paneRoom);
       }
+      syncActivePmFilesIndex();
     }
   } catch {}
 });
@@ -1073,6 +1201,12 @@ function getActiveComposerRoom(kind) {
     return singleKind === target ? __single : null;
   }
   return target === 'pm' ? __left : __right;
+}
+
+function syncActivePmFilesIndex(force = false) {
+  const room = getActiveComposerRoom('pm') || 'pm';
+  const base = normalizeFilesBase(window.currentFilesBase);
+  return syncFilesIndexFor(room, base, { force });
 }
 
 function syncComposerContext(room) {
@@ -1474,7 +1608,13 @@ function appendPatchBubble(container, room, patchText) {
   ts.className = "timestamp";
   ts.textContent = `${room} • patch`;
   div.appendChild(ts);
-  container.appendChild(div);
+  // Insert before agent reply to keep final agent message last
+  const reply = __roomAgentReplies.get(room);
+  if (reply && reply.el && reply.el.parentNode === container) {
+    container.insertBefore(div, reply.el);
+  } else {
+    container.appendChild(div);
+  }
   scrollMessagesToBottom(container);
 }
 
@@ -1518,7 +1658,13 @@ function appendToolBubble(container, room, evt) {
   ts.className = "timestamp";
   ts.textContent = `${room} • tool`;
   div.appendChild(ts);
-  container.appendChild(div);
+  // Insert before agent reply to keep final agent message last
+  const reply = __roomAgentReplies.get(room);
+  if (reply && reply.el && reply.el.parentNode === container) {
+    container.insertBefore(div, reply.el);
+  } else {
+    container.appendChild(div);
+  }
   scrollMessagesToBottom(container);
 }
 
@@ -1904,6 +2050,230 @@ if (document.readyState === 'loading') {
   initSlashMenus();
 }
 document.body.addEventListener('htmx:afterSwap', initSlashMenus);
+
+const __mentionInputs = new WeakSet();
+let __mentionRequestSeq = 0;
+
+function resolveMentionRoom(textarea) {
+  const room = getRoomFromTarget(textarea);
+  if (!room) return getActiveComposerRoom('pm') || 'pm';
+  if (getRoomKind(room) !== 'pm') {
+    return getActiveComposerRoom('pm') || room;
+  }
+  return room;
+}
+
+function getMentionContext(textarea) {
+  if (!textarea) return null;
+  const value = textarea.value || '';
+  const caret = typeof textarea.selectionStart === 'number' ? textarea.selectionStart : value.length;
+  let idx = caret - 1;
+  const allowed = /[A-Za-z0-9_./-]/;
+  while (idx >= 0) {
+    const ch = value[idx];
+    if (ch === '@') {
+      if (idx > 0) {
+        const prev = value[idx - 1];
+        if (/[A-Za-z0-9_]/.test(prev)) return null;
+      }
+      return { start: idx, end: caret, query: value.slice(idx + 1, caret) };
+    }
+    if (ch === '\n' || ch === '\r') return null;
+    if (!allowed.test(ch)) return null;
+    idx -= 1;
+  }
+  return null;
+}
+
+function hideMentionMenu(state) {
+  if (!state) return;
+  state.visible = false;
+  state.matches = [];
+  state.context = null;
+  if (state.menu) {
+    state.menu.hidden = true;
+    state.menu.innerHTML = '';
+  }
+}
+
+function scoreMentionCandidate(candidate, query) {
+  const hay = (candidate || '').toLowerCase();
+  const needle = (query || '').toLowerCase();
+  if (!needle) return 1000 - candidate.length;
+  if (hay.includes(needle)) {
+    return 800 - hay.indexOf(needle) * 2 - candidate.length * 0.1;
+  }
+  const tokens = needle.split(/[\s/]+/).filter(Boolean);
+  if (!tokens.length) return 600 - candidate.length;
+  let score = 0;
+  for (const token of tokens) {
+    const pos = hay.indexOf(token);
+    if (pos === -1) return -1;
+    score += 200 - pos;
+  }
+  return score - candidate.length;
+}
+
+function buildMentionMatches(indexData, query, limit = 8) {
+  if (!indexData || !Array.isArray(indexData.files)) return [];
+  const alias = indexData.alias || '';
+  const matches = [];
+  for (const path of indexData.files) {
+    const score = scoreMentionCandidate(path, query);
+    if (score < 0) continue;
+    matches.push({
+      path,
+      alias,
+      full: alias ? `${alias}/${path}` : path,
+      score,
+    });
+  }
+  matches.sort((a, b) => b.score - a.score);
+  return matches.slice(0, limit);
+}
+
+function renderMentionMenu(state) {
+  if (!state || !state.menu) return;
+  state.menu.innerHTML = '';
+  state.matches.forEach((match, idx) => {
+    const btn = document.createElement('button');
+    btn.type = 'button';
+    btn.className = 'mention-menu-item';
+    if (idx === state.activeIndex) btn.classList.add('active');
+    btn.dataset.mentionIndex = String(idx);
+    const title = document.createElement('div');
+    title.className = 'mention-path';
+    title.textContent = match.path;
+    const meta = document.createElement('div');
+    meta.className = 'mention-meta';
+    meta.textContent = match.alias ? `@${match.alias}` : 'Repo file';
+    btn.append(title, meta);
+    state.menu.appendChild(btn);
+  });
+  state.menu.hidden = state.matches.length === 0;
+  state.visible = state.matches.length > 0;
+}
+
+function applyMentionSelection(state, match) {
+  if (!state || !match || !state.context) return;
+  const textarea = state.textarea;
+  const value = textarea.value || '';
+  const before = value.slice(0, state.context.start);
+  const after = value.slice(state.context.end);
+  const insertion = `@${match.full}`;
+  const nextValue = `${before}${insertion}${after}`;
+  textarea.value = nextValue;
+  const caret = before.length + insertion.length;
+  requestAnimationFrame(() => {
+    textarea.setSelectionRange(caret, caret);
+    textarea.focus();
+  });
+  hideMentionMenu(state);
+}
+
+function moveMentionSelection(state, delta) {
+  if (!state || !state.visible || !state.matches.length) return;
+  const total = state.matches.length;
+  state.activeIndex = (state.activeIndex + delta + total) % total;
+  const buttons = state.menu.querySelectorAll('.mention-menu-item');
+  buttons.forEach((btn, idx) => {
+    if (idx === state.activeIndex) btn.classList.add('active');
+    else btn.classList.remove('active');
+  });
+}
+
+function updateMentionMenuState(state) {
+  if (!state) return;
+  const ctx = getMentionContext(state.textarea);
+  if (!ctx) {
+    hideMentionMenu(state);
+    return;
+  }
+  state.context = ctx;
+  const requestId = ++__mentionRequestSeq;
+  state.pendingRequest = requestId;
+  const room = resolveMentionRoom(state.textarea);
+  const base = window.currentFilesBase || '.';
+  requestFilesIndex(base, room)
+    .then((indexData) => {
+      if (state.pendingRequest !== requestId) return;
+      const matches = buildMentionMatches(indexData, ctx.query);
+      if (!matches.length) {
+        hideMentionMenu(state);
+        return;
+      }
+      state.matches = matches;
+      state.activeIndex = 0;
+      renderMentionMenu(state);
+    })
+    .catch(() => {
+      if (state.pendingRequest === requestId) hideMentionMenu(state);
+    });
+}
+
+function setupMentionInput(textarea) {
+  if (!textarea || __mentionInputs.has(textarea)) return;
+  const root = textarea.closest('[data-mention-root]');
+  if (!root) return;
+  const menu = root.querySelector('[data-mention-menu]');
+  if (!menu) return;
+  const state = {
+    textarea,
+    menu,
+    visible: false,
+    matches: [],
+    activeIndex: 0,
+    context: null,
+    pendingRequest: 0,
+  };
+  menu.addEventListener('mousedown', (event) => {
+    const item = event.target.closest('[data-mention-index]');
+    if (!item) return;
+    event.preventDefault();
+    const idx = Number(item.getAttribute('data-mention-index'));
+    const match = state.matches[idx];
+    if (match) applyMentionSelection(state, match);
+  });
+  textarea.addEventListener('input', () => updateMentionMenuState(state));
+  textarea.addEventListener('click', () => updateMentionMenuState(state));
+  textarea.addEventListener('mouseup', () => setTimeout(() => updateMentionMenuState(state), 0));
+  textarea.addEventListener('keyup', (event) => {
+    if (['ArrowLeft','ArrowRight','ArrowUp','ArrowDown','Home','End'].includes(event.key)) {
+      updateMentionMenuState(state);
+    }
+  });
+  textarea.addEventListener('blur', () => setTimeout(() => hideMentionMenu(state), 120));
+  textarea.addEventListener('keydown', (event) => {
+    if (!state.visible) return;
+    if (event.key === 'ArrowDown') {
+      event.preventDefault();
+      moveMentionSelection(state, 1);
+    } else if (event.key === 'ArrowUp') {
+      event.preventDefault();
+      moveMentionSelection(state, -1);
+    } else if (event.key === 'Tab' || event.key === 'Enter') {
+      if (event.key === 'Enter' && event.shiftKey) return;
+      event.preventDefault();
+      const match = state.matches[state.activeIndex];
+      if (match) applyMentionSelection(state, match);
+    } else if (event.key === 'Escape') {
+      event.preventDefault();
+      hideMentionMenu(state);
+    }
+  });
+  __mentionInputs.add(textarea);
+}
+
+function initMentionMenus() {
+  document.querySelectorAll('textarea[data-mention-input]').forEach((textarea) => setupMentionInput(textarea));
+}
+
+if (document.readyState === 'loading') {
+  document.addEventListener('DOMContentLoaded', initMentionMenus);
+} else {
+  initMentionMenus();
+}
+document.body.addEventListener('htmx:afterSwap', initMentionMenus);
 
 // PM helper: prefix '/to-dev ' and submit the PM form
 window.sendToDev = function(room){
