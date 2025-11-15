@@ -151,6 +151,11 @@ SLASH_COMMANDS: list[dict[str, str]] = [
         "usage": "/to-dev <message>",
         "description": "Forward the PM note directly to the DEV room.",
     },
+    {
+        "command": "/task",
+        "usage": "/task <title and detail>",
+        "description": "Create and dispatch a one-off task to DEV.",
+    },
 ]
 
 
@@ -451,6 +456,41 @@ async def _publish_event(room: str, evt: dict) -> None:
     await broadcast.publish(room, payload)
 
 
+async def _mirror_turn_to_pm(src_room: str, *, task_id: int | None = None) -> None:
+    """Mirror a single turn from src_room into PM and optionally close a task.
+
+    Streams events from the source room until a 'done' event is seen, mirroring
+    reasoning and agent_message chunks to the PM room for visibility. On 'done',
+    publishes 'done' to PM and, if task_id is provided, marks that task as done.
+    """
+    from .db import last_message as _last_msg
+    from .db import set_task_output as _set_out
+    from .db import set_task_status as _set_status
+
+    try:
+        async for evt in broadcast.stream(src_room):
+            et = evt.get("type")
+            if et in {"reasoning", "agent_message"}:
+                text = evt.get("text", "")
+                if text:
+                    await _publish_event("pm", {"type": et, "text": text})
+            elif et == "error":
+                await _publish_event("pm", {"type": "error", "text": evt.get("text")})
+            elif et == "done":
+                if task_id is not None:
+                    last = _last_msg(src_room)
+                    try:
+                        _set_status(int(task_id), "done")
+                        if last:
+                            _set_out(int(task_id), last["message"])  # type: ignore[index]
+                    except Exception:
+                        pass
+                await _publish_event("pm", {"type": "done"})
+                return
+    except Exception:
+        return
+
+
 def _normalize_approval_value(value: str | None) -> str | None:
     if not value:
         return None
@@ -686,6 +726,35 @@ async def _maybe_handle_local_codex_command(room: str, message: str) -> bool:
         )
         return True
 
+    if command == "task":
+        # Create a single task from free text and dispatch to DEV via orchestrator
+        from .db import add_tasks as _add_tasks
+        from .db import set_setting as _set_setting
+        from .pm_orchestrator import next_and_dispatch as _next_and_dispatch
+
+        detail = argument.strip()
+        if not detail:
+            await _publish_event(
+                room,
+                {
+                    "type": "log",
+                    "text": "Usage: /task <title and detail>",
+                },
+            )
+            return True
+        # Title: first sentence/line (max 80 chars)
+        first = detail.splitlines()[0].split(".")[0].strip() or detail[:80].strip()
+        title = first[:80]
+        _add_tasks(room, source_doc="adhoc", items=[{"title": title, "detail": detail}])
+        _set_setting(room, "pm_active", "1")
+        # Immediately dispatch the next pending task
+        nid = await _next_and_dispatch(_enqueue_message, room)
+        if nid is None:
+            await _publish_event(
+                room, {"type": "log", "text": "No pending tasks to dispatch."}
+            )
+        return True
+
     return False
 
 
@@ -711,16 +780,85 @@ async def _enqueue_message(
     _append_transcript(room, rec)
     add_message(room, role, message, context=context_json)
 
-    # PM agent: optionally forward to Dev based on PM room message
-    if room == "pm":
+    # PM agent: optionally forward to another agent based on PM message
+    # Accept human-sent roles: 'user' (API) and 'you' (UI path)
+    if room == "pm" and role in {"user", "you"}:
+        # Address any agent by name: "NAME: do X" where NAME matches room id or label
+        trimmed = message.strip()
+        colon = trimmed.find(":")
+        if colon > 0:
+            target_name = trimmed[:colon].strip()
+            rest = trimmed[colon + 1 :].strip()
+            if target_name and rest:
+                from .db import list_agents as _list_agents
+
+                rows = _list_agents()
+                target_room: str | None = None
+                lname = target_name.lower()
+                # try exact room id first
+                for row in rows:
+                    if (row["room"] or "").lower() == lname:
+                        target_room = row["room"]
+                        break
+                if not target_room:
+                    # try label match (case-insensitive)
+                    candidates = [
+                        r for r in rows if (r["label"] or "").strip().lower() == lname
+                    ]
+                    if len(candidates) == 1:
+                        target_room = candidates[0]["room"]
+                if target_room:
+                    # Log forwarding
+                    await _publish_event(
+                        "pm",
+                        {
+                            "type": "status",
+                            "phase": "queued",
+                            "text": f"forwarded to {target_room}",
+                        },
+                    )
+                    # Create an ad-hoc task in PM so it appears in the Tasks panel
+                    from .db import add_single_task as _add_one
+                    from .db import set_task_status as _set_status
+
+                    first = (
+                        rest.splitlines()[0].split(".")[0].strip() or rest[:80].strip()
+                    )
+                    title = first[:80]
+                    tid = _add_one("pm", "addressed", title, rest)
+                    _set_status(tid, "in_progress")
+
+                    # Start mirroring first to capture the entire turn
+                    asyncio.create_task(_mirror_turn_to_pm(target_room, task_id=tid))
+                    # Then forward the instruction to the target agent
+                    await _enqueue_message(target_room, rest, role="pm-agent")
+                    return
+                else:
+                    await _publish_event(
+                        "pm",
+                        {
+                            "type": "log",
+                            "text": f"No unique agent match for '{target_name}'.",
+                        },
+                    )
+            elif target_name and not rest:
+                await _publish_event(
+                    "pm",
+                    {
+                        "type": "log",
+                        "text": f"No instruction after '{target_name}:'.",
+                    },
+                )
+        # Legacy forwarding: "/to-dev ..." or "DEV: ..." to the primary dev room
         pm_agent = PMAgent()
         fwd = await pm_agent.maybe_forward_to_dev(message)
         if fwd:
             from .db import agent_exists as _agent_exists
 
             if _agent_exists("dev"):
-                # forward as pm-agent to dev room
                 await _enqueue_message("dev", fwd, role="pm-agent")
+                await _publish_event("pm", {"type": "done"})
+                return
             else:
                 await _publish_event(
                     "pm",
@@ -1141,6 +1279,63 @@ async def _pm_watch_loop():
                 active_id = token_id or _get("pm", "pm_active_task")
                 row = cur.fetchone()
                 if not active_id and not token_id:
+                    # Optional auto-review: try to infer completion heuristically
+                    auto = os.getenv("PM_AUTO_REVIEW", "0").strip().lower() in {
+                        "1",
+                        "true",
+                        "on",
+                        "yes",
+                    }
+                    if auto and last and last.get("message"):
+                        _msg = str(last["message"])  # type: ignore[index]
+
+                        def _looks_complete(text: str) -> bool:
+                            t = text.lower()
+                            success_terms = [
+                                "implemented",
+                                "added",
+                                "updated",
+                                "refactored",
+                                "tests pass",
+                                "all tests passed",
+                                "patch attached",
+                                "applied patch",
+                                "ready for review",
+                                "done",
+                            ]
+                            return any(term in t for term in success_terms)
+
+                        if _looks_complete(_msg):
+                            # If we have an in-progress row, mark it done; else just log
+                            if row:
+                                _set_status(row[0], "done")
+                                _set_out(row[0], _msg)
+                            await _publish_event(
+                                "pm",
+                                {
+                                    "type": "log",
+                                    "text": "orchestrator: auto-marked done",
+                                },
+                            )
+                            nxt = await pm_next_and_dispatch(_enqueue_message, "pm")
+                            if nxt is None:
+                                await pm_final_summary(_enqueue_message, "pm")
+                            continue
+                        else:
+                            # Ask DEV to continue and include the explicit done token
+                            hint = _get("pm", "pm_active_task")
+                            target = f"[task:{hint}] " if hint else ""
+                            await _enqueue_message(
+                                "dev",
+                                (
+                                    f"{target}Continue until the task is complete. "
+                                    "When finished, include '[task:N] done' "
+                                    "in your reply."
+                                ),
+                                role="pm-agent",
+                            )
+                            # Do not advance yet
+                            continue
                     # Stricter ack: ignore ambiguous done
                     await _publish_event(
                         "pm",

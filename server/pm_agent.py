@@ -19,8 +19,13 @@ class PMAgent:
     async def maybe_forward_to_dev(self, message: str) -> Optional[str]:
         # forward mode: explicit prefix
         if self.mode == "forward":
-            if message.strip().startswith("/to-dev "):
-                return message.strip()[8:].strip()
+            trimmed = message.strip()
+            if trimmed.startswith("/to-dev "):
+                return trimmed[8:].strip()
+            # Also support name addressing: "DEV: <text>"
+            lower = trimmed.lower()
+            if lower.startswith("dev:"):
+                return trimmed.split(":", 1)[1].strip()
             return None
 
         if self.mode == "openai" and self.api_key:

@@ -405,6 +405,44 @@ def add_tasks(room: str, source_doc: str, items: List[dict]) -> None:
     cx.commit()
 
 
+def add_single_task(room: str, source_doc: str, title: str, detail: str) -> int:
+    """Create a single TODO task and return its id.
+
+    Seq is assigned as max(seq)+1 for the room.
+    """
+    cx = _get_conn()
+    cur = cx.execute(
+        "SELECT COALESCE(MAX(seq), 0) FROM tasks WHERE room=?",
+        (room,),
+    )
+    next_seq = int(cur.fetchone()[0]) + 1
+    ts = now_iso()
+    cx.execute(
+        (
+            "INSERT INTO tasks(room, source_doc, seq, title, detail, status, "
+            "last_error, retry_count, last_output, created_ts, updated_ts) "
+            "VALUES(?,?,?,?,?,?,?,?,?,?,?)"
+        ),
+        (
+            room,
+            source_doc,
+            next_seq,
+            title,
+            detail,
+            "todo",
+            None,
+            0,
+            None,
+            ts,
+            ts,
+        ),
+    )
+    cur = cx.execute("SELECT last_insert_rowid()")
+    task_id = int(cur.fetchone()[0])
+    cx.commit()
+    return task_id
+
+
 def list_tasks(room: str) -> List[sqlite3.Row]:
     cx = _get_conn()
     cur = cx.execute(

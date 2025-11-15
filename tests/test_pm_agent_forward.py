@@ -80,3 +80,58 @@ async def test_pm_agent_openai_mode(monkeypatch):
     assert text == "ship it"
     assert captured["req"][0] == "/chat/completions"
     assert captured["req"][1]["Authorization"].startswith("Bearer ")
+
+
+@pytest.mark.anyio("asyncio")
+async def test_pm_addressing_you_role_routes_to_named_agent(monkeypatch):
+    """Messages like 'test1: /status' from the PM pane (role 'you')
+    should forward to the named agent room and not be executed as PM.
+    Also creates an addressed task entry for PM.
+    """
+    monkeypatch.setenv("PM_AGENT_MODE", "forward")
+    # Ensure a DEV agent named 'test1' exists
+    if not dbmod.agent_exists("test1"):
+        dbmod.add_agent(kind="dev", room="test1", path=".")
+
+    calls = {"rooms": []}
+
+    class DummyClient:
+        async def stream_chat(self, **kwargs):
+            # Capture the room this turn runs in
+            calls["rooms"].append(kwargs.get("room"))
+            # Minimal event stream
+            yield {"type": "token", "text": "ok"}
+            yield {"type": "done"}
+
+        async def aclose(self) -> None:
+            return None
+
+    from server import codex_client as cc
+
+    cc._codex_singleton = DummyClient()  # type: ignore
+    cc._codex_mode = "legacy"
+
+    transport = httpx.ASGITransport(app=app)
+    async with httpx.AsyncClient(
+        transport=transport, base_url="http://testserver"
+    ) as ac:
+        r = await ac.post(
+            "/chat/pm",
+            json={"message": "test1: /status", "role": "you"},
+        )
+        assert r.status_code == 200
+
+    # Allow background mirror task to flush
+    await asyncio.sleep(0)
+
+    # Verify the turn ran in the target agent room, not PM
+    assert "test1" in calls["rooms"]
+    assert "pm" not in calls["rooms"]
+
+    # The target agent should have received the forwarded message
+    msgs = dbmod.recent_messages("test1", limit=5)
+    assert any("/status" in m["message"] for m in msgs)
+
+    # An addressed task should be created for PM (may already be marked done)
+    tasks = dbmod.list_tasks("pm")
+    assert any(t["source_doc"] == "addressed" for t in tasks)
