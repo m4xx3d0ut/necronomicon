@@ -47,12 +47,23 @@ from .pm_agent import PMAgent
 from .pm_orchestrator import final_summary as pm_final_summary
 from .pm_orchestrator import next_and_dispatch as pm_next_and_dispatch
 from .providers import get_provider_by_name
+from .workspaces import get_pm_root
 
 TRANSCRIPTS_DIR = Path("agents/transcripts")
 TRANSCRIPTS_DIR.mkdir(parents=True, exist_ok=True)
 init_db()
 ensure_default_agents()
 ensure_dev_paths(os.getenv("DEFAULT_DEV_CWD", "."))
+
+
+def _ensure_codex_home() -> None:
+    if os.getenv("CODEX_HOME"):
+        return
+    pm_root = get_pm_root()
+    os.environ["CODEX_HOME"] = str(pm_root)
+
+
+_ensure_codex_home()
 
 PREVIEW_TEXT_MAX_BYTES = int(os.getenv("PREVIEW_TEXT_MAX_BYTES", "65536"))
 PREVIEW_IMAGE_MAX_BYTES = int(os.getenv("PREVIEW_IMAGE_MAX_BYTES", "2097152"))
@@ -361,38 +372,72 @@ async def _enqueue_message(
 
     pname = (_get_setting(room, "provider") or os.getenv("PROVIDER", "codex")).lower()
     cleaned = message.strip()
-    use_codex = cleaned.startswith("/") or pname == "codex"
+    use_codex = pname == "codex"
     if use_codex:
         client = get_codex_client()
         from .db import get_agent as _get_agent
+        from .db import set_setting as _set_setting
 
         agent = _get_agent(room)
         agent_path = _resolve_agent_path(agent["path"]) if agent else None
-        if cleaned.startswith("/"):
-            command = message
-        else:
-            command = f"/chat {message}".strip() if message else "/chat"
+        codex_prompt = cleaned[1:].strip() if cleaned.startswith("/") else cleaned
+        if not codex_prompt:
+            codex_prompt = cleaned
+
+        if not codex_prompt:
+            await _publish_event(
+                room,
+                {
+                    "type": "error",
+                    "text": "codex prompt required",
+                },
+            )
+            await _publish_event(room, {"type": "done"})
+            return
+
+        thread_id = _get_setting(room, "codex_thread_id")
 
         async def _run_codex() -> None:
+            nonlocal thread_id
             try:
-                try:
-                    task_id = await client.start_task(command, room, path=agent_path)
-                except TypeError:  # backwards compat for tests' dummy client
-                    task_id = await client.start_task(command, room)
-                verb = command.split(maxsplit=1)[0]
-                dest = f"@ {agent_path}" if agent_path else ""
-                await _publish_event(
-                    room,
-                    {
-                        "type": "log",
-                        "text": f"codex: {verb} → task {task_id[:8]} {dest}".strip(),
-                    },
-                )
-                async for evt in client.stream_events(task_id):
-                    if evt.get("type") in {"token", "done", "error", "log", "patch"}:
-                        await _publish_event(room, evt)
-                    else:
-                        await _publish_event(room, {"type": "log", "data": evt})
+                async for evt in client.stream_chat(
+                    room=room,
+                    message=codex_prompt,
+                    thread_id=thread_id,
+                    workspace=agent_path,
+                ):
+                    etype = evt.get("type")
+                    if etype == "thread":
+                        new_thread = evt.get("threadId")
+                        if new_thread and new_thread != thread_id:
+                            thread_id = new_thread
+                            _set_setting(room, "codex_thread_id", new_thread)
+                    elif etype == "token":
+                        await _publish_event(
+                            room, {"type": "token", "text": evt.get("text", "")}
+                        )
+                    elif etype == "log":
+                        await _publish_event(
+                            room, {"type": "log", "text": evt.get("text", "")}
+                        )
+                    elif etype == "error":
+                        await _publish_event(
+                            room,
+                            {"type": "error", "text": evt.get("text", "codex error")},
+                        )
+                    elif etype == "usage":
+                        usage = evt.get("usage")
+                        await _publish_event(
+                            room,
+                            {
+                                "type": "log",
+                                "text": f"usage: {usage}"
+                                if usage
+                                else "turn completed",
+                            },
+                        )
+                    elif etype == "done":
+                        await _publish_event(room, {"type": "done"})
             except httpx.HTTPStatusError as exc:  # pragma: no cover
                 detail = None
                 try:
@@ -1048,27 +1093,17 @@ async def ui_apply(request: Request) -> HTMLResponse:
         return HTMLResponse("", status_code=400)
     # Real apply forward if enabled
     if os.getenv("APPLY_REAL", "0") == "1":
-        client = get_codex_client()
-        from .db import get_agent as _get_agent
-
-        agent = _get_agent(room)
-        agent_path = _resolve_agent_path(agent["path"]) if agent else None
-
-        async def _run_apply() -> None:
-            try:
-                try:
-                    task_id = await client.start_task(
-                        f"/apply {patch}", room, path=agent_path
-                    )
-                except TypeError:
-                    task_id = await client.start_task(f"/apply {patch}", room)
-                async for evt in client.stream_events(task_id):
-                    await _publish_event(room, evt)
-            except Exception as e:  # pragma: no cover
-                await _publish_event(room, {"type": "error", "text": str(e)})
-
-        asyncio.create_task(_run_apply())
-        return HTMLResponse("", status_code=202)
+        await _publish_event(
+            room,
+            {
+                "type": "error",
+                "text": (
+                    "Real apply is unavailable in the SDK adapter. " "Set APPLY_REAL=0."
+                ),
+            },
+        )
+        await _publish_event(room, {"type": "done"})
+        return HTMLResponse("", status_code=409)
     await _publish_event(room, {"type": "patch", "text": patch})
     added = sum(
         1

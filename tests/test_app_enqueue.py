@@ -46,16 +46,15 @@ async def test_enqueue_message_streams_provider_tokens(monkeypatch, tmp_path):
 async def test_enqueue_message_runs_codex_stream(monkeypatch, tmp_path):
     room = f"cmd_{uuid.uuid4().hex[:6]}"
     events = []
+    dbmod.init_db()
+    dbmod.set_setting(room, "provider", "codex")
 
     class DummyClient:
         def __init__(self) -> None:
-            self.started = []
+            self.prompts = []
 
-        async def start_task(self, command: str, room: str, path=None) -> str:
-            self.started.append((command, room, path))
-            return "tid-99"
-
-        async def stream_events(self, task_id: str):
+        async def stream_chat(self, **kwargs):
+            self.prompts.append(kwargs.get("message"))
             yield {"type": "token", "text": "patch"}
             yield {"type": "done"}
 
@@ -71,10 +70,10 @@ async def test_enqueue_message_runs_codex_stream(monkeypatch, tmp_path):
     monkeypatch.setattr("server.app.get_codex_client", lambda: client)
 
     consumer = asyncio.create_task(consume())
-    await _enqueue_message(room, "/echo hi")
+    await _enqueue_message(room, "hello codex")
     await asyncio.wait_for(consumer, timeout=1)
 
-    assert client.started and client.started[0][0] == "/echo hi"
+    assert client.prompts == ["hello codex"]
     assert events and events[-1].get("type") == "done"
 
 
@@ -87,13 +86,10 @@ async def test_codex_provider_converts_plain_text(monkeypatch, tmp_path):
 
     class DummyClient:
         def __init__(self) -> None:
-            self.started = []
+            self.prompts = []
 
-        async def start_task(self, command: str, room: str, path=None) -> str:  # type: ignore[override]
-            self.started.append(command)
-            return "tid-codex"
-
-        async def stream_events(self, task_id: str):
+        async def stream_chat(self, **kwargs):
+            self.prompts.append(kwargs.get("message"))
             yield {"type": "token", "text": "ok"}
             yield {"type": "done"}
 
@@ -111,4 +107,4 @@ async def test_codex_provider_converts_plain_text(monkeypatch, tmp_path):
     await _enqueue_message(room, "ship the patch")
     await asyncio.wait_for(consumer, timeout=1)
 
-    assert client.started and client.started[0].startswith("/chat ")
+    assert client.prompts == ["ship the patch"]

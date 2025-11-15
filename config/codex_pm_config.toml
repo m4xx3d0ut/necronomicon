@@ -1,0 +1,39 @@
+model = "gpt-5-codex"
+model_reasoning_effort = "high"
+sandbox_mode = "danger-full-access"
+
+[projects."/home/m4xx3d0ut/git/ir-napster-music-agent-personas/music-agent-poc"]
+trust_level = "trusted"
+network_access = true
+
+[projects."/home/m4xx3d0ut/git/core-blog/posts"]
+trust_level = "trusted"
+
+[projects."/home/m4xx3d0ut/Documents/IR/SkunkWerkz/PAPI-bulk-ingest"]
+trust_level = "trusted"
+
+[projects."/home/m4xx3d0ut/git/hpage"]
+trust_level = "trusted"
+
+[projects."/home/m4xx3d0ut/git/napster-oct-hackathon/data-vis"]
+trust_level = "trusted"
+
+[projects."/home/m4xx3d0ut/git/project-thoughtbeans/thoughtbeans-liberation-learning"]
+trust_level = "trusted"
+
+[projects."/home/m4xx3d0ut/git/p-games/bjk"]
+trust_level = "trusted"
+network_access = true
+
+[projects."/home/m4xx3d0ut/git/k1s"]
+trust_level = "trusted"
+network_access = true
+
+[projects."/home/m4xx3d0ut/git/core-dev-pm-chat-htmx"]
+trust_level = "trusted"
+network_access = true
+
+[projects."/home/m4xx3d0ut/git/core-dev-pm-chat-htmx/local_pm_workdirs"]
+trust_level = "trusted"
+network_access = true
+sandbox_mode = "danger-full-access"

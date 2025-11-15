@@ -16,11 +16,7 @@ async def test_slash_command_uses_codex_adapter(monkeypatch):
     ]
 
     class DummyClient:
-        async def start_task(self, command: str, room: str) -> str:
-            assert command.startswith("/")
-            return "tid-123"
-
-        async def stream_events(self, task_id: str):
+        async def stream_chat(self, **kwargs):
             for evt in events:
                 await asyncio.sleep(0)
                 yield evt

@@ -14,6 +14,20 @@ if [[ -f .env ]]; then
   set +a
 fi
 
+PM_BASE="${PM_WORKDIRS:-local_pm_workdirs}"
+if [[ -z "$PM_BASE" ]]; then
+  PM_BASE="local_pm_workdirs"
+fi
+if [[ "$PM_BASE" == /* ]]; then
+  PM_ROOT_RAW="$PM_BASE"
+else
+  PM_ROOT_RAW="$ROOT_DIR/$PM_BASE"
+fi
+PM_ROOT="$(python3 -c 'import os,sys; path=sys.argv[1]; os.makedirs(path, exist_ok=True); print(os.path.abspath(path))' "$PM_ROOT_RAW")"
+if [[ -z "${CODEX_HOME:-}" ]]; then
+  export CODEX_HOME="$PM_ROOT"
+fi
+
 VENV=".venv"
 UVICORN="$VENV/bin/uvicorn"
 BACKEND_PORT="${BACKEND_PORT:-8800}"

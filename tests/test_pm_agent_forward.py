@@ -16,12 +16,7 @@ async def test_pm_agent_forward_prefix(monkeypatch):
     events = [{"type": "token", "text": "ok"}, {"type": "done"}]
 
     class DummyClient:
-        async def start_task(
-            self, command: str, room: str, path: str | None = None
-        ) -> str:
-            return "tid-1"
-
-        async def stream_events(self, task_id: str):
+        async def stream_chat(self, **kwargs):
             for evt in events:
                 await asyncio.sleep(0)
                 yield evt

@@ -22,6 +22,12 @@ def _pm_root() -> Path:
     return base
 
 
+def get_pm_root() -> Path:
+    """Return the absolute PM workdir root, ensuring it exists."""
+
+    return _pm_root()
+
+
 def _slugify(value: str) -> str:
     text = (value or "pm").lower().strip()
     text = _SLUG_RE.sub("-", text).strip("-") or "pm"

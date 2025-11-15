@@ -6,8 +6,9 @@ Quickstart
 - Local (simulation mode):
   - make setup
   - make dev (app on :8000)
-  - make dev-codex (adapter on :8787)
-  - make kill (cleanup lingering dev services if a port is stuck)
+- make dev-codex (adapter on :8787)
+- make smoke-codex (optional) — once both services are running, fire a single prompt through the adapter to verify CLI auth/stdin still works
+- make kill (cleanup lingering dev services if a port is stuck)
   - Open http://localhost:8000
 - Docker Compose (app + adapter):
   - make compose-up
@@ -20,6 +21,7 @@ Make Targets
 - make test — run pytest with coverage
 - make fmt — format Python via Black
 - make lint — run Ruff checks
+- make smoke-codex — exercise the adapter via `tools/codex_adapter_bench.py` (fails fast if CLI auth/env vars are misconfigured)
 - make hooks — run pre-commit across repo
 - make compose-up / make compose-down — Docker compose
 - tools/run_precommit.sh — convenience wrapper that sets PRE_COMMIT_HOME inside the repo before running all hooks (useful on hosts where ~/.cache is read-only).
@@ -77,6 +79,10 @@ Folder Map
  - `config/` env examples and MCP configs.
 
 Operations
+- Codex Adapter & Auth:
+  - Prefer letting the adapter reuse `~/.codex/auth.json` (run `codex auth login` or press the in‑app **Codex Auth** button). Only set `OPENAI_API_KEY`/`OPENAI_ORG_ID` in the environment if you intentionally want to override the CLI token; stray exports will cause the SDK to pick up the wrong org/key and every call will fail.
+  - Run `make smoke-codex` anytime you tweak auth or env vars; it streams a quick `status` prompt through `/codex/message/stream` and surfaces credential errors immediately.
+  - To change sandbox behavior per request, send `sandboxMode`, `approvalPolicy`, or `networkAccessEnabled` via the FastAPI provider UI. The adapter enforces `REPO_ROOT` so workspaces cannot escape the repo unless explicitly whitelisted.
 - Enable Real Apply safely:
   - App: `APPLY_REAL=1`; Adapter: `ADAPTER_ALLOW_REAL_APPLY=1`, set `CODEX_BIN`/`CODEX_API_KEY`.
   - Restrict commands with `ADAPTER_ALLOW_COMMANDS` and/or `ADAPTER_DENY_COMMANDS` (verbs like `/open`, `/apply`). The app-generated `/chat ...` helper is always permitted so Codex provider responses work out of the box.
@@ -95,5 +101,7 @@ Operations
   - The adapter also reads `~/.codex/auth.json` (override via `CODEX_AUTH_JSON`) and injects any stored API/access tokens into `CODEX_API_KEY`/`CODEX_AUTH_TOKEN`, so a normal `codex auth login` session is enough for CLI calls.
   - When a pane’s provider is set to Codex you’ll see a **Codex Auth** button; it runs `codex auth login` on the host and streams the flow back into that pane so you can copy the magic link/code without leaving the UI.
   - Headless Codex login: set `BROWSER=/bin/true` (or another no-op command) on the host so `codex auth login` only streams the magic link to the pane without spawning a local browser window.
+  - Want to poke at `codex proto` directly? Run `node tools/codex_proto.js` (after sourcing `.env`) and interact with the raw JSONL stream; type `/quit` to exit.
+  - Production hardening (systemd units, adapter binding, reverse proxy) lives in `infra/DEPLOYMENT.md`.
 - Codex MCP/Agents SDK (experimental): set `FEATURE_CODEX_MCP=1` and configure the `CODEX_MCP_*` env vars if you want the backend to launch `codex mcp` as an MCP server and stream via the OpenAI Agents SDK instead of the legacy Node adapter. Sandbox/edit/network permissions are injected via a generated Codex config (base64 TOML), so you don’t have to guess CLI flags; see `config/.env.example` for knobs that match the [Edit + Network permissions](https://developers.openai.com/codex/sdk/?utm_source=openai#sandbox) guidance. When running this mode we read the host’s `~/.codex/auth.json` (or `CODEX_AUTH_JSON`) to hydrate `OPENAI_API_KEY`, so the same `codex auth login` session powers both the CLI and the SDK without copying keys around.
   - Important: the stored `access_token` that `codex auth login` creates is **not** enough for the Agents SDK. Run `codex auth login --api-key sk-...` (or set `OPENAI_API_KEY`) once so the key is written to `auth.json`; afterward the backend will pick it up automatically.

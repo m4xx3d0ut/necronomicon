@@ -14,49 +14,58 @@ class CodexClient:
         self.base_url = base_url or os.getenv(
             "CODEX_ADAPTER_URL", "http://localhost:8787"
         )
-        self._client = httpx.AsyncClient(base_url=self.base_url, timeout=30.0)
+        self._client = httpx.AsyncClient(base_url=self.base_url, timeout=None)
 
     async def aclose(self) -> None:
         await self._client.aclose()
 
-    async def start_task(
-        self, command: str, room: str, path: Optional[str] = None
-    ) -> str:
-        payload = {"command": command, "room": room}
-        if path:
-            payload["path"] = path
-            payload["cwd"] = path
-        resp = await self._client.post("/codex/tasks", json=payload)
-        resp.raise_for_status()
-        data = resp.json()
-        return data["id"]
-
-    async def stream_events(self, task_id: str) -> AsyncIterator[dict]:
-        async with self._client.stream("GET", f"/codex/events/{task_id}") as resp:
+    async def stream_chat(
+        self,
+        *,
+        room: str,
+        message: str,
+        thread_id: str | None = None,
+        workspace: str | None = None,
+        sandbox_mode: str | None = None,
+    ) -> AsyncIterator[dict]:
+        payload: dict[str, object] = {
+            "room": room,
+            "message": message,
+        }
+        if thread_id:
+            payload["threadId"] = thread_id
+        if workspace:
+            payload["workspace"] = workspace
+        if sandbox_mode:
+            payload["sandboxMode"] = sandbox_mode
+        async with self._client.stream(
+            "POST", "/codex/message/stream", json=payload
+        ) as resp:
             resp.raise_for_status()
             async for line in resp.aiter_lines():
                 if not line:
                     continue
                 if line.startswith(":"):
-                    # SSE comment / heartbeat
                     continue
-                if line.startswith("data: "):
-                    payload = line[len("data: ") :]
+                if line.startswith("data:"):
+                    raw = line[len("data:") :].strip()
+                    if not raw:
+                        continue
                     try:
-                        yield json.loads(payload)
+                        yield json.loads(raw)
                     except json.JSONDecodeError:
-                        yield {"type": "log", "text": payload}
-                # ignore other SSE fields for MVP
+                        yield {"type": "log", "text": raw}
 
 
 class CodexClientType:
-    async def start_task(
-        self, command: str, room: str, path: Optional[str] = None
-    ) -> str:  # pragma: no cover - interface
-        raise NotImplementedError
-
-    async def stream_events(
-        self, task_id: str
+    async def stream_chat(
+        self,
+        *,
+        room: str,
+        message: str,
+        thread_id: str | None = None,
+        workspace: str | None = None,
+        sandbox_mode: str | None = None,
     ) -> AsyncIterator[dict]:  # pragma: no cover - interface
         raise NotImplementedError
 
@@ -78,7 +87,6 @@ def get_codex_client() -> CodexClientType:
     desired = "mcp" if use_mcp else "legacy"
     if _codex_singleton is None or _codex_mode != desired:
         if _codex_singleton is not None:
-            # best-effort cleanup of the previous implementation
             maybe = _codex_singleton.aclose()
             if inspect.isawaitable(maybe):
                 try:

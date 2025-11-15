@@ -16,10 +16,7 @@ from server.broker import broadcast
 @pytest.mark.anyio("asyncio")
 async def test_slash_apply_emits_patch_event(monkeypatch):
     class DummyClient:
-        async def start_task(self, command: str, room: str) -> str:
-            return "tid-x"
-
-        async def stream_events(self, task_id: str):
+        async def stream_chat(self, **kwargs):
             yield {"type": "patch", "text": "*** Begin Patch\n*** End Patch"}
             yield {"type": "done"}
 

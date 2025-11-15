@@ -8,7 +8,7 @@ PRECOMMIT=$(VENV)/bin/pre-commit
 BACKEND_PORT?=8800
 BACKEND_HOST?=0.0.0.0
 
-.PHONY: setup dev dev-backend dev-backend-noreload dev-codex test fmt lint hooks build clean kill reset-db
+.PHONY: setup dev dev-backend dev-backend-noreload dev-codex codex-ada test fmt lint smoke-codex hooks build clean kill reset-db
 
 setup:
 	$(PY) -m venv $(VENV)
@@ -35,6 +35,16 @@ dev-codex:
 	set +a; \
 	cd codex-adapter && npm install && npm run dev
 
+codex-ada:
+	REPO_ROOT=$(PWD) bash -lc 'set -a; \
+	  source .env 2>/dev/null || true; \
+	  set +a; \
+	  export NVM_DIR="${NVM_DIR:-$$HOME/.nvm}"; \
+	  if [ -s "$$NVM_DIR/nvm.sh" ]; then . "$$NVM_DIR/nvm.sh"; fi; \
+	  cd codex-adapter; \
+	  if [ ! -d node_modules ]; then npm install --no-fund --no-audit --silent; fi; \
+	  npm run dev'
+
 test:
 	$(PYTEST) -q --cov=server --cov-report=term-missing
 
@@ -43,6 +53,12 @@ fmt:
 
 lint:
 	$(VENV)/bin/ruff check .
+
+smoke-codex:
+	CODEX_URL=$${CODEX_ADAPTER_URL:-http://localhost:8787}; \
+	WORKSPACE=$${CODEX_SMOKE_WORKSPACE:-local_pm_workdirs/default}; \
+	MESSAGE=$${CODEX_SMOKE_MESSAGE:-status}; \
+	$(PYTHON) tools/codex_adapter_bench.py --url "$$CODEX_URL" --workspace "$$WORKSPACE" --message "$$MESSAGE"
 
 hooks:
 	$(PRECOMMIT) run --all-files
