@@ -291,10 +291,6 @@ function ensureAgentReply(room, container, itemId) {
       entry = null;
     }
   }
-  if (entry && itemId && entry.itemId && entry.itemId !== itemId) {
-    __roomAgentReplies.delete(room);
-    entry = null;
-  }
   if (!entry) {
     const bubble = document.createElement('div');
     bubble.className = `msg ${getRoomBubbleClass(room)} msg-agent-reply`;

@@ -319,6 +319,7 @@ async def _publish_event(room: str, evt: dict) -> None:
     payload = dict(evt)
     etype = payload.get("type")
     text_for_storage: str | None = None
+    skip_storage = False
     if etype and etype not in {
         "token",
         "reasoning",
@@ -328,7 +329,12 @@ async def _publish_event(room: str, evt: dict) -> None:
         text_for_storage = _normalize_event_text(payload) or None
         if text_for_storage and not isinstance(payload.get("text"), str):
             payload["text"] = text_for_storage
-        add_event(room, etype, text_for_storage)
+        if etype == "log":
+            normalized = text_for_storage.strip().lower() if text_for_storage else ""
+            if normalized == "turn started":
+                skip_storage = True
+        if not skip_storage:
+            add_event(room, etype, text_for_storage)
     await broadcast.publish(room, payload)
 
 
