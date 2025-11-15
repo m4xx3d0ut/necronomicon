@@ -76,6 +76,72 @@ SSE_HEADERS = {
 _CODEX_LOGIN_LOCK = asyncio.Lock()
 
 
+def _default_codex_model() -> str:
+    raw = (os.getenv("CODEX_DEFAULT_MODEL") or "").strip()
+    return raw or "gpt-5-codex"
+
+
+def _default_codex_approval() -> str:
+    raw = (os.getenv("CODEX_APPROVAL_POLICY") or "").strip()
+    return raw or "on-request"
+
+
+def _default_codex_sandbox() -> str:
+    raw = (os.getenv("CODEX_SANDBOX_MODE") or "workspace-write").strip()
+    return raw or "workspace-write"
+
+
+def _default_codex_network_access() -> bool:
+    raw = os.getenv("CODEX_NETWORK_ACCESS")
+    if raw is None:
+        return False
+    return raw.strip().lower() in {"1", "true", "on", "yes"}
+
+
+SLASH_COMMANDS: list[dict[str, str]] = [
+    {
+        "command": "/status",
+        "usage": "/status",
+        "description": "Show provider, model, sandbox, approval, and network settings.",
+    },
+    {
+        "command": "/model",
+        "usage": "/model <name>",
+        "description": "Pin a Codex model (e.g., gpt-5-codex, gpt-4.1-mini).",
+    },
+    {
+        "command": "/approvals",
+        "usage": "/approvals <on-request|always|never>",
+        "description": "Set the Codex approval policy for this room.",
+    },
+    {
+        "command": "/sandbox",
+        "usage": "/sandbox <workspace-write|read-only|danger-full-access>",
+        "description": "Control Codex sandbox mode for the room's workspace.",
+    },
+    {
+        "command": "/network",
+        "usage": "/network <on|off>",
+        "description": "Enable or disable outbound network access for Codex runs.",
+    },
+    {
+        "command": "/open",
+        "usage": "/open <path>",
+        "description": "Stream a file through the Codex adapter.",
+    },
+    {
+        "command": "/apply",
+        "usage": "/apply <patch>",
+        "description": "Send a patch for review or application depending on mode.",
+    },
+    {
+        "command": "/to-dev",
+        "usage": "/to-dev <message>",
+        "description": "Forward the PM note directly to the DEV room.",
+    },
+]
+
+
 def _resolve_agent_path(raw: str | None) -> str | None:
     if not raw:
         return None
@@ -338,6 +404,244 @@ async def _publish_event(room: str, evt: dict) -> None:
     await broadcast.publish(room, payload)
 
 
+def _normalize_approval_value(value: str | None) -> str | None:
+    if not value:
+        return None
+    normalized = value.strip().lower()
+    if not normalized:
+        return None
+    alias_map = {
+        "onrequest": "on-request",
+        "on-request": "on-request",
+        "request": "on-request",
+        "ask": "on-request",
+        "prompt": "on-request",
+        "never": "never",
+        "deny": "never",
+        "always": "always",
+        "auto": "always",
+    }
+    if normalized in alias_map:
+        return alias_map[normalized]
+    return None
+
+
+def _parse_optional_bool(value: str | None) -> bool | None:
+    if value is None:
+        return None
+    normalized = value.strip().lower()
+    if not normalized:
+        return None
+    if normalized in {"1", "true", "on", "yes"}:
+        return True
+    if normalized in {"0", "false", "off", "no"}:
+        return False
+    return None
+
+
+async def _maybe_handle_local_codex_command(room: str, message: str) -> bool:
+    cleaned = (message or "").strip()
+    if not cleaned.startswith("/"):
+        return False
+    parts = cleaned[1:].split(None, 1)
+    if not parts:
+        return False
+    command = parts[0].lower()
+    argument = parts[1].strip() if len(parts) > 1 else ""
+
+    from .db import get_setting as _get_setting
+    from .db import set_setting as _set_setting
+
+    if command == "model":
+        if not argument:
+            current = _get_setting(room, "codex_model") or _default_codex_model()
+            await _publish_event(
+                room,
+                {
+                    "type": "log",
+                    "text": (
+                        f"codex model: {current}. Use `/model <name>` to change, e.g., "
+                        "gpt-5-codex or gpt-4.1-mini."
+                    ),
+                },
+            )
+            return True
+        _set_setting(room, "codex_model", argument)
+        await _publish_event(
+            room,
+            {
+                "type": "log",
+                "text": f"codex model set to {argument}. Applies to the next turn.",
+            },
+        )
+        return True
+
+    if command in {"approvals", "approval", "approvalpolicy"}:
+        if not argument:
+            current = (
+                _get_setting(room, "codex_approval_policy") or _default_codex_approval()
+            )
+            await _publish_event(
+                room,
+                {
+                    "type": "log",
+                    "text": (
+                        "codex approval policy: "
+                        f"{current}. Options: on-request, always, never. "
+                        "Run `/approvals <option>` to change."
+                    ),
+                },
+            )
+            return True
+        normalized = _normalize_approval_value(argument)
+        if not normalized:
+            await _publish_event(
+                room,
+                {
+                    "type": "log",
+                    "text": (
+                        "Unknown approval policy. Choose one of: on-request, "
+                        "always, never."
+                    ),
+                },
+            )
+            return True
+        _set_setting(room, "codex_approval_policy", normalized)
+        await _publish_event(
+            room,
+            {
+                "type": "log",
+                "text": f"codex approval policy set to {normalized}.",
+            },
+        )
+        return True
+
+    if command in {"sandbox", "mode"}:
+        allowed = {"workspace-write", "read-only", "danger-full-access"}
+        if not argument:
+            current = (
+                _get_setting(room, "codex_sandbox_mode") or _default_codex_sandbox()
+            )
+            await _publish_event(
+                room,
+                {
+                    "type": "log",
+                    "text": (
+                        "codex sandbox mode: "
+                        f"{current}. Options: workspace-write, read-only, "
+                        "danger-full-access."
+                    ),
+                },
+            )
+            return True
+        normalized = argument.strip().lower()
+        if normalized not in allowed:
+            await _publish_event(
+                room,
+                {
+                    "type": "log",
+                    "text": (
+                        "Unknown sandbox mode. Choose workspace-write, read-only, "
+                        "or danger-full-access."
+                    ),
+                },
+            )
+            return True
+        _set_setting(room, "codex_sandbox_mode", normalized)
+        await _publish_event(
+            room,
+            {
+                "type": "log",
+                "text": f"codex sandbox mode set to {normalized}.",
+            },
+        )
+        return True
+
+    if command in {"network", "net"}:
+        if not argument:
+            current = _parse_optional_bool(_get_setting(room, "codex_network_access"))
+            if current is None:
+                current = _default_codex_network_access()
+            label = "enabled" if current else "disabled"
+            await _publish_event(
+                room,
+                {
+                    "type": "log",
+                    "text": (
+                        f"codex network access is {label}. Use `/network on` "
+                        "or `/network off` to change."
+                    ),
+                },
+            )
+            return True
+        desired = _parse_optional_bool(argument)
+        if desired is None:
+            await _publish_event(
+                room,
+                {
+                    "type": "log",
+                    "text": "Unknown network option. Use on/off, true/false, yes/no.",
+                },
+            )
+            return True
+        _set_setting(room, "codex_network_access", "1" if desired else "0")
+        await _publish_event(
+            room,
+            {
+                "type": "log",
+                "text": (
+                    "codex network access set to "
+                    f"{'enabled' if desired else 'disabled'}."
+                ),
+            },
+        )
+        return True
+
+    if command == "status":
+        from .db import get_agent as _get_agent
+
+        agent = _get_agent(room)
+        workspace = None
+        if agent:
+            try:
+                workspace = _resolve_agent_path(agent["path"])
+            except Exception:
+                workspace = None
+        provider = (
+            _get_setting(room, "provider") or os.getenv("PROVIDER", "codex")
+        ).lower()
+        model = _get_setting(room, "codex_model") or _default_codex_model()
+        approval = (
+            _get_setting(room, "codex_approval_policy") or _default_codex_approval()
+        )
+        sandbox = _get_setting(room, "codex_sandbox_mode") or _default_codex_sandbox()
+        network = _parse_optional_bool(_get_setting(room, "codex_network_access"))
+        if network is None:
+            network = _default_codex_network_access()
+        thread_id = _get_setting(room, "codex_thread_id") or "—"
+        lines = [
+            "codex status:",
+            f"- Provider: {provider}",
+            f"- Model: {model}",
+            f"- Approval: {approval}",
+            f"- Sandbox: {sandbox}",
+            f"- Network: {'enabled' if network else 'disabled'}",
+            f"- Thread: {thread_id}",
+        ]
+        if workspace:
+            lines.append(f"- Workspace: {workspace}")
+        await _publish_event(
+            room,
+            {
+                "type": "log",
+                "text": "\n".join(lines),
+            },
+        )
+        return True
+
+    return False
+
+
 async def _enqueue_message(
     room: str,
     message: str,
@@ -385,12 +689,21 @@ async def _enqueue_message(
     cleaned = message.strip()
     use_codex = pname == "codex"
     if use_codex:
+        if cleaned.startswith("/"):
+            handled_local = await _maybe_handle_local_codex_command(room, cleaned)
+            if handled_local:
+                await _publish_event(room, {"type": "done"})
+                return
         client = get_codex_client()
         from .db import get_agent as _get_agent
         from .db import set_setting as _set_setting
 
         agent = _get_agent(room)
         agent_path = _resolve_agent_path(agent["path"]) if agent else None
+        codex_model = _get_setting(room, "codex_model")
+        codex_approval = _get_setting(room, "codex_approval_policy")
+        codex_sandbox = _get_setting(room, "codex_sandbox_mode")
+        codex_network = _parse_optional_bool(_get_setting(room, "codex_network_access"))
         codex_prompt = cleaned[1:].strip() if cleaned.startswith("/") else cleaned
         if not codex_prompt:
             codex_prompt = cleaned
@@ -416,6 +729,10 @@ async def _enqueue_message(
                     message=codex_prompt,
                     thread_id=thread_id,
                     workspace=agent_path,
+                    sandbox_mode=codex_sandbox,
+                    approval_policy=codex_approval,
+                    model=codex_model,
+                    network_access_enabled=codex_network,
                 ):
                     etype = evt.get("type")
                     if etype == "thread":
@@ -660,6 +977,7 @@ if Path("style").exists():
     app.mount("/style", StaticFiles(directory="style"), name="style")
 
 TEMPLATES = Jinja2Templates(directory="web/templates")
+TEMPLATES.env.globals["slash_commands"] = SLASH_COMMANDS
 
 
 def _filter_time_hm(value: str) -> str:

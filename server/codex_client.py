@@ -27,6 +27,9 @@ class CodexClient:
         thread_id: str | None = None,
         workspace: str | None = None,
         sandbox_mode: str | None = None,
+        approval_policy: str | None = None,
+        model: str | None = None,
+        network_access_enabled: bool | None = None,
     ) -> AsyncIterator[dict]:
         payload: dict[str, object] = {
             "room": room,
@@ -38,6 +41,12 @@ class CodexClient:
             payload["workspace"] = workspace
         if sandbox_mode:
             payload["sandboxMode"] = sandbox_mode
+        if approval_policy:
+            payload["approvalPolicy"] = approval_policy
+        if model:
+            payload["model"] = model
+        if network_access_enabled is not None:
+            payload["networkAccessEnabled"] = network_access_enabled
         async with self._client.stream(
             "POST", "/codex/message/stream", json=payload
         ) as resp:
@@ -66,6 +75,9 @@ class CodexClientType:
         thread_id: str | None = None,
         workspace: str | None = None,
         sandbox_mode: str | None = None,
+        approval_policy: str | None = None,
+        model: str | None = None,
+        network_access_enabled: bool | None = None,
     ) -> AsyncIterator[dict]:  # pragma: no cover - interface
         raise NotImplementedError
 

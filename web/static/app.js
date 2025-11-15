@@ -1735,6 +1735,176 @@ async function requestCodexAuthLogin(room, triggerButton) {
   }
 }
 
+const SLASH_COMMANDS = Array.isArray(window.slashCommands) ? window.slashCommands : [];
+const __slashInputs = new WeakSet();
+
+function normalizeSlashCommands() {
+  return SLASH_COMMANDS.map((entry) => {
+    const command = typeof entry.command === 'string' ? entry.command.trim() : '';
+    if (!command.startsWith('/')) return null;
+    return {
+      command,
+      usage: (entry.usage && entry.usage.trim()) || command,
+      description: entry.description || ''
+    };
+  }).filter(Boolean);
+}
+
+const __normalizedSlashCommands = normalizeSlashCommands();
+
+function getSlashPrefix(textarea) {
+  if (!textarea) return null;
+  const value = textarea.value || '';
+  const caret = typeof textarea.selectionStart === 'number' ? textarea.selectionStart : value.length;
+  const raw = value.slice(0, caret);
+  if (raw.includes('\n')) return null;
+  const trimmed = raw.trimStart();
+  if (trimmed.length !== raw.length) return null; // require slash at start of line
+  if (!trimmed.startsWith('/')) return null;
+  const spaceIdx = trimmed.indexOf(' ');
+  if (spaceIdx !== -1 && caret > spaceIdx) return null;
+  return trimmed.slice(1).toLowerCase();
+}
+
+function filterSlashCommands(prefix) {
+  if (!__normalizedSlashCommands.length || prefix === null) return [];
+  const query = prefix.replace(/^[\s]+/, '');
+  if (!query || query === '?') return __normalizedSlashCommands;
+  return __normalizedSlashCommands.filter((cmd) => cmd.command.slice(1).toLowerCase().startsWith(query));
+}
+
+function hideSlashMenu(state) {
+  if (!state) return;
+  state.visible = false;
+  state.matches = [];
+  state.activeIndex = 0;
+  if (state.menu) {
+    state.menu.hidden = true;
+    state.menu.innerHTML = '';
+  }
+}
+
+function renderSlashMenu(state, matches) {
+  if (!state || !state.menu) return;
+  state.matches = matches;
+  if (state.activeIndex >= matches.length) state.activeIndex = 0;
+  state.menu.innerHTML = '';
+  matches.forEach((match, idx) => {
+    const btn = document.createElement('button');
+    btn.type = 'button';
+    btn.className = 'slash-menu-item';
+    if (idx === state.activeIndex) btn.classList.add('active');
+    btn.dataset.slashIndex = String(idx);
+    btn.dataset.slashCmd = match.command;
+    const title = document.createElement('div');
+    title.className = 'slash-menu-title';
+    title.textContent = match.usage;
+    const desc = document.createElement('div');
+    desc.className = 'slash-menu-desc';
+    desc.textContent = match.description;
+    btn.append(title, desc);
+    state.menu.appendChild(btn);
+  });
+  state.menu.hidden = false;
+  state.visible = true;
+}
+
+function moveSlashSelection(state, delta) {
+  if (!state || !state.visible) return;
+  const total = state.matches.length;
+  if (!total) return;
+  state.activeIndex = (state.activeIndex + delta + total) % total;
+  const buttons = state.menu.querySelectorAll('.slash-menu-item');
+  buttons.forEach((btn, idx) => {
+    if (idx === state.activeIndex) btn.classList.add('active');
+    else btn.classList.remove('active');
+  });
+}
+
+function applySlashCommand(state, match) {
+  if (!state || !match) return;
+  const textarea = state.textarea;
+  const value = textarea.value || '';
+  const firstBreak = value.search(/\s/);
+  const remainder = firstBreak >= 0 ? value.slice(firstBreak) : '';
+  const keep = remainder ? (remainder.startsWith(' ') ? remainder : ` ${remainder}`) : ' ';
+  textarea.value = `${match.command}${keep}`;
+  const caret = match.command.length + 1;
+  requestAnimationFrame(() => {
+    textarea.setSelectionRange(caret, caret);
+    textarea.focus();
+  });
+  hideSlashMenu(state);
+}
+
+function updateSlashMenu(state) {
+  if (!state) return;
+  const prefix = getSlashPrefix(state.textarea);
+  const matches = filterSlashCommands(prefix);
+  if (!matches.length) {
+    hideSlashMenu(state);
+    return;
+  }
+  state.activeIndex = 0;
+  renderSlashMenu(state, matches);
+}
+
+function setupSlashInput(textarea) {
+  if (!textarea || __slashInputs.has(textarea)) return;
+  const root = textarea.closest('[data-slash-root]');
+  if (!root) return;
+  const menu = root.querySelector('[data-slash-menu]');
+  if (!menu) return;
+  const state = {
+    textarea,
+    menu,
+    visible: false,
+    matches: [],
+    activeIndex: 0,
+  };
+  textarea.__slashState = state;
+  menu.addEventListener('mousedown', (event) => {
+    const item = event.target.closest('[data-slash-index]');
+    if (!item) return;
+    event.preventDefault();
+    const idx = Number(item.getAttribute('data-slash-index'));
+    const match = state.matches[idx];
+    if (match) applySlashCommand(state, match);
+  });
+  textarea.addEventListener('input', () => updateSlashMenu(state));
+  textarea.addEventListener('focus', () => updateSlashMenu(state));
+  textarea.addEventListener('blur', () => setTimeout(() => hideSlashMenu(state), 120));
+  textarea.addEventListener('keydown', (event) => {
+    if (!state.visible) return;
+    if (event.key === 'ArrowDown') {
+      event.preventDefault();
+      moveSlashSelection(state, 1);
+    } else if (event.key === 'ArrowUp') {
+      event.preventDefault();
+      moveSlashSelection(state, -1);
+    } else if (event.key === 'Enter' || event.key === 'Tab') {
+      event.preventDefault();
+      const match = state.matches[state.activeIndex];
+      applySlashCommand(state, match);
+    } else if (event.key === 'Escape') {
+      event.preventDefault();
+      hideSlashMenu(state);
+    }
+  });
+  __slashInputs.add(textarea);
+}
+
+function initSlashMenus() {
+  document.querySelectorAll('textarea[data-slash-input]').forEach((textarea) => setupSlashInput(textarea));
+}
+
+if (document.readyState === 'loading') {
+  document.addEventListener('DOMContentLoaded', initSlashMenus);
+} else {
+  initSlashMenus();
+}
+document.body.addEventListener('htmx:afterSwap', initSlashMenus);
+
 // PM helper: prefix '/to-dev ' and submit the PM form
 window.sendToDev = function(room){
   const hasDev = document.querySelector('.agent-card[data-room="dev"]');

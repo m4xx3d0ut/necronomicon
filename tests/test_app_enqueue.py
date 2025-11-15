@@ -108,3 +108,67 @@ async def test_codex_provider_converts_plain_text(monkeypatch, tmp_path):
     await asyncio.wait_for(consumer, timeout=1)
 
     assert client.prompts == ["ship the patch"]
+
+
+@pytest.mark.anyio("asyncio")
+async def test_local_model_command_updates_setting(monkeypatch, tmp_path):
+    dbmod.init_db()
+    room = f"pm_{uuid.uuid4().hex[:6]}"
+    dbmod.add_agent(kind="pm", room=room, label="PM Agent", path=".")
+    dbmod.set_setting(room, "provider", "codex")
+    events = []
+
+    class FailClient:
+        async def stream_chat(self, **kwargs):
+            raise AssertionError("codex client should not run for /model")
+
+    async def consume():
+        async for evt in broadcast.stream(room):
+            events.append(evt)
+            if evt.get("type") == "done":
+                break
+
+    monkeypatch.setattr("server.app.TRANSCRIPTS_DIR", tmp_path)
+    monkeypatch.setattr("server.app.get_codex_client", lambda: FailClient())
+
+    consumer = asyncio.create_task(consume())
+    await asyncio.sleep(0)
+    await _enqueue_message(room, "/model gpt-4.1-mini")
+    await asyncio.wait_for(consumer, timeout=1)
+
+    assert dbmod.get_setting(room, "codex_model") == "gpt-4.1-mini"
+    assert any("model set" in (evt.get("text") or "") for evt in events)
+
+
+@pytest.mark.anyio("asyncio")
+async def test_status_command_emits_log(monkeypatch, tmp_path):
+    dbmod.init_db()
+    room = f"pm_{uuid.uuid4().hex[:6]}"
+    dbmod.add_agent(kind="pm", room=room, label="PM Agent", path=".")
+    dbmod.set_setting(room, "provider", "codex")
+    dbmod.set_setting(room, "codex_model", "gpt-status-test")
+    events = []
+
+    class FailClient:
+        async def stream_chat(self, **kwargs):
+            raise AssertionError("codex client should not run for /status")
+
+    async def consume():
+        async for evt in broadcast.stream(room):
+            events.append(evt)
+            if evt.get("type") == "done":
+                break
+
+    monkeypatch.setattr("server.app.TRANSCRIPTS_DIR", tmp_path)
+    monkeypatch.setattr("server.app.get_codex_client", lambda: FailClient())
+
+    consumer = asyncio.create_task(consume())
+    await asyncio.sleep(0)
+    await _enqueue_message(room, "/status")
+    await asyncio.wait_for(consumer, timeout=1)
+
+    combined = "\n".join(
+        (evt.get("text") or "") for evt in events if evt.get("type") == "log"
+    )
+    assert "codex status" in combined
+    assert "gpt-status-test" in combined

@@ -1,3 +1,5 @@
+import json
+
 import httpx
 import pytest
 
@@ -31,6 +33,46 @@ async def test_codex_client_stream_chat_parses_sse():
     assert out[0]["type"] == "thread"
     assert out[1]["type"] == "token"
     assert out[-1]["type"] == "done"
+
+
+@pytest.mark.anyio("asyncio")
+async def test_codex_client_stream_chat_passes_options():
+    captured: dict[str, object] = {}
+
+    def handler(request):
+        if request.method == "POST" and request.url.path == "/codex/message/stream":
+            captured["json"] = json.loads(request.content.decode())
+
+            async def fake_stream():
+                yield b'data: {"type":"done"}\n\n'
+
+            return httpx.Response(
+                200,
+                headers={"content-type": "text/event-stream"},
+                content=fake_stream(),
+            )
+        return httpx.Response(404)
+
+    transport = httpx.MockTransport(handler)
+    client = CodexClient(base_url="http://test")
+    client._client = httpx.AsyncClient(transport=transport, base_url="http://test")  # type: ignore
+    async for evt in client.stream_chat(
+        room="pm",
+        message="/noop",
+        sandbox_mode="workspace-write",
+        approval_policy="on-request",
+        model="gpt-x",
+        network_access_enabled=True,
+    ):
+        if evt.get("type") == "done":
+            break
+
+    payload = captured.get("json")
+    assert payload is not None
+    assert payload["sandboxMode"] == "workspace-write"
+    assert payload["approvalPolicy"] == "on-request"
+    assert payload["model"] == "gpt-x"
+    assert payload["networkAccessEnabled"] is True
 
 
 def test_get_codex_client_feature_flag(monkeypatch):

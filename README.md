@@ -42,6 +42,7 @@ Run Modes
 Providers
 - Per-room provider selection: Codex (default), Echo, or OpenAI. When a room is set to Codex, regular text is wrapped in `/chat …` and slash commands run verbatim via the adapter using the agent's workspace.
 - Env defaults: `PROVIDER=codex` out of the box; set `PROVIDER=openai` (and `OPENAI_API_KEY`) or `PROVIDER=echo` to change the global default, or just choose per room in the UI.
+- Codex-specific helpers: use `/model <name>` to pin a Codex model (e.g., `gpt-5-codex`, `gpt-4.1-mini`), `/approvals <mode>` to toggle approval policy, `/sandbox <mode>` and `/network <on|off>` to adjust sandbox + network permissions, and `/status` for the current settings summary.
 
 PM ↔ Dev
 - Only the PM room exists on first launch; use the “+” button in the Agents list to create your DEV agent (pick the repo path you want it to work in).
