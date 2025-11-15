@@ -1711,6 +1711,20 @@ async def ui_agents_add(request: Request) -> HTMLResponse:
     label = label_raw.strip() if label_raw and label_raw.strip() else None
     path_raw = form.get("path")
     path = path_raw.strip() if path_raw and path_raw.strip() else None
+    # If creating a DEV agent, prefer the Files base mounted into the PM workspace
+    if kind == "dev" and path:
+        try:
+            # Resolve the selected repo path under allowed roots
+            repo_root = safe_path(path)
+            # Mount/link this repo into the PM workspace (default PM room)
+            alias = slugify_workspace_name(repo_root.name or "repo")
+            mount_path, _err = _ensure_pm_repo_link("pm", repo_root, alias)
+            if mount_path:
+                # Use the PM-mounted path so it stays under CODEX_HOME
+                path = str(mount_path)
+        except Exception:
+            # Fall back to raw value; safe_path may reject paths outside roots
+            pass
     from .db import add_agent as _add_agent
 
     room = _add_agent(kind=kind, room=None, label=label, path=path)
