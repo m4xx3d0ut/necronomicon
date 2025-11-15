@@ -99,19 +99,29 @@ function emitItem(res, item) {
   switch (item.type) {
     case 'agent_message':
       if (item.text) {
-        sendEvent(res, { type: 'token', text: item.text });
+        const payload = { type: 'agent_message', text: item.text };
+        if (item.id) payload.itemId = item.id;
+        if (item.status) payload.status = item.status;
+        sendEvent(res, payload);
       }
       break;
     case 'reasoning':
       if (item.text) {
-        sendEvent(res, { type: 'log', text: item.text });
+        const payload = { type: 'reasoning', text: item.text };
+        if (item.id) payload.itemId = item.id;
+        if (item.status) payload.status = item.status;
+        sendEvent(res, payload);
       }
       break;
     case 'command_execution': {
-      const status = item.status || 'in_progress';
-      const header = `[cmd:${status}] ${item.command}`;
-      const body = item.aggregated_output || '';
-      sendEvent(res, { type: 'log', text: `${header}\n${body}`.trim() });
+      const payload = {
+        type: 'command_execution',
+        command: item.command || '',
+        output: item.aggregated_output || '',
+        status: item.status || 'in_progress',
+      };
+      if (item.id) payload.itemId = item.id;
+      sendEvent(res, payload);
       break;
     }
     case 'file_change': {

@@ -177,7 +177,7 @@ class CodexMCPClient:
         elif event_type == "response.output_text.done":
             text = getattr(data, "text", None)
             if text:
-                yield {"type": "log", "text": text}
+                yield {"type": "agent_message", "text": text}
         elif event_type == "response.completed":
             yield {"type": "log", "text": "codex: run completed"}
         elif event_type == "response.error":
@@ -194,7 +194,7 @@ class CodexMCPClient:
         }:
             text = getattr(data, "delta", "")
             if text:
-                yield {"type": "log", "text": text}
+                yield {"type": "reasoning", "text": text}
         else:
             # Best-effort fallback
             maybe_text = getattr(data, "message", None) or getattr(data, "delta", None)
@@ -226,7 +226,7 @@ class CodexMCPClient:
         elif name == "reasoning_item_created":
             msg = text_hint or getattr(raw, "content", "")
             if msg:
-                yield {"type": "log", "text": f"codex reasoning: {msg}"}
+                yield {"type": "reasoning", "text": msg}
         elif name == "mcp_approval_requested":
             yield {
                 "type": "log",

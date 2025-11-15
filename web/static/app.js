@@ -106,6 +106,8 @@ if (document.readyState === 'loading') {
 // Minimal SSE client that appends tokens to whichever panes are currently mounted
 const __roomStreams = new Map(); // room -> { source, target }
 const __roomBubbles = new Map(); // room -> { el, text }
+const __roomAgentReplies = new Map(); // room -> { el, reasoningEl, agentEl, container, text }
+const __roomCommandSessions = new Map(); // room -> Map(commandKey -> session)
 const __roomStatus = new Map(); // room -> status
 const __roomStatusNotes = new Map(); // room -> string note
 const __pendingCodexAuth = new Map(); // room -> { popup }
@@ -257,6 +259,192 @@ function appendOrGrowBubble(container, room, text, isError) {
   scrollMessagesToBottom(container);
 }
 
+function mergeStreamText(existing, incoming, status) {
+  const current = existing || '';
+  const chunk = incoming || '';
+  if (!chunk) return current;
+  if (!current) return chunk;
+  const normalized = (status || '').toLowerCase();
+  const isFinal = normalized && !['in_progress', 'pending', 'started'].includes(normalized);
+  if (chunk === current) return current;
+  if (chunk.startsWith(current) && isFinal) {
+    return chunk;
+  }
+  if (current.endsWith(chunk)) {
+    return current;
+  }
+  return current + chunk;
+}
+
+function clearAgentReply(room) {
+  __roomAgentReplies.delete(room);
+}
+
+function ensureAgentReply(room, container, itemId) {
+  if (!room || !container) return null;
+  let entry = __roomAgentReplies.get(room);
+  if (entry) {
+    const targetChanged = entry.container !== container;
+    const disconnected = !entry.el || !entry.el.isConnected;
+    if (targetChanged || disconnected) {
+      __roomAgentReplies.delete(room);
+      entry = null;
+    }
+  }
+  if (entry && itemId && entry.itemId && entry.itemId !== itemId) {
+    __roomAgentReplies.delete(room);
+    entry = null;
+  }
+  if (!entry) {
+    const bubble = document.createElement('div');
+    bubble.className = `msg ${getRoomBubbleClass(room)} msg-agent-reply`;
+    const body = document.createElement('div');
+    body.className = 'msg-text';
+    const reasoningEl = document.createElement('div');
+    reasoningEl.className = 'msg-reasoning';
+    reasoningEl.hidden = true;
+    const agentEl = document.createElement('div');
+    agentEl.className = 'msg-agent-text';
+    agentEl.hidden = true;
+    body.append(reasoningEl, agentEl);
+    const timestamp = document.createElement('div');
+    timestamp.className = 'timestamp';
+    timestamp.textContent = `${room} • now`;
+    bubble.append(body, timestamp);
+    container.appendChild(bubble);
+    entry = {
+      el: bubble,
+      reasoningEl,
+      agentEl,
+      container,
+      reasoningText: '',
+      agentText: '',
+      itemId: itemId || null,
+    };
+  }
+  if (itemId && !entry.itemId) {
+    entry.itemId = itemId;
+  }
+  __roomAgentReplies.set(room, entry);
+  return entry;
+}
+
+function applyReasoningChunk(entry, text, status) {
+  if (!entry || !entry.reasoningEl) return;
+  entry.reasoningText = mergeStreamText(entry.reasoningText, text, status);
+  const trimmed = entry.reasoningText.trim();
+  entry.reasoningEl.hidden = trimmed.length === 0;
+  entry.reasoningEl.textContent = entry.reasoningText;
+  scrollMessagesToBottom(entry.container);
+}
+
+function applyAgentMessageChunk(entry, text, status) {
+  if (!entry || !entry.agentEl) return;
+  entry.agentText = mergeStreamText(entry.agentText, text, status);
+  const trimmed = entry.agentText.trim();
+  entry.agentEl.hidden = trimmed.length === 0;
+  entry.agentEl.innerHTML = '';
+  if (trimmed.length) {
+    entry.agentEl.append(renderTextWithLinks(entry.agentText));
+  }
+  scrollMessagesToBottom(entry.container);
+}
+
+function getCommandSessions(room) {
+  if (!room) return null;
+  if (!__roomCommandSessions.has(room)) {
+    __roomCommandSessions.set(room, new Map());
+  }
+  return __roomCommandSessions.get(room);
+}
+
+function clearCommandSessions(room) {
+  if (!room) return;
+  __roomCommandSessions.delete(room);
+}
+
+function uniqueCommandKey(base = 'cmd') {
+  return `${base}-${Date.now().toString(36)}-${Math.random().toString(16).slice(2, 6)}`;
+}
+
+function describeCommandStatus(status) {
+  const normalized = (status || '').toLowerCase();
+  if (!normalized || normalized === 'running' || normalized === 'in_progress' || normalized === 'started') {
+    return 'Running';
+  }
+  if (normalized === 'pending' || normalized === 'queued') return 'Pending';
+  if (['completed', 'succeeded', 'done', 'success'].includes(normalized)) return 'Completed';
+  if (['failed', 'errored', 'error', 'aborted'].includes(normalized)) return 'Failed';
+  if (['cancelled', 'canceled'].includes(normalized)) return 'Cancelled';
+  return status;
+}
+
+function isCommandStatusFinal(status) {
+  const normalized = (status || '').toLowerCase();
+  return ['completed', 'succeeded', 'done', 'failed', 'errored', 'error', 'aborted', 'cancelled', 'canceled'].includes(normalized);
+}
+
+function ensureCommandSession(room, container, payload) {
+  if (!room || !container) return null;
+  const sessions = getCommandSessions(room);
+  if (!sessions) return null;
+  const key = (payload && (payload.itemId || payload.command)) || uniqueCommandKey();
+  let entry = sessions.get(key);
+  if (!entry || !entry.el || !entry.el.isConnected) {
+    const bubble = document.createElement('div');
+    bubble.className = `msg ${getRoomBubbleClass(room)} msg-command`;
+    const header = document.createElement('div');
+    header.className = 'cmd-header';
+    const badge = document.createElement('span');
+    badge.className = 'cmd-badge';
+    badge.textContent = 'Command';
+    const code = document.createElement('code');
+    code.className = 'cmd-code';
+    const statusEl = document.createElement('span');
+    statusEl.className = 'cmd-status';
+    header.append(badge, code, statusEl);
+    const output = document.createElement('pre');
+    output.className = 'cmd-output';
+    output.hidden = true;
+    const ts = document.createElement('div');
+    ts.className = 'timestamp';
+    ts.textContent = `${room} • command`;
+    bubble.append(header, output, ts);
+    container.appendChild(bubble);
+    entry = {
+      key,
+      el: bubble,
+      header,
+      codeEl: code,
+      statusEl,
+      outputEl: output,
+      container,
+    };
+    sessions.set(key, entry);
+  }
+  entry.key = key;
+  entry.container = container;
+  return entry;
+}
+
+function updateCommandSession(entry, payload) {
+  if (!entry) return;
+  const command = (payload && payload.command) || entry.codeEl.textContent || '';
+  if (entry.codeEl) {
+    entry.codeEl.textContent = command || '(shell)';
+  }
+  const status = payload && payload.status;
+  if (entry.statusEl) {
+    entry.statusEl.textContent = describeCommandStatus(status);
+  }
+  const output = (payload && typeof payload.output === 'string' ? payload.output : '') || '';
+  if (entry.outputEl) {
+    entry.outputEl.textContent = output;
+    entry.outputEl.hidden = !output.trim();
+  }
+  scrollMessagesToBottom(entry.container);
+}
+
 function closeRoomStream(room) {
   const state = __roomStreams.get(room);
   if (state && state.source) {
@@ -264,6 +452,8 @@ function closeRoomStream(room) {
   }
   __roomStreams.delete(room);
   __roomBubbles.delete(room);
+  __roomAgentReplies.delete(room);
+  clearCommandSessions(room);
 }
 
 function handleStreamPayload(room, payload) {
@@ -274,10 +464,48 @@ function handleStreamPayload(room, payload) {
       setRoomStatus(room, 'running');
       appendOrGrowBubble(target, room, payload.text);
       break;
+    case 'reasoning': {
+      setRoomStatus(room, 'running', 'Reasoning');
+      __roomBubbles.delete(room);
+      const entry = ensureAgentReply(room, target, payload.itemId);
+      if (entry) applyReasoningChunk(entry, payload.text, payload.status);
+      break;
+    }
+    case 'agent_message': {
+      setRoomStatus(room, 'running');
+      __roomBubbles.delete(room);
+      const entry = ensureAgentReply(room, target, payload.itemId);
+      if (entry) applyAgentMessageChunk(entry, payload.text, payload.status);
+      break;
+    }
+    case 'command_execution': {
+      setRoomStatus(room, 'running', 'Command');
+      const entry = ensureCommandSession(room, target, payload);
+      if (entry) {
+        updateCommandSession(entry, payload);
+        if (isCommandStatusFinal(payload.status)) {
+          const sessions = getCommandSessions(room);
+          if (sessions && entry.key) {
+            sessions.delete(entry.key);
+          }
+        }
+      }
+      break;
+    }
     case 'log': {
       const text = describePayloadText(payload);
-      if (text) maybeLaunchPendingCodexAuth(room, payload.text || text);
-      if (text) appendLogBubble(target, room, text, 'log');
+      if (!text) break;
+      const normalized = text.trim().toLowerCase();
+      if (normalized === 'turn started') {
+        setRoomStatus(room, 'running', 'Turn started');
+        break;
+      }
+      if (normalized.startsWith('usage:')) {
+        setRoomStatus(room, 'idle', text.replace(/^usage:\s*/i, 'Usage').trim() || 'Usage updated');
+        break;
+      }
+      maybeLaunchPendingCodexAuth(room, payload.text || text);
+      appendLogBubble(target, room, text, 'log');
       setRoomStatus(room, 'running', text || undefined);
       break;
     }
@@ -292,17 +520,23 @@ function handleStreamPayload(room, payload) {
       else if (phase === 'idle') status = 'idle';
       setRoomStatus(room, status, text || undefined);
       __roomBubbles.delete(room);
+      clearAgentReply(room);
+      clearCommandSessions(room);
       break;
     }
     case 'tool':
       handleToolEvent(target, room, payload);
        setRoomStatus(room, 'running', payload.text || 'Tool');
       __roomBubbles.delete(room);
+      clearAgentReply(room);
+      clearCommandSessions(room);
       break;
     case 'patch':
       appendPatchBubble(target, room, payload.text);
       setRoomStatus(room, 'running', 'Patch ready');
       __roomBubbles.delete(room);
+      clearAgentReply(room);
+      clearCommandSessions(room);
       break;
     case 'error': {
       clearPendingCodexAuth(room, true);
@@ -311,12 +545,16 @@ function handleStreamPayload(room, payload) {
       setRoomStatus(room, 'error', msg);
       showToast(msg, 'error');
       __roomBubbles.delete(room);
+      clearAgentReply(room);
+      clearCommandSessions(room);
       break;
     }
     case 'done':
       clearPendingCodexAuth(room, true);
       setRoomStatus(room, 'idle');
       __roomBubbles.delete(room);
+      clearAgentReply(room);
+      clearCommandSessions(room);
       break;
     default:
       break;
@@ -359,6 +597,8 @@ function syncRoomStreams() {
       if (existing.target !== node) {
         existing.target = node;
         __roomBubbles.delete(room);
+        __roomAgentReplies.delete(room);
+        clearCommandSessions(room);
       }
       return;
     }
@@ -486,6 +726,7 @@ function resolveInitialRoom(slot) {
 let __left = resolveInitialRoom('left') || 'pm';
 let __right = resolveInitialRoom('right');
 let __single = null;
+let __singleOriginSlot = null;
 let __pairSeed = null;
 let __clickTimer = null;
 const AGENT_CLICK_DELAY_MS = 260;
@@ -574,14 +815,37 @@ window.addEventListener('keyup', (e) => {
   }
 });
 
+function adoptPaneIntoSingle(room) {
+  __singleOriginSlot = null;
+  if (!room) return false;
+  const singleHost = document.getElementById('pane-single');
+  if (!singleHost) return false;
+  const slot = __left === room ? 'left' : (__right === room ? 'right' : null);
+  if (!slot) return false;
+  const origin = document.getElementById(`pane-${slot}`);
+  if (!origin) return false;
+  const pane = origin.querySelector('.pane[data-room]');
+  if (!pane) return false;
+  if (pane.getAttribute('data-room') !== room) return false;
+  origin.innerHTML = '';
+  singleHost.innerHTML = '';
+  singleHost.appendChild(pane);
+  __singleOriginSlot = slot;
+  return true;
+}
+
 // Helpers for external calls
 function loadPane(side, room){
   if (!room) return;
   if (side === 'single') {
+    if (__single) exitSinglePane();
     __single = room;
     const layout = document.querySelector('.content');
     if (layout) layout.classList.add('single-pane-mode');
-    if (window.htmx) htmx.ajax('GET', `/ui/pane/${room}`, { target: '#pane-single', swap: 'innerHTML' });
+    const reused = adoptPaneIntoSingle(room);
+    if (!reused && window.htmx) {
+      htmx.ajax('GET', `/ui/pane/${room}`, { target: '#pane-single', swap: 'innerHTML' });
+    }
     localStorage.setItem('pane.single', room);
   } else {
     exitSinglePane();
@@ -600,7 +864,18 @@ function exitSinglePane(){
   const layout = document.querySelector('.content');
   if (layout) layout.classList.remove('single-pane-mode');
   const single = document.getElementById('pane-single');
-  if (single) single.innerHTML = '';
+  if (single) {
+    const pane = single.querySelector('.pane[data-room]');
+    if (pane && __singleOriginSlot) {
+      const target = document.getElementById(`pane-${__singleOriginSlot}`);
+      if (target) {
+        target.innerHTML = '';
+        target.appendChild(pane);
+      }
+    }
+    single.innerHTML = '';
+  }
+  __singleOriginSlot = null;
   localStorage.removeItem('pane.single');
   markActiveCards();
   markActivePanes();
@@ -630,7 +905,15 @@ document.body.addEventListener('htmx:afterSwap', (e) => {
     if (tgt && (tgt.id === 'pane-left' || tgt.id === 'pane-right' || tgt.id === 'pane-single')) {
       markActivePanes();
       const pane = tgt.querySelector('.pane[data-room]');
-      if (pane) syncComposerContext(pane.getAttribute('data-room'));
+      if (pane) {
+        const paneRoom = pane.getAttribute('data-room');
+        if (paneRoom) {
+          __roomAgentReplies.delete(paneRoom);
+          __roomBubbles.delete(paneRoom);
+          clearCommandSessions(paneRoom);
+        }
+        syncComposerContext(paneRoom);
+      }
     }
   } catch {}
 });

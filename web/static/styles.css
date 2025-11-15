@@ -339,6 +339,18 @@ body {
 }
 .msg { max-width:80%; min-width:50%; padding:10px 12px; border-radius:14px; border:1px solid var(--color-outline); line-height:1.35; box-shadow: var(--shadow-1); white-space:normal; overflow-wrap:anywhere; word-break:break-word; display:flex; flex-direction:column; gap:6px; }
 .msg-text, .msg .content { white-space:pre-line; }
+.msg-agent-reply .msg-text { gap:0; }
+.msg-reasoning, .msg-agent-text { white-space:pre-wrap; }
+.msg-reasoning { font-size:13px; color:var(--color-muted); background:rgba(255,255,255,0.03); border-left:2px solid rgba(255,255,255,0.2); border-radius:10px; padding:8px 10px; }
+.msg-agent-text { font-size:15px; line-height:1.5; margin-top:0; }
+.msg-reasoning[hidden], .msg-agent-text[hidden] { display:none; }
+.msg-reasoning:not([hidden]) + .msg-agent-text:not([hidden]) { margin-top:12px; display:block; }
+.msg-command .cmd-header { display:flex; align-items:center; gap:8px; font-size:12px; color:var(--color-muted); }
+.cmd-badge { text-transform:uppercase; letter-spacing:.6px; font-weight:600; }
+.cmd-code { flex:1; font-family:var(--font-mono, 'JetBrains Mono', monospace); font-size:12px; background:rgba(0,0,0,0.3); border:1px solid rgba(255,255,255,0.08); border-radius:8px; padding:4px 8px; color:var(--color-on-surface); }
+.cmd-status { font-size:12px; color:var(--color-secondary); }
+.cmd-output { background:#0f0f0f; border:1px solid rgba(255,255,255,0.07); border-radius:10px; padding:10px 12px; max-height:300px; overflow:auto; font-size:13px; line-height:1.35; }
+.cmd-output[hidden] { display:none; }
 .msg-log { font-size:13px; opacity:0.95; }
 .msg-status { border-style:dashed; background:rgba(255,255,255,0.04); }
 .msg-context { display:flex; flex-direction:column; gap:4px; background:rgba(0,0,0,0.15); border:1px dashed rgba(255,255,255,0.15); border-radius:10px; padding:6px 8px; }

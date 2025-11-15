@@ -23,11 +23,11 @@ dev:
 
 dev-backend:
 	# Backend only; exec so SIGINT is delivered directly to uvicorn
-	exec $(UVICORN) server.app:app --reload --host $(BACKEND_HOST) --port $(BACKEND_PORT)
+	bash -lc 'set -a; source .env 2>/dev/null || true; set +a; exec "$(UVICORN)" server.app:app --reload --host "$(BACKEND_HOST)" --port "$(BACKEND_PORT)"'
 
 dev-backend-noreload:
 	# Backend only, no autoreload (more stable for testing)
-	exec $(UVICORN) server.app:app --host $(BACKEND_HOST) --port $(BACKEND_PORT)
+	bash -lc 'set -a; source .env 2>/dev/null || true; set +a; exec "$(UVICORN)" server.app:app --host "$(BACKEND_HOST)" --port "$(BACKEND_PORT)"'
 
 dev-codex:
 	set -a; \

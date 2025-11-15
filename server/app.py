@@ -319,7 +319,12 @@ async def _publish_event(room: str, evt: dict) -> None:
     payload = dict(evt)
     etype = payload.get("type")
     text_for_storage: str | None = None
-    if etype and etype != "token":
+    if etype and etype not in {
+        "token",
+        "reasoning",
+        "agent_message",
+        "command_execution",
+    }:
         text_for_storage = _normalize_event_text(payload) or None
         if text_for_storage and not isinstance(payload.get("text"), str):
             payload["text"] = text_for_storage
@@ -415,6 +420,37 @@ async def _enqueue_message(
                     elif etype == "token":
                         await _publish_event(
                             room, {"type": "token", "text": evt.get("text", "")}
+                        )
+                    elif etype == "reasoning":
+                        await _publish_event(
+                            room,
+                            {
+                                "type": "reasoning",
+                                "text": evt.get("text", ""),
+                                "itemId": evt.get("itemId"),
+                                "status": evt.get("status"),
+                            },
+                        )
+                    elif etype == "agent_message":
+                        await _publish_event(
+                            room,
+                            {
+                                "type": "agent_message",
+                                "text": evt.get("text", ""),
+                                "itemId": evt.get("itemId"),
+                                "status": evt.get("status"),
+                            },
+                        )
+                    elif etype == "command_execution":
+                        await _publish_event(
+                            room,
+                            {
+                                "type": "command_execution",
+                                "command": evt.get("command"),
+                                "output": evt.get("output"),
+                                "status": evt.get("status"),
+                                "itemId": evt.get("itemId"),
+                            },
                         )
                     elif etype == "log":
                         await _publish_event(
