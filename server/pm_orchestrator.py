@@ -15,7 +15,79 @@ from .db import (
 )
 
 
-async def extract_tasks_from_markdown(md: str) -> List[dict]:
+def _provider_for_room(room: str) -> str:
+    try:
+        from .db import get_setting as _get_setting
+
+        return (
+            _get_setting(room, "provider") or os.getenv("PROVIDER", "codex")
+        ).lower()
+    except Exception:
+        return os.getenv("PROVIDER", "codex").lower()
+
+
+async def _extract_with_codex(md: str, room: str) -> Optional[List[dict]]:
+    """Attempt task extraction via Codex provider.
+
+    Returns a list of normalized tasks or None on failure so caller can fallback.
+    """
+    from .codex_client import get_codex_client
+
+    client = get_codex_client()
+    prompt = (
+        "You are a project manager. Extract a concise ordered list of atomic dev "
+        "tasks from the provided Markdown. Return JSON with an array under key "
+        "'tasks', each having 'title' and 'detail'. Return ONLY JSON.\n\n" + md
+    )
+    buf: List[str] = []
+    try:
+        async for evt in client.stream_chat(room=room, message=prompt):
+            et = evt.get("type")
+            if et == "agent_message" and isinstance(evt.get("text"), str):
+                buf.append(evt.get("text"))
+            elif et == "error":
+                # Give up quickly so we can fallback
+                return None
+        raw = ("".join(buf)).strip()
+        if not raw:
+            return None
+        import json as _json
+
+        try:
+            data = _json.loads(raw)
+        except Exception:
+            # best-effort: try to extract a JSON object substring
+            import re as _re
+
+            m = _re.search(r"\{[\s\S]*\}", raw)
+            if not m:
+                return None
+            data = _json.loads(m.group(0))
+        tasks = data.get("tasks") or []
+        out: List[dict] = []
+        for t in tasks:
+            title = str((t.get("title") if isinstance(t, dict) else t) or "").strip()
+            detail = str(
+                (t.get("detail") if isinstance(t, dict) else title) or ""
+            ).strip()
+            if title:
+                out.append({"title": title, "detail": detail or title})
+        return out or None
+    except Exception:
+        return None
+
+
+async def extract_tasks_from_markdown(md: str, room: str = "pm") -> List[dict]:
+    # Prefer Codex when explicitly enabled and PM provider is codex
+    codex_pm_enabled = os.getenv("FEATURE_CODEX_PM", "0").strip().lower() in {
+        "1",
+        "true",
+        "on",
+    }
+    if codex_pm_enabled and _provider_for_room(room) == "codex":
+        tasks = await _extract_with_codex(md, room)
+        if tasks:
+            return tasks
     api_key = os.getenv("OPENAI_API_KEY")
     model = os.getenv("OPENAI_MODEL", "gpt-4o-mini")
     base_url = os.getenv("OPENAI_BASE_URL", "https://api.openai.com/v1").rstrip("/")
@@ -67,7 +139,7 @@ async def extract_tasks_from_markdown(md: str) -> List[dict]:
 
 async def start_from_markdown(room: str, source_doc: str, content: str) -> None:
     # create tasks and set orchestrator active
-    tasks = await extract_tasks_from_markdown(content)
+    tasks = await extract_tasks_from_markdown(content, room)
     add_tasks(room, source_doc, tasks)
     set_setting(room, "pm_active", "1")
     set_setting(room, "pm_source", source_doc)
@@ -104,6 +176,27 @@ async def dispatch_task_by_id(enqueue_message, room: str, task_id: int) -> None:
     )
 
 
+async def _final_summary_with_codex(checklist: str, room: str) -> Optional[str]:
+    from .codex_client import get_codex_client
+
+    client = get_codex_client()
+    prompt = (
+        "Summarize these tasks and outcomes in <= 120 words and include the "
+        "checklist exactly as provided (do not add items):\n\n" + checklist
+    )
+    buf: List[str] = []
+    try:
+        async for evt in client.stream_chat(room=room, message=prompt):
+            if evt.get("type") == "agent_message" and isinstance(evt.get("text"), str):
+                buf.append(evt.get("text"))
+            elif evt.get("type") == "error":
+                return None
+        text = ("".join(buf)).strip()
+        return text or None
+    except Exception:
+        return None
+
+
 async def final_summary(enqueue_message, room: str) -> None:
     tasks = list_tasks(room)
     total = len(tasks)
@@ -112,7 +205,18 @@ async def final_summary(enqueue_message, room: str) -> None:
     model = os.getenv("OPENAI_MODEL", "gpt-4o-mini")
     base_url = os.getenv("OPENAI_BASE_URL", "https://api.openai.com/v1").rstrip("/")
     summary = None
-    if api_key and total > 0:
+    # Prefer Codex summary when PM provider is codex; else use OpenAI if present
+    codex_pm_enabled = os.getenv("FEATURE_CODEX_PM", "0").strip().lower() in {
+        "1",
+        "true",
+        "on",
+    }
+    if total > 0 and codex_pm_enabled and _provider_for_room(room) == "codex":
+        checklist = "\n".join(
+            [f"- [{'x' if t['status']=='done' else ' '}] {t['title']}" for t in tasks]
+        )
+        summary = await _final_summary_with_codex(checklist, room)
+    elif api_key and total > 0:
         checklist = "\n".join(
             [f"- [{'x' if t['status']=='done' else ' '}] {t['title']}" for t in tasks]
         )

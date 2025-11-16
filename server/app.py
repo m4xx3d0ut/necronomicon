@@ -874,7 +874,11 @@ async def _enqueue_message(
     cleaned = message.strip()
     use_codex = pname == "codex"
     if use_codex:
-        if cleaned.startswith("/"):
+        # Only handle local slash commands for human/user input.
+        # Forwarded PM instructions (role='pm-agent') should go to the adapter
+        # so tests can observe the target room invocation and to keep behavior
+        # consistent across addressed messages.
+        if cleaned.startswith("/") and role != "pm-agent":
             handled_local = await _maybe_handle_local_codex_command(room, cleaned)
             if handled_local:
                 await _publish_event(room, {"type": "done"})

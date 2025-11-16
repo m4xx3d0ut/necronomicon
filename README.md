@@ -5,18 +5,21 @@ A minimal, streaming chat UI with two panes (PM and Dev), a file browser, and a 
 Quickstart
 - Local (simulation mode):
   - make setup
-  - make dev (app on :8000)
-- make dev-codex (adapter on :8787)
-- make smoke-codex (optional) — once both services are running, fire a single prompt through the adapter to verify CLI auth/stdin still works
+  - make dev (backend on :8800, adapter on :8787)
+  - Open http://localhost:8800
+- Optional separate processes:
+  - make dev-backend (backend only on :8800)
+  - make dev-codex (adapter only on :8787)
+- make smoke-codex (optional) — once services are running, fire a single prompt through the adapter to verify CLI auth/stdin still works
 - make kill (cleanup lingering dev services if a port is stuck)
-  - Open http://localhost:8000
 - Docker Compose (app + adapter):
   - make compose-up
 
 Make Targets
 - make setup — create venv, install deps, install git hooks
-- make dev — run Starlette app with reload on :8000
-- make dev-codex — run Node adapter on :8787
+- make dev — run backend (reload) and codex-adapter concurrently (ports :8800 and :8787)
+- make dev-backend — backend only (binds BACKEND_HOST, default 0.0.0.0) on :8800
+- make dev-codex — Node adapter only on :8787
 - make kill — stop lingering uvicorn/node dev processes (uses BACKEND_PORT)
 - make test — run pytest with coverage
 - make fmt — format Python via Black
@@ -43,6 +46,13 @@ Providers
 - Per-room provider selection: Codex (default), Echo, or OpenAI. When a room is set to Codex, regular text is wrapped in `/chat …` and slash commands run verbatim via the adapter using the agent's workspace.
 - Env defaults: `PROVIDER=codex` out of the box; set `PROVIDER=openai` (and `OPENAI_API_KEY`) or `PROVIDER=echo` to change the global default, or just choose per room in the UI.
 - Codex-specific helpers: use `/model <name>` to pin a Codex model (e.g., `gpt-5-codex`, `gpt-4.1-mini`), `/approvals <mode>` to toggle approval policy, `/sandbox <mode>` and `/network <on|off>` to adjust sandbox + network permissions, and `/status` for the current settings summary.
+
+Codex PM Orchestration
+- To run PM planning (task extraction and summaries) via Codex instead of the Chat API:
+  - export `FEATURE_CODEX_PM=1`
+  - ensure the PM pane’s Provider is set to `Codex` (or export `PROVIDER=codex`)
+  - run `make dev` (or `make dev-backend` plus `make dev-codex`)
+  - upload a Markdown spec via “Run Spec”; PM extraction and summary will use Codex. If Codex is unavailable, the app falls back to the existing OpenAI/fallback paths.
 
 PM ↔ Dev
 - Only the PM room exists on first launch; use the “+” button in the Agents list to create your DEV agent (pick the repo path you want it to work in).
@@ -91,7 +101,12 @@ Operations
   - Adapter enforces `REPO_ROOT` (plus any paths listed in `CODEX_ALLOWED_ROOTS`) as the only working directories.
 - Health:
   - Adapter badge uses a fast `GET /codex/version` probe; see header chips.
-  - App health: `GET /health`.
+- App health: `GET /health`.
+
+Ports & LAN Access
+- Backend: `:8800` (configurable with `BACKEND_PORT`).
+- Adapter: `:8787` (configurable via `PORT`/`CODEX_PORT`/`CODEX_ADAPTER_PORT`).
+- Local LAN: dev targets bind to `0.0.0.0` by default. Reach the app at `http://<your-host-ip>:8800`. Override with `BACKEND_HOST=127.0.0.1` to restrict to localhost.
 - Auth:
   - Set `BASIC_AUTH_USER`/`BASIC_AUTH_PASS` and use `/login` for a cookie session.
 - PM workspaces & reset:
