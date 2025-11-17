@@ -217,8 +217,23 @@ _repo_index_cache: Dict[Path, Dict[str, Any]] = {}
 
 
 def get_repo_choices() -> List[dict[str, str]]:
+    """Return repo choices for the Files dropdown.
+
+    Always display the project directory name to the user, regardless of any
+    custom label stored in configuration. This keeps the Files selector aligned
+    with the requirement to show folder names like "nm-test-0" rather than
+    agent labels.
+    """
     choices, _roots = _get_repos_state()
-    return [{"label": choice.label, "value": choice.value} for choice in choices]
+    out: List[dict[str, str]] = []
+    for choice in choices:
+        # Prefer the actual directory name for display
+        try:
+            name = choice.base.name or choice.label or choice.value
+        except Exception:
+            name = choice.label or choice.value
+        out.append({"label": name, "value": choice.value})
+    return out
 
 
 def get_repo_choice_for_value(value: str | Path) -> RepoChoice | None:

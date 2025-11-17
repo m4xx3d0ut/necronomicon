@@ -1703,6 +1703,32 @@ app.add_route("/ui/snippet", ui_snippet, methods=["GET"])
 app.add_route("/ui/files/index", ui_files_index, methods=["GET"])
 
 
+async def ui_repo_choices(request: Request) -> JSONResponse:
+    """Return available repo choices for the Files dropdown.
+
+    Accepts optional `force=1` to bypass the cached list so the UI can
+    immediately reflect newly created projects.
+    """
+    force = (request.query_params.get("force") or "0").lower() in {
+        "1",
+        "true",
+        "yes",
+        "on",
+    }
+    if force:
+        # Nudge the fs repo cache to refresh on next read
+        try:
+            from . import fs as _fs  # type: ignore
+
+            _fs._repo_cache["ts"] = 0.0  # type: ignore[attr-defined]
+        except Exception:
+            pass
+    return JSONResponse({"choices": get_repo_choices()})
+
+
+app.add_route("/ui/repos/choices", ui_repo_choices, methods=["GET"])
+
+
 async def preview_stream(request: Request) -> StreamingResponse:
     rel = request.query_params.get("path")
     if not rel:
@@ -2069,8 +2095,9 @@ async def ui_agents_add(request: Request) -> HTMLResponse:
                     path = str(candidate)
                     try:
                         # Add to repos.json so it appears in Files even if
-                        # discovery is off
-                        add_repo_to_config(path, label or slug)
+                        # discovery is off. Use the project dir name/slug for
+                        # the Files UI rather than any agent label.
+                        add_repo_to_config(path, slug)
                     except Exception:
                         pass
                 else:
@@ -2086,7 +2113,8 @@ async def ui_agents_add(request: Request) -> HTMLResponse:
                             _init_git_repo(abs_p)
                             path = str(abs_p)
                             try:
-                                add_repo_to_config(path, label or abs_p.name)
+                                # Prefer the actual directory name for Files UI
+                                add_repo_to_config(path, abs_p.name)
                             except Exception:
                                 pass
         except Exception:

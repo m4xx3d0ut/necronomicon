@@ -179,6 +179,30 @@ if (document.readyState === 'loading') {
   initFilesBrowseForm();
 }
 
+async function refreshFilesDropdown(preferredPath) {
+  try {
+    const select = document.getElementById('files-rel-select');
+    if (!select) return;
+    const resp = await fetch('/ui/repos/choices?force=1');
+    if (!resp.ok) return;
+    const data = await resp.json().catch(() => null);
+    const choices = (data && Array.isArray(data.choices)) ? data.choices : [];
+    const frag = document.createDocumentFragment();
+    choices.forEach((c) => {
+      const opt = document.createElement('option');
+      opt.value = c.value;
+      opt.textContent = c.label || c.value;
+      frag.appendChild(opt);
+    });
+    const old = (preferredPath || '').trim() || select.value || getStoredFilesBase() || '.';
+    select.innerHTML = '';
+    select.appendChild(frag);
+    const next = choices.some((c) => c.value === old) ? old : (choices[0] ? choices[0].value : '.');
+    select.value = next;
+    setStoredFilesBase(next);
+  } catch {}
+}
+
 document.addEventListener('files:base-change', () => {
   __fileIndexCache.clear();
   __fileIndexPending.clear();
@@ -833,6 +857,8 @@ window.agentAddMenu = function () {
     const resp = await fetch('/ui/agents/add', { method: 'POST', body: fd });
     let data = null; try { data = await resp.json(); } catch {}
     if (window.htmx) { htmx.ajax('GET', '/ui/agents', { target: '#agents-list', swap: 'innerHTML' }); }
+    // Ensure Files dropdown reflects any new project immediately
+    refreshFilesDropdown();
     if (data && data.room) {
       const side = (data.kind === 'pm') ? 'left' : 'right';
       loadPane(side, data.room);
@@ -1226,6 +1252,8 @@ window.newDevAgent = async function (path) {
     if (window.htmx) {
       htmx.ajax('GET', '/ui/agents', { target: '#agents-list', swap: 'innerHTML' });
     }
+    // Keep Files selector in sync after quick-add
+    refreshFilesDropdown();
     if (data && data.room) {
       loadPane('right', data.room);
       showToast(`DEV agent ${data.room} ready (cwd: ${cwd})`);

@@ -20,6 +20,13 @@ Make Targets
 - make dev — run backend (reload) and codex-adapter concurrently (ports :8800 and :8787)
 - make dev-backend — backend only (binds BACKEND_HOST, default 0.0.0.0) on :8800
 - make dev-codex — Node adapter only on :8787
+- Local Codex adapter (Python, temporary):
+  - The `codex-ada-local` make target is temporarily disabled because
+    sourcing `.env` can set `CODEX_DEFAULT_MODEL`/`CODEX_FLAGS` in a way
+    that requires HTTP auth and may yield `401 Unauthorized` during smoke
+    tests. Run it directly instead:
+    - `python tools/codex_local_adapter.py`
+    - Optionally clear env overrides when using make: `CODEX_FLAGS= CODEX_DEFAULT_MODEL= make -e codex-ada-local-direct`
 - make kill — stop lingering uvicorn/node dev processes (uses BACKEND_PORT)
 - make test — run pytest with coverage
 - make fmt — format Python via Black

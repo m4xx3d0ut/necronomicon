@@ -39,6 +39,17 @@ dev-codex:
 codex-ada:
 	bash tools/run_adapter.sh
 
+# codex-ada-local is temporarily disabled because sourcing .env changes
+# Codex model/flags in a way that can require API auth and cause 401s.
+# Start the local adapter directly with Python instead:
+#   $ python tools/codex_local_adapter.py
+# If you really want a make target, run:
+#   $ CODEX_FLAGS= CODEX_DEFAULT_MODEL= make -e codex-ada-local-direct
+
+.PHONY: codex-ada-local-direct
+codex-ada-local-direct:
+	REPO_ROOT="$(CURDIR)" "$(PYTHON)" tools/codex_local_adapter.py
+
 test:
 	$(PYTEST) -q --cov=server --cov-report=term-missing
 
