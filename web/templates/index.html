@@ -4,7 +4,16 @@
   <aside class="sidebar">
     <div class="sidebar-inner">
       <div class="sidebar-section agents-section">
-        <div class="section-title">Agents <button class="icon-btn" type="button" onclick="window.agentAddMenu && window.agentAddMenu()" title="Add agent">+</button></div>
+        <div class="section-title">
+          Agents
+          <div style="display:flex; gap:6px; align-items:center; margin-left:auto;">
+            <label style="display:flex; align-items:center; gap:6px; font-size:11px; color: var(--color-muted);">
+              <input type="checkbox" id="toggle-archived" onchange="window.toggleShowArchived && window.toggleShowArchived(this.checked)" />
+              Show archived
+            </label>
+            <button class="icon-btn" type="button" onclick="window.agentAddMenu && window.agentAddMenu()" title="Add agent">+</button>
+          </div>
+        </div>
         <div class="list" id="agents-list" hx-get="/ui/agents" hx-trigger="load" hx-swap="innerHTML"></div>
       </div>
       <div class="sidebar-section files-section">

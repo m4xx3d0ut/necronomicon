@@ -6,7 +6,11 @@ from datetime import datetime, timezone
 from pathlib import Path
 from typing import List, Optional
 
-from .workspaces import ensure_pm_workspace
+from .workspaces import (
+    ensure_pm_workspace,
+    link_repo_into_workspace,
+    slugify_workspace_name,
+)
 
 DB_PATH = Path(os.getenv("DB_PATH", "var/data.db")).resolve()
 DB_PATH.parent.mkdir(parents=True, exist_ok=True)
@@ -155,6 +159,68 @@ def ensure_default_agents() -> None:
     cx.commit()
 
 
+def _pm_workspace_path() -> Path | None:
+    try:
+        agent = get_agent("pm")
+        if not agent:
+            return None
+        p = agent["path"]
+        return Path(p).expanduser().resolve() if p else None
+    except Exception:
+        return None
+
+
+def ensure_dev_agents_for_paths(paths: list[str | Path]) -> int:
+    """Seed DEV agents for the given filesystem paths if missing.
+
+    Each path is mounted into the PM workspace (so DEV runs stay under CODEX_HOME),
+    then a DEV agent is created pointing at that mounted path. Existing agents with
+    the same path are left untouched.
+    Returns the number of agents created.
+    """
+    if not paths:
+        return 0
+    pm_ws = _pm_workspace_path() or Path(ensure_pm_workspace("pm", "PM Agent"))
+    cx = _get_conn()
+    # Build a set of existing DEV working paths (normalized)
+    cur = cx.execute("SELECT path FROM agents WHERE kind='dev' AND path IS NOT NULL")
+    existing = set()
+    for row in cur.fetchall():
+        try:
+            existing.add(str(Path(row[0]).expanduser().resolve()))
+        except Exception:
+            existing.add(str(row[0]))
+
+    created = 0
+    for p in paths:
+        try:
+            repo_root = Path(p).expanduser().resolve()
+            if not repo_root.exists() or not repo_root.is_dir():
+                continue
+            alias = slugify_workspace_name(repo_root.name or "repo")
+            mount_path = link_repo_into_workspace(pm_ws, repo_root, alias)
+            normalized = str(mount_path.expanduser().resolve())
+            if normalized in existing:
+                continue
+            # Create a dev agent with label derived from folder name
+            cx.execute(
+                "INSERT INTO agents(room,kind,label,path,created_ts) VALUES(?,?,?,?,?)",
+                (
+                    next_dev_room(),
+                    "dev",
+                    repo_root.name,
+                    normalized,
+                    now_iso(),
+                ),
+            )
+            existing.add(normalized)
+            created += 1
+        except Exception:
+            continue
+    cx.commit()
+    return created
+
+
 def agent_exists(room: str) -> bool:
     cx = _get_conn()
     cur = cx.execute("SELECT 1 FROM agents WHERE room=? LIMIT 1", (room,))
@@ -176,11 +242,29 @@ def ensure_dev_paths(default_path: str | None = ".") -> None:
     cx.commit()
 
 
-def list_agents() -> List[sqlite3.Row]:
+def list_agents(include_archived: bool = False) -> List[sqlite3.Row]:
     cx = _get_conn()
-    cur = cx.execute(
-        "SELECT room, kind, label, path FROM agents ORDER BY created_ts ASC"
-    )
+    if include_archived:
+        cur = cx.execute(
+            (
+                "SELECT a.room, a.kind, a.label, a.path, COALESCE(s.value,'0') AS "
+                "archived "
+                "FROM agents a "
+                "LEFT JOIN settings s ON s.room=a.room AND s.key='archived' "
+                "ORDER BY a.created_ts ASC"
+            )
+        )
+    else:
+        # Exclude rooms marked archived in settings
+        cur = cx.execute(
+            (
+                "SELECT a.room, a.kind, a.label, a.path, COALESCE(s.value,'0') AS "
+                "archived "
+                "FROM agents a "
+                "LEFT JOIN settings s ON s.room=a.room AND s.key='archived' "
+                "WHERE COALESCE(s.value,'0') != '1' ORDER BY a.created_ts ASC"
+            )
+        )
     return cur.fetchall()
 
 
@@ -252,6 +336,36 @@ def add_event(room: str, type_: str, text: Optional[str]) -> None:
         "INSERT INTO events(ts, room, type, text) VALUES(?,?,?,?)",
         (now_iso(), room, type_, text),
     )
+    cx.commit()
+
+
+def archive_agent(room: str) -> None:
+    """Mark an agent as archived (hidden from list by default)."""
+    # Don't archive unknown rooms silently
+    if not agent_exists(room):
+        return
+    set_setting(room, "archived", "1")
+    add_event(room, "archived", f"Agent {room} archived")
+
+
+def unarchive_agent(room: str) -> None:
+    if not agent_exists(room):
+        return
+    set_setting(room, "archived", "0")
+    add_event(room, "unarchived", f"Agent {room} unarchived")
+
+
+def delete_agent(room: str) -> None:
+    """Permanently remove agent and its data (messages/events/tasks/settings)."""
+    if room == "pm":
+        # Safety: never delete the primary PM agent from helpers
+        return
+    cx = _get_conn()
+    cx.execute("DELETE FROM messages WHERE room=?", (room,))
+    cx.execute("DELETE FROM events WHERE room=?", (room,))
+    cx.execute("DELETE FROM tasks WHERE room=?", (room,))
+    cx.execute("DELETE FROM settings WHERE room=?", (room,))
+    cx.execute("DELETE FROM agents WHERE room=?", (room,))
     cx.commit()
 
 

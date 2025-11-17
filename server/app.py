@@ -64,6 +64,18 @@ init_db()
 ensure_default_agents()
 ensure_dev_paths(os.getenv("DEFAULT_DEV_CWD", "."))
 
+# Optional: seed DEV agents from configured repo choices only (not discovered)
+if os.getenv("SEED_DEV_AGENTS_FROM_REPOS", "0").strip() in {"1", "true", "on", "yes"}:
+    try:
+        from .db import ensure_dev_agents_for_paths
+        from .fs import get_configured_repo_paths
+
+        _paths = [str(p) for p in get_configured_repo_paths()]
+        ensure_dev_agents_for_paths([p for p in _paths if p])
+    except Exception:
+        # best-effort; ignore failures at startup
+        pass
+
 
 logger = logging.getLogger(__name__)
 
@@ -76,6 +88,40 @@ def _ensure_codex_home() -> None:
 
 
 _ensure_codex_home()
+
+
+def _ensure_codex_config_and_auth_env() -> None:
+    """Ensure `$CODEX_HOME/config.toml` exists and align auth location.
+
+    - If a repo-local template exists at `config/codex_pm_config.toml`, copy it to
+      `$CODEX_HOME/config.toml` on first run (do not overwrite user changes).
+    - Point our auth reader to `$CODEX_HOME/auth.json` unless explicitly overridden
+      via `CODEX_AUTH_JSON`.
+    """
+    codex_home = Path(os.getenv("CODEX_HOME", get_pm_root()))
+    codex_home.mkdir(parents=True, exist_ok=True)
+
+    # Seed config.toml from repo template if not present
+    dest_cfg = codex_home / "config.toml"
+    src_cfg = Path(os.getenv("CODEX_PM_CONFIG_PATH", "config/codex_pm_config.toml"))
+    try:
+        force = (os.getenv("CODEX_PM_CONFIG_FORCE") or "0").strip().lower() in {
+            "1",
+            "true",
+            "on",
+            "yes",
+        }
+        if src_cfg.exists() and (force or not dest_cfg.exists()):
+            dest_cfg.write_text(src_cfg.read_text(encoding="utf-8"), encoding="utf-8")
+    except Exception:
+        # best-effort; startup should not fail if copy fails
+        pass
+
+    # Align auth.json path with CODEX_HOME unless already pinned by env
+    os.environ.setdefault("CODEX_AUTH_JSON", str(codex_home / "auth.json"))
+
+
+_ensure_codex_config_and_auth_env()
 
 PREVIEW_TEXT_MAX_BYTES = int(os.getenv("PREVIEW_TEXT_MAX_BYTES", "65536"))
 PREVIEW_IMAGE_MAX_BYTES = int(os.getenv("PREVIEW_IMAGE_MAX_BYTES", "2097152"))
@@ -498,15 +544,26 @@ def _normalize_approval_value(value: str | None) -> str | None:
     if not normalized:
         return None
     alias_map = {
+        # Always prompt for approval
+        "untrusted": "untrusted",
+        "always": "untrusted",
+        "all": "untrusted",
+        "ask-always": "untrusted",
+        # Prompt on specific request types
         "onrequest": "on-request",
         "on-request": "on-request",
         "request": "on-request",
         "ask": "on-request",
         "prompt": "on-request",
+        # Prompt only on failures that need escalation
+        "onfailure": "on-failure",
+        "on-failure": "on-failure",
+        "failure": "on-failure",
+        # Never prompt; auto-approve
         "never": "never",
         "deny": "never",
-        "always": "always",
-        "auto": "always",
+        # Historical/ambiguous alias: treat as default behavior
+        "auto": "on-request",
     }
     if normalized in alias_map:
         return alias_map[normalized]
@@ -574,8 +631,8 @@ async def _maybe_handle_local_codex_command(room: str, message: str) -> bool:
                     "type": "log",
                     "text": (
                         "codex approval policy: "
-                        f"{current}. Options: on-request, always, never. "
-                        "Run `/approvals <option>` to change."
+                        f"{current}. Options: untrusted, on-request, on-failure, "
+                        "never. Run `/approvals <option>` to change."
                     ),
                 },
             )
@@ -587,8 +644,8 @@ async def _maybe_handle_local_codex_command(room: str, message: str) -> bool:
                 {
                     "type": "log",
                     "text": (
-                        "Unknown approval policy. Choose one of: on-request, "
-                        "always, never."
+                        "Unknown approval policy. Choose one of: untrusted, "
+                        "on-request, on-failure, never."
                     ),
                 },
             )
@@ -1886,20 +1943,31 @@ app.add_route("/ui/tasks/{room}/export", ui_tasks_export, methods=["GET"])
 async def ui_agents_list(request: Request) -> HTMLResponse:
     from .db import list_agents as _list_agents
 
-    rows = _list_agents()
+    include_archived = (
+        request.query_params.get("include_archived") or "0"
+    ).lower() in {
+        "1",
+        "true",
+        "yes",
+        "on",
+    }
+    rows = _list_agents(include_archived=include_archived)
     agents = [
         {
             "room": row["room"],
             "kind": row["kind"],
             "label": row["label"],
             "path": row["path"],
+            "archived": (str(row["archived"]).strip() == "1")
+            if "archived" in row.keys()
+            else False,
         }
         for row in rows
     ]
     return TEMPLATES.TemplateResponse(
         request,
         "partials/_agents.html",
-        {"agents": agents},
+        {"agents": agents, "include_archived": include_archived},
     )
 
 
@@ -1910,8 +1978,48 @@ async def ui_agents_add(request: Request) -> HTMLResponse:
     label = label_raw.strip() if label_raw and label_raw.strip() else None
     path_raw = form.get("path")
     path = path_raw.strip() if path_raw and path_raw.strip() else None
-    # If creating a DEV agent, prefer the Files base mounted into the PM workspace
+    # If creating a DEV agent, allow simple project name creation under
+    # FILES_PROJECTS_ROOT.
     if kind == "dev" and path:
+        try:
+            from .fs import PROJECTS_ROOT, add_repo_to_config
+            from .workspaces import _ensure_git_repo as _init_git_repo  # type: ignore
+
+            proj_root = PROJECTS_ROOT
+            if proj_root:
+                # Bare name -> create under projects root
+                if ("/" not in path) and ("\\" not in path):
+                    slug = slugify_workspace_name(path)
+                    candidate = (proj_root / slug).resolve()
+                    if not candidate.exists():
+                        candidate.mkdir(parents=True, exist_ok=True)
+                        _init_git_repo(candidate)
+                    path = str(candidate)
+                    try:
+                        # Add to repos.json so it appears in Files even if
+                        # discovery is off
+                        add_repo_to_config(path, label or slug)
+                    except Exception:
+                        pass
+                else:
+                    # Absolute path inside projects root, create if missing
+                    p = Path(path).expanduser()
+                    if p.is_absolute():
+                        try:
+                            abs_p = p.resolve()
+                        except Exception:
+                            abs_p = p
+                        if str(abs_p).startswith(str(proj_root)) and not abs_p.exists():
+                            abs_p.mkdir(parents=True, exist_ok=True)
+                            _init_git_repo(abs_p)
+                            path = str(abs_p)
+                            try:
+                                add_repo_to_config(path, label or abs_p.name)
+                            except Exception:
+                                pass
+        except Exception:
+            pass
+        # Prefer the Files base mounted into the PM workspace
         try:
             # Resolve the selected repo path under allowed roots
             repo_root = safe_path(path)
@@ -1933,6 +2041,88 @@ async def ui_agents_add(request: Request) -> HTMLResponse:
 
 app.add_route("/ui/agents", ui_agents_list, methods=["GET"])
 app.add_route("/ui/agents/add", ui_agents_add, methods=["POST"])
+
+
+async def ui_agent_export(request: Request) -> HTMLResponse:
+    room = request.path_params.get("room")
+    if not room:
+        return JSONResponse({"error": "missing room"}, status_code=400)
+    from .db import get_agent as _get_agent
+    from .db import timeline_chunk as _timeline
+    from .db import timeline_count as _count
+
+    agent = _get_agent(room)
+    if not agent:
+        return JSONResponse({"error": "agent not found"}, status_code=404)
+    total = _count(room)
+    data = {
+        "agent": {
+            "room": agent["room"],
+            "kind": agent["kind"],
+            "label": agent["label"],
+            "path": agent["path"],
+        },
+        "exported_at": datetime.now(UTC).isoformat(),
+        "items": [
+            {
+                "ts": row["ts"],
+                "kind": row["kind"],
+                "role": row["role"],
+                "type": row["type"],
+                "text": row["text"],
+                "context": row["context"],
+            }
+            for row in _timeline(room, skip=0, limit=total)
+        ],
+    }
+    filename = f"agent-{room}-export.json"
+    return JSONResponse(
+        data,
+        media_type="application/json",
+        headers={"Content-Disposition": f"attachment; filename={filename}"},
+    )
+
+
+async def ui_agent_archive(request: Request) -> HTMLResponse:
+    room = request.path_params.get("room")
+    if not room:
+        return JSONResponse({"error": "missing room"}, status_code=400)
+    if room == "pm":
+        return JSONResponse({"error": "cannot archive PM"}, status_code=400)
+    from .db import archive_agent as _archive
+
+    _archive(room)
+    return JSONResponse({"ok": True, "room": room})
+
+
+async def ui_agent_delete(request: Request) -> HTMLResponse:
+    room = request.path_params.get("room")
+    if not room:
+        return JSONResponse({"error": "missing room"}, status_code=400)
+    if room == "pm":
+        return JSONResponse({"error": "cannot delete PM"}, status_code=400)
+    from .db import delete_agent as _delete
+
+    _delete(room)
+    return JSONResponse({"ok": True, "room": room})
+
+
+app.add_route("/ui/agents/{room}/export", ui_agent_export, methods=["GET"])
+app.add_route("/ui/agents/{room}/archive", ui_agent_archive, methods=["POST"])
+app.add_route("/ui/agents/{room}/delete", ui_agent_delete, methods=["POST"])
+
+
+async def ui_agent_unarchive(request: Request) -> HTMLResponse:
+    room = request.path_params.get("room")
+    if not room:
+        return JSONResponse({"error": "missing room"}, status_code=400)
+    from .db import unarchive_agent as _unarchive
+
+    _unarchive(room)
+    return JSONResponse({"ok": True, "room": room})
+
+
+app.add_route("/ui/agents/{room}/unarchive", ui_agent_unarchive, methods=["POST"])
 
 
 async def ui_login_form(request: Request) -> HTMLResponse:
@@ -2063,3 +2253,29 @@ async def ui_pm_settings(request: Request) -> HTMLResponse:
 
 
 app.add_route("/ui/pm/settings", ui_pm_settings, methods=["POST"])
+
+
+def _warn_if_adapter_binary_mismatch() -> None:
+    # Best-effort check: compare our desired CODEX_BIN with adapter's resolved path
+    desired = (os.getenv("CODEX_BIN") or "").strip()
+    base = (os.getenv("CODEX_ADAPTER_URL") or "http://localhost:8787").rstrip("/")
+    if not base:
+        return
+    url = f"{base}/codex/info"
+    try:
+        with httpx.Client(timeout=1.5) as c:
+            r = c.get(url)
+            r.raise_for_status()
+            info = r.json()
+    except Exception:
+        return
+    resolved = str(info.get("executablePath") or "").strip()
+    if desired and resolved and desired != resolved:
+        logger.warning(
+            "codex binary mismatch: env CODEX_BIN=%s, adapter reports %s",
+            desired,
+            resolved,
+        )
+
+
+_warn_if_adapter_binary_mismatch()

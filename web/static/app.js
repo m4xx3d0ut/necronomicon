@@ -786,6 +786,9 @@ window.agentAddMenu = function () {
       <label>Path (for DEV working repo)
         <input name="path" class="input" placeholder="relative path or absolute" />
       </label>
+      <div id="agent-path-hint" style="color:#aaa; font-size:12px; line-height:1.3; display:none; margin-top:-6px;">
+        Tip: enter a new project name (no slashes) to create it under your configured top-level projects folder.
+      </div>
       <div style="display:flex; gap:8px; justify-content:flex-end;">
         <button type="button" class="icon-btn" id="agent-cancel">Cancel</button>
         <button type="submit" class="btn">Add</button>
@@ -797,6 +800,7 @@ window.agentAddMenu = function () {
   el.addEventListener('click', (e) => { if (e.target === el) el.remove(); });
   const kindSelect = el.querySelector('select[name="kind"]');
   const pathInput = el.querySelector('input[name="path"]');
+  const pathHint = el.querySelector('#agent-path-hint');
   const autoFillPath = () => {
     if (!pathInput) return;
     pathInput.value = window.currentFilesBase || '.';
@@ -804,6 +808,7 @@ window.agentAddMenu = function () {
   };
   if (kindSelect && kindSelect.value === 'dev') {
     autoFillPath();
+    if (pathHint) pathHint.style.display = '';
   }
   if (kindSelect && pathInput) {
     kindSelect.addEventListener('change', () => {
@@ -811,9 +816,11 @@ window.agentAddMenu = function () {
         if (!pathInput.value || pathInput.dataset.autofilled === '1') {
           autoFillPath();
         }
+        if (pathHint) pathHint.style.display = '';
       } else {
         pathInput.dataset.autofilled = '0';
         pathInput.value = '';
+        if (pathHint) pathHint.style.display = 'none';
       }
     });
     pathInput.addEventListener('input', () => {
@@ -935,6 +942,130 @@ window.addEventListener('keyup', (e) => {
     __pairSeed = null;
   }
 });
+
+// Context menu for agents (right-click)
+let __agentMenu;
+function ensureAgentMenu() {
+  if (__agentMenu) return __agentMenu;
+  const m = document.createElement('div');
+  m.className = 'context-menu';
+  m.style.display = 'none';
+  m.innerHTML = `
+    <button data-act="export">Export chat…</button>
+    <button data-act="archive">Archive</button>
+    <button data-act="delete" class="danger">Delete…</button>
+  `;
+  document.body.appendChild(m);
+  __agentMenu = m;
+  const hide = () => { m.style.display = 'none'; };
+  window.addEventListener('scroll', hide, true);
+  window.addEventListener('click', (e) => {
+    if (!m.contains(e.target)) hide();
+  });
+  return m;
+}
+
+function openAgentMenuFor(card, x, y) {
+  const room = card.getAttribute('data-room');
+  const kind = (card.getAttribute('data-kind') || '').toLowerCase();
+  const menu = ensureAgentMenu();
+  const isArchived = card.getAttribute('data-archived') === '1';
+  // Build menu contents per state
+  menu.innerHTML = `
+    <button data-act="export">Export chat…</button>
+    ${isArchived ? '<button data-act="unarchive">Unarchive</button>' : '<button data-act="archive">Archive</button>'}
+    <button data-act="delete" class="danger">Delete…</button>
+  `;
+  // Disable destructive actions on PM
+  [...menu.querySelectorAll('button[data-act]')].forEach((btn) => {
+    const act = btn.getAttribute('data-act');
+    btn.disabled = (room === 'pm' && (act === 'archive' || act === 'delete'));
+  });
+  menu.style.left = `${x}px`;
+  menu.style.top = `${y}px`;
+  menu.style.display = 'block';
+
+  const onClick = async (e) => {
+    const btn = e.target.closest('button[data-act]');
+    if (!btn) return;
+    const act = btn.getAttribute('data-act');
+    menu.style.display = 'none';
+    const includeArchived = Boolean(document.getElementById('toggle-archived')?.checked);
+    if (act === 'export') {
+      window.open(`/ui/agents/${encodeURIComponent(room)}/export`, '_blank');
+      return;
+    }
+    if (act === 'archive') {
+      const resp = await fetch(`/ui/agents/${encodeURIComponent(room)}/archive`, { method: 'POST' });
+      if (resp.ok) {
+        if (window.htmx) { htmx.ajax('GET', `/ui/agents${includeArchived ? '?include_archived=1' : ''}`, { target: '#agents-list', swap: 'innerHTML' }); }
+        showToast(`Archived ${room}`);
+      } else {
+        showToast('Archive failed');
+      }
+      return;
+    }
+    if (act === 'unarchive') {
+      const resp = await fetch(`/ui/agents/${encodeURIComponent(room)}/unarchive`, { method: 'POST' });
+      if (resp.ok) {
+        if (window.htmx) { htmx.ajax('GET', `/ui/agents${includeArchived ? '?include_archived=1' : ''}`, { target: '#agents-list', swap: 'innerHTML' }); }
+        showToast(`Unarchived ${room}`);
+      } else {
+        showToast('Unarchive failed');
+      }
+      return;
+    }
+    if (act === 'delete') {
+      if (!confirm(`Delete ${room} and all its chat? This cannot be undone.`)) return;
+      const resp = await fetch(`/ui/agents/${encodeURIComponent(room)}/delete`, { method: 'POST' });
+      if (resp.ok) {
+        if (window.htmx) { htmx.ajax('GET', `/ui/agents${includeArchived ? '?include_archived=1' : ''}`, { target: '#agents-list', swap: 'innerHTML' }); }
+        showToast(`Deleted ${room}`);
+        // Clear panes if this room was visible
+        if (__left === room) loadPane('left', 'pm');
+        if (__right === room) { __right = null; const host = document.getElementById('pane-right'); if (host) host.innerHTML = ''; }
+        if (__single === room) exitSinglePane();
+      } else {
+        showToast('Delete failed');
+      }
+      return;
+    }
+  };
+  // One-shot binding per open
+  menu.addEventListener('click', onClick, { once: true });
+}
+
+document.addEventListener('contextmenu', (e) => {
+  const card = e.target.closest('.agent-card');
+  if (!card) return;
+  e.preventDefault();
+  openAgentMenuFor(card, e.clientX, e.clientY);
+});
+
+// Toggle: show archived agents
+window.toggleShowArchived = function (on) {
+  try { localStorage.setItem('agents.showArchived', on ? '1' : '0'); } catch {}
+  if (window.htmx) {
+    htmx.ajax('GET', `/ui/agents${on ? '?include_archived=1' : ''}`, { target: '#agents-list', swap: 'innerHTML' });
+  }
+};
+
+// Initialize toggle from localStorage and refresh list if needed
+(function initShowArchivedToggle() {
+  const stored = (typeof localStorage !== 'undefined') ? localStorage.getItem('agents.showArchived') : null;
+  const on = stored === '1';
+  const checkbox = document.getElementById('toggle-archived');
+  if (checkbox) {
+    checkbox.checked = on;
+  }
+  // If on, and agents list exists, refresh to include archived
+  if (on && window.htmx) {
+    const target = document.getElementById('agents-list');
+    if (target) {
+      htmx.ajax('GET', '/ui/agents?include_archived=1', { target: '#agents-list', swap: 'innerHTML' });
+    }
+  }
+})();
 
 function adoptPaneIntoSingle(room) {
   __singleOriginSlot = null;
@@ -2274,22 +2405,6 @@ if (document.readyState === 'loading') {
   initMentionMenus();
 }
 document.body.addEventListener('htmx:afterSwap', initMentionMenus);
-
-// PM helper: prefix '/to-dev ' and submit the PM form
-window.sendToDev = function(room){
-  const hasDev = document.querySelector('.agent-card[data-room="dev"]');
-  if (!hasDev) {
-    showToast('Add a DEV agent with the “+” button before sending.');
-    return;
-  }
-  const input = document.getElementById(`input-${room}`);
-  if (!input) return;
-  if (!input.value.trim().startsWith('/to-dev ')) {
-    input.value = `/to-dev ${input.value}`;
-  }
-  const form = input.closest('form');
-  if (form && form.requestSubmit) form.requestSubmit();
-}
 
 // First-run overlay controller
 window.addEventListener('DOMContentLoaded', () => {

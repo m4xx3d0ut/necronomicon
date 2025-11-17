@@ -113,6 +113,34 @@ body {
 }
 .agent-card .agent-room { font-weight:600; }
 .agent-card .agent-label { font-size:11px; color: var(--color-muted); text-transform:none; }
+.agent-card.is-archived { opacity: .6; }
+.agent-card .agent-badge { margin-left:auto; font-size:10px; color: var(--color-muted); border:1px solid var(--color-outline); border-radius:999px; padding:2px 6px; }
+
+/* Context menu for agents */
+.context-menu {
+  position: fixed;
+  z-index: 2000;
+  background: #0f1214;
+  border: 1px solid var(--color-outline);
+  border-radius: 8px;
+  box-shadow: 0 8px 24px rgba(0,0,0,.5);
+  padding: 6px;
+}
+.context-menu button {
+  display: block;
+  width: 200px;
+  text-align: left;
+  background: none;
+  color: var(--color-on-surface);
+  border: 0;
+  padding: 8px 10px;
+  border-radius: 6px;
+  font: inherit;
+  cursor: pointer;
+}
+.context-menu button:hover { background: var(--color-surface-elevated); }
+.context-menu button.danger { color: #f87171; }
+.context-menu button:disabled { opacity:.5; cursor: not-allowed; }
 .tree {
   margin:0;
   padding-left:10px;

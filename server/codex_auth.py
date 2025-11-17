@@ -17,6 +17,9 @@ def _auth_json_path() -> Path:
     raw = os.getenv("CODEX_AUTH_JSON")
     if raw:
         return Path(raw).expanduser()
+    codex_home = os.getenv("CODEX_HOME")
+    if codex_home:
+        return Path(codex_home).expanduser().resolve() / "auth.json"
     home = Path.home()
     return home / ".codex/auth.json"
 

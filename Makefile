@@ -39,8 +39,8 @@ codex-ada:
 	REPO_ROOT=$(PWD) bash -lc 'set -a; \
 	  source .env 2>/dev/null || true; \
 	  set +a; \
-	  export NVM_DIR="${NVM_DIR:-$$HOME/.nvm}"; \
-	  if [ -s "$$NVM_DIR/nvm.sh" ]; then . "$$NVM_DIR/nvm.sh"; fi; \
+  if [ -z "$$NVM_DIR" ]; then export NVM_DIR="$$HOME/.nvm"; fi; \
+  if [ -s "$$NVM_DIR/nvm.sh" ]; then . "$$NVM_DIR/nvm.sh"; fi; \
 	  cd codex-adapter; \
 	  if [ ! -d node_modules ]; then npm install --no-fund --no-audit --silent; fi; \
 	  npm run dev'

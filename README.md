@@ -56,7 +56,8 @@ Codex PM Orchestration
 
 PM ↔ Dev
 - Only the PM room exists on first launch; use the “+” button in the Agents list to create your DEV agent (pick the repo path you want it to work in).
-- In the PM pane, click “Send to Dev” or type `/to-dev …` to forward a message to the Dev room. Optionally set `PM_AGENT_MODE=openai` to rewrite PM text into a developer instruction.
+ - Right‑click an agent in the list to Export (JSON transcript), Archive (hide from list), or Delete (remove the agent and all its messages/tasks). PM cannot be archived/deleted.
+- In the PM pane, type `/to-dev …` to forward a message to the Dev room, or just address the DEV agent directly from its pane. Optionally set `PM_AGENT_MODE=openai` to rewrite PM text into a developer instruction.
 - In the Files sidebar, right-click any file and use “Send to PM/DEV” to attach the snippet to whichever pane is active. Attachments show up as chips next to the composer, can be stacked, and the file contents ride along with your next message without bloating chat history.
  - Strict ack: Dev should include `[task:N] done` when a step is complete (the PM reminder is sent with each dispatch).
 
@@ -64,6 +65,17 @@ PM Workspaces
 - Every PM agent gets a dedicated git-initialized workspace under `PM_WORKDIRS` (defaults to `local_pm_workdirs/`). The default PM lives in `local_pm_workdirs/default`; new rooms receive `<room>-<timestamp>` folders so the Codex CLI always runs from their sandbox.
 - `make reset-db` also prunes these directories unless `PM_WORKDIRS_PRUNE_ON_RESET=0`. Keep them around for audit trails by setting that env var to zero.
 - Codex commands always execute from the agent's workspace (PM) or the DEV path chosen when adding the agent, so slash commands are scoped safely.
+
+Files / Repos
+- `config/repos.json` is the source of truth for the Files dropdown. Entries look like `{ "label": "my-repo", "path": "/home/you/git/my-repo" }`.
+- `FILES_PROJECTS_ROOT` points to your top-level git folder (e.g., `/home/m4xx3d0ut/git`). This expands allowed paths and is where new projects are created when you add a DEV agent using a bare name.
+- Discovery is opt-in: set `FILES_DISCOVER_ALL_PROJECTS=1` to list every immediate subfolder under `FILES_PROJECTS_ROOT` that has a `.git` directory. When `0` (default), only repos explicitly in `config/repos.json` (plus any new ones the app adds when you create them) appear in the Files select.
+- The app persists newly created projects into `config/repos.json` so they show up in the Files select without enabling global discovery.
+- Add Agent tip (DEV): in the modal, you can type a bare project name (no slashes) in Path to create a new repo under `FILES_PROJECTS_ROOT`. A small hint appears under the field when Kind = DEV. The new repo is git-initialized, mounted into the PM workspace, and written to `config/repos.json` automatically.
+
+DB Seeding (optional)
+- By default, the app creates only the `pm` room. It does not create a DEV agent for each repo.
+- If you explicitly set `SEED_DEV_AGENTS_FROM_REPOS=1`, the app will create DEV agents only for the repos listed in `config/repos.json` (not for auto-discovered ones). This keeps seeding deterministic and opt-in.
 
 Security
 - Optional basic auth via `BASIC_AUTH_USER/PASS`. A simple login form sets a session cookie.

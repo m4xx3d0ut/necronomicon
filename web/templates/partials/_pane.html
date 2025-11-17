@@ -132,9 +132,6 @@
         </div>
       </div>
       <input type="hidden" name="context_payload" data-context-input="{{ room }}" />
-      {% if pane_kind == 'pm' %}
-        <button class="icon-btn" type="button" onclick="window.sendToDev && window.sendToDev('{{ room }}')">Send to Dev</button>
-      {% endif %}
       <button class="btn" type="submit">Send</button>
     </form>
   </div>

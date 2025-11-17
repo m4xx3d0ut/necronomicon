@@ -9,6 +9,16 @@ from typing import Any, Dict, List, Tuple
 
 REPO_ROOT = Path.cwd().resolve()
 REPO_CONFIG_PATH = Path(os.getenv("FILES_REPO_CONFIG", "config/repos.json"))
+PROJECTS_ROOT_ENV = os.getenv("FILES_PROJECTS_ROOT", "").strip()
+PROJECTS_ROOT = (
+    Path(PROJECTS_ROOT_ENV).expanduser().resolve() if PROJECTS_ROOT_ENV else None
+)
+DISCOVER_ALL = os.getenv("FILES_DISCOVER_ALL_PROJECTS", "0").strip().lower() in {
+    "1",
+    "true",
+    "on",
+    "yes",
+}
 
 
 @dataclass(frozen=True)
@@ -26,20 +36,111 @@ def _normalize_repo_entry(label: str | None, raw_path: str) -> RepoChoice:
     return RepoChoice(label=resolved_label, value=str(base), base=base)
 
 
-def _load_repo_choices() -> List[RepoChoice]:
-    entries: List[RepoChoice] = []
+def _read_repos_config() -> list:
     try:
         raw = json.loads(REPO_CONFIG_PATH.read_text(encoding="utf-8"))
     except FileNotFoundError:
-        raw = []
+        return []
     except Exception:
-        raw = []
+        return []
     if isinstance(raw, dict):
-        raw_list = raw.get("repos", [])
-    else:
-        raw_list = raw
+        return list(raw.get("repos", []) or [])
+    return list(raw or [])
+
+
+def get_configured_repo_paths() -> List[Path]:
+    paths: List[Path] = []
+    for item in _read_repos_config():
+        if isinstance(item, str):
+            raw = item
+            label = None
+        elif isinstance(item, dict):
+            raw = item.get("path")
+            label = item.get("label")
+        else:
+            continue
+        if not raw:
+            continue
+        try:
+            choice = _normalize_repo_entry(label, str(raw))
+            paths.append(choice.base)
+        except Exception:
+            continue
+    return paths
+
+
+def add_repo_to_config(path: str | Path, label: str | None = None) -> bool:
+    """Append a repo entry to REPO_CONFIG_PATH if not already present.
+
+    Returns True if the file was modified.
+    """
+    try:
+        base = Path(path).expanduser().resolve()
+    except Exception:
+        return False
+    try:
+        raw_text = REPO_CONFIG_PATH.read_text(encoding="utf-8")
+        parsed = json.loads(raw_text) if raw_text.strip() else {}
+    except FileNotFoundError:
+        parsed = {}
+    except Exception:
+        parsed = {}
+    if not isinstance(parsed, dict):
+        parsed = {}
+    repos = parsed.get("repos")
+    if not isinstance(repos, list):
+        repos = []
+    # de-dup by absolute path
+    for item in list(repos):
+        if isinstance(item, dict) and str(item.get("path")):
+            try:
+                if Path(str(item["path"]).strip()).expanduser().resolve() == base:
+                    return False
+            except Exception:
+                pass
+        elif isinstance(item, str):
+            try:
+                if Path(item).expanduser().resolve() == base:
+                    return False
+            except Exception:
+                pass
+    repos.append({"label": label or (base.name or "repo"), "path": str(base)})
+    parsed["repos"] = repos
+    REPO_CONFIG_PATH.parent.mkdir(parents=True, exist_ok=True)
+    REPO_CONFIG_PATH.write_text(json.dumps(parsed, indent=2), encoding="utf-8")
+    return True
+
+
+def _discover_projects(base: Path | None) -> List[RepoChoice]:
+    entries: List[RepoChoice] = []
+    if not base:
+        return entries
+    try:
+        if not base.exists() or not base.is_dir():
+            return entries
+        for child in sorted(base.iterdir()):
+            if not child.is_dir():
+                continue
+            if (child / ".git").exists():
+                # Only list initialized git repos to keep the UI tidy
+                entries.append(
+                    RepoChoice(label=child.name or "repo", value=str(child), base=child)
+                )
+    except Exception:
+        return []
+    return entries
+
+
+_REPO_CACHE_TTL_SECONDS = int(os.getenv("FILES_REPO_CHOICES_TTL_SECONDS", "10"))
+_repo_cache: dict[str, object] = {"ts": 0.0, "choices": [], "roots": set()}
+
+
+def _load_repo_choices() -> tuple[List[RepoChoice], set[Path]]:
+    entries: List[RepoChoice] = []
     seen: set[Path] = set()
-    for item in raw_list:
+
+    # Configured repos
+    for item in _read_repos_config():
         if isinstance(item, str):
             path = item
             label = None
@@ -58,7 +159,16 @@ def _load_repo_choices() -> List[RepoChoice]:
             continue
         entries.append(choice)
         seen.add(choice.base)
-    # Ensure current repo root always exists as a fallback
+
+    # Discovered projects under a top-level projects root (env-controlled)
+    if DISCOVER_ALL:
+        for choice in _discover_projects(PROJECTS_ROOT):
+            if choice.base in seen:
+                continue
+            entries.append(choice)
+            seen.add(choice.base)
+
+    # Ensure current repo root always exists as a fallback choice
     if REPO_ROOT not in seen:
         entries.insert(
             0,
@@ -67,11 +177,24 @@ def _load_repo_choices() -> List[RepoChoice]:
             ),
         )
         seen.add(REPO_ROOT)
-    return entries
+
+    # Allowed roots include each explicit entry plus the projects root itself
+    allowed_roots: set[Path] = set(seen)
+    if PROJECTS_ROOT:
+        allowed_roots.add(PROJECTS_ROOT)
+    return entries, allowed_roots
 
 
-_REPO_CHOICES = _load_repo_choices()
-_ALLOWED_ROOTS = {choice.base for choice in _REPO_CHOICES}
+def _get_repos_state() -> tuple[List[RepoChoice], set[Path]]:
+    now = time.time()
+    ts = float(_repo_cache.get("ts", 0.0))
+    if _REPO_CACHE_TTL_SECONDS <= 0 or (now - ts) > _REPO_CACHE_TTL_SECONDS:
+        choices, roots = _load_repo_choices()
+        _repo_cache["ts"] = now
+        _repo_cache["choices"] = choices
+        _repo_cache["roots"] = roots
+    return _repo_cache["choices"], _repo_cache["roots"]  # type: ignore[return-value]
+
 
 FILE_INDEX_MAX_FILES = int(os.getenv("FILE_INDEX_MAX_FILES", "4000"))
 FILE_INDEX_TTL_SECONDS = int(os.getenv("FILE_INDEX_TTL_SECONDS", "30"))
@@ -94,7 +217,8 @@ _repo_index_cache: Dict[Path, Dict[str, Any]] = {}
 
 
 def get_repo_choices() -> List[dict[str, str]]:
-    return [{"label": choice.label, "value": choice.value} for choice in _REPO_CHOICES]
+    choices, _roots = _get_repos_state()
+    return [{"label": choice.label, "value": choice.value} for choice in choices]
 
 
 def get_repo_choice_for_value(value: str | Path) -> RepoChoice | None:
@@ -102,14 +226,16 @@ def get_repo_choice_for_value(value: str | Path) -> RepoChoice | None:
         resolved = Path(value).expanduser().resolve()
     except Exception:
         return None
-    for choice in _REPO_CHOICES:
+    choices, _roots = _get_repos_state()
+    for choice in choices:
         if resolved == choice.base:
             return choice
     return None
 
 
 def _root_for(path: Path) -> Path | None:
-    for root in _ALLOWED_ROOTS:
+    _choices, allowed_roots = _get_repos_state()
+    for root in allowed_roots:
         if _is_within(path, root):
             return root
     return None

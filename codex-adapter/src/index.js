@@ -3,6 +3,7 @@ import cors from 'cors';
 import { Codex } from '@openai/codex-sdk';
 import path from 'node:path';
 import { createRequire } from 'node:module';
+import fs from 'node:fs';
 
 const require = createRequire(import.meta.url);
 const pkg = require('../package.json');
@@ -30,8 +31,10 @@ app.use(cors());
 app.use(express.json({ limit: '2mb' }));
 
 const codex = new Codex({
-  apiKey: process.env.OPENAI_API_KEY || undefined,
+  apiKey: process.env.OPENAI_API_KEY || process.env.CODEX_API_KEY || undefined,
   baseUrl: process.env.CODEX_BASE_URL || undefined,
+  // Allow overriding the bundled binary via env (useful when installing codex via NVM or a custom path)
+  codexPathOverride: process.env.CODEX_BIN || undefined,
 });
 
 function snapshotEnv() {
@@ -54,6 +57,30 @@ function snapshotEnv() {
 debugLog('adapter environment', snapshotEnv());
 if (codex?.exec?.executablePath) {
   debugLog('codex binary path', codex.exec.executablePath);
+}
+
+// Optional hardening: enforce using a system CLI (not the vendored binary)
+const ENFORCE_SYSTEM = ['1', 'true', 'on'].includes(String(process.env.CODEX_ENFORCE_SYSTEM || '').toLowerCase());
+if (ENFORCE_SYSTEM) {
+  const resolved = codex?.exec?.executablePath || '';
+  const isVendored = resolved.includes('/node_modules/@openai/codex-sdk/vendor/');
+  const userBin = (process.env.CODEX_BIN || '').trim();
+  if (!userBin) {
+    console.error('[codex-adapter] CODEX_ENFORCE_SYSTEM=1 but CODEX_BIN is unset');
+    process.exit(2);
+  }
+  try {
+    // Fail fast if the configured path doesn’t exist or isn’t executable
+    fs.accessSync(userBin, fs.constants.X_OK);
+  } catch (err) {
+    console.error('[codex-adapter] CODEX_BIN is not executable:', userBin);
+    process.exit(2);
+  }
+  if (isVendored) {
+    console.error('[codex-adapter] CODEX_ENFORCE_SYSTEM=1 but SDK selected vendored binary:', resolved);
+    console.error('[codex-adapter] Set CODEX_BIN to your system codex CLI path.');
+    process.exit(2);
+  }
 }
 
 function debugLog(...args) {
@@ -145,6 +172,14 @@ app.get('/health', (_req, res) => {
 
 app.get('/codex/version', (_req, res) => {
   res.json({ version: pkg.version || 'unknown' });
+});
+
+// Report the resolved CLI path so the backend can detect mismatches
+app.get('/codex/info', (_req, res) => {
+  res.json({
+    executablePath: codex?.exec?.executablePath || null,
+    enforceSystem: ENFORCE_SYSTEM,
+  });
 });
 
 app.post('/codex/message/stream', async (req, res) => {
