@@ -126,6 +126,109 @@ _ensure_codex_config_and_auth_env()
 PREVIEW_TEXT_MAX_BYTES = int(os.getenv("PREVIEW_TEXT_MAX_BYTES", "65536"))
 PREVIEW_IMAGE_MAX_BYTES = int(os.getenv("PREVIEW_IMAGE_MAX_BYTES", "2097152"))
 PREVIEW_CHUNK_SIZE = int(os.getenv("PREVIEW_CHUNK_SIZE", "4096"))
+
+
+def _agents_md_template(kind: str, room: str, base: Path) -> str:
+    ts = datetime.now(UTC).strftime("%Y-%m-%d %H:%M UTC")
+    role = (kind or "dev").upper()
+    base_str = str(base)
+    return (
+        "# AGENTS.md\n\n"
+        f"Created for {role} room `{room}` at {ts}.\n\n"
+        f"Project root: `{base_str}`\n\n"
+        "## How To Work With Codex\n"
+        "- Keep patches small, focused, and reversible.\n"
+        "- Use repository utilities over ad-hoc scripts.\n"
+        "- Reference file paths explicitly in notes and patches.\n"
+        "- Wrap long lines in discussions (aim <100 chars).\n\n"
+        "## Build, Test, Dev\n"
+        "- Prefer `make dev`, `make test`, `make fmt`, `make lint`, `make build`.\n"
+        "- If no Makefile yet:\n"
+        "  - Backend: `python -m uvicorn server.app:app --reload`.\n"
+        "  - Web: in `web/` run `npm ci && npm run dev`.\n\n"
+        "## Style & Conventions\n"
+        "- Python: Black (88), Ruff; 4-space indent; snake_case.\n"
+        "- TS/JS: Prettier + ESLint; 2 spaces; kebab-case filenames.\n"
+        "- HTMX: keep `hx-*` near triggers; partials under "
+        "`web/templates/partials/`.\n\n"
+        "## Testing\n"
+        "- Backend: `pytest` under `tests/server/` with `test_*.py`.\n"
+        "- Web: `vitest`/`jest` under `tests/web/` with `*.test.ts`.\n"
+        "- Target 70%+ coverage on changed lines; include SSE/HTMX flows "
+        "where feasible.\n\n"
+        "## Security & Config\n"
+        "- Use `.env` (never commit secrets). Common: "
+        "`OPENAI_API_KEY`, `GOOGLE_API_KEY`,\n"
+        "  `VLLM_BASE_URL`, `SSE_ALLOWED_ORIGINS`.\n"
+        "- MCP connection JSON under `config/mcp/`; avoid secrets in repo.\n"
+        "- Validate CORS/SSE headers; sanitize user input and file paths.\n\n"
+        "## Notes\n"
+        "- This file guides Codex (the agentic coding interface).\n"
+        "- The scope of this file is the directory tree rooted here.\n"
+    )
+
+
+def create_agents_md_for_room(
+    room: str,
+    *,
+    target: str | None = None,
+    path: str | None = None,
+    force: bool = False,
+) -> tuple[Path | None, bool, str]:
+    """Create AGENTS.md for the given room.
+
+    Returns (path, created, message). If created is False, message explains why.
+    """
+    from .db import get_agent as _get_agent
+
+    agent = _get_agent(room)
+    if not agent:
+        return None, False, "agent not found"
+    keys = set(agent.keys()) if hasattr(agent, "keys") else set()
+    kind_val = agent["kind"] if (keys and "kind" in keys) else agent["kind"]
+    kind = kind_val or ("pm" if room.startswith("pm") else "dev")
+    target_kind = (target or kind).strip().lower()
+
+    base_path: Path | None = None
+    if path:
+        try:
+            base_path = safe_path(path)
+        except Exception as exc:
+            return None, False, f"invalid path: {exc}"
+    elif target_kind == "pm":
+        ws = _pm_workspace_for_room(room)
+        if not ws:
+            try:
+                agent_label = (
+                    agent["label"] if (keys and "label" in keys) else agent["label"]
+                )
+                new_ws = ensure_pm_workspace(room, agent_label)
+                update_agent_path(room, new_ws)
+                ws = Path(new_ws)
+            except Exception:
+                ws = None
+        base_path = ws
+    else:
+        # dev target (default): use the agent's working path
+        raw = agent["path"] if (keys and "path" in keys) else agent["path"]
+        resolved = _resolve_agent_path(raw) if raw else None
+        base_path = Path(resolved).expanduser().resolve() if resolved else None
+
+    if not base_path:
+        return None, False, "workspace path unavailable"
+
+    agents_md = base_path / "AGENTS.md"
+    if agents_md.exists() and not force:
+        return agents_md, False, "AGENTS.md already exists; use force to overwrite"
+    try:
+        agents_md.write_text(
+            _agents_md_template(target_kind, room, base_path), encoding="utf-8"
+        )
+        return agents_md, True, "AGENTS.md created"
+    except Exception as exc:
+        return None, False, f"write failed: {exc}"
+
+
 SSE_HEADERS = {
     "Cache-Control": "no-cache",
     "Connection": "keep-alive",
@@ -235,6 +338,14 @@ SLASH_COMMANDS: list[dict[str, str]] = [
         "command": "/task",
         "usage": "/task <title and detail>",
         "description": "Create and dispatch a one-off task to DEV.",
+    },
+    {
+        "command": "/init",
+        "usage": "/init [pm|dev|path] [force]",
+        "description": (
+            "Create an AGENTS.md with Codex instructions in the current "
+            "workspace or a target path."
+        ),
     },
 ]
 
@@ -863,6 +974,39 @@ async def _maybe_handle_local_codex_command(
         if nid is None:
             await _publish_event(
                 room, {"type": "log", "text": "No pending tasks to dispatch."}
+            )
+        return True
+
+    if command == "init":
+        # Syntax: /init [pm|dev|<path>] [force]
+        arg = argument.strip()
+        force = False
+        target: str | None = None
+        custom_path: str | None = None
+        if arg:
+            tokens = arg.split()
+            for tok in tokens:
+                t = tok.strip()
+                if not t:
+                    continue
+                if t.lower() in {"force", "--force", "-f"}:
+                    force = True
+                elif t.lower() in {"pm", "dev"}:
+                    target = t.lower()
+                else:
+                    custom_path = t
+        path, created, info = create_agents_md_for_room(
+            room, target=target, path=custom_path, force=force
+        )
+        where = f" at {path}" if path else ""
+        if created:
+            await _publish_event(
+                room, {"type": "log", "text": f"AGENTS.md created{where}."}
+            )
+        else:
+            await _publish_event(
+                room,
+                {"type": "log", "text": f"AGENTS.md not created{where}: {info}"},
             )
         return True
 
@@ -1727,6 +1871,41 @@ async def ui_repo_choices(request: Request) -> JSONResponse:
 
 
 app.add_route("/ui/repos/choices", ui_repo_choices, methods=["GET"])
+
+
+async def ui_pm_workspace_index(request: Request) -> JSONResponse:
+    """List files under the PM workspace root for mention hints.
+
+    This complements the repo-based index used by the Files selector so that
+    PM can also reference top-level workspace files like AGENTS.md.
+    """
+    room = (request.query_params.get("room") or "pm").strip() or "pm"
+    ws = _pm_workspace_for_room(room)
+    if not ws:
+        from .db import get_agent as _get_agent
+
+        agent = _get_agent(room)
+        label = agent["label"] if agent else None
+        try:
+            new_ws = ensure_pm_workspace(room, label)
+            update_agent_path(room, new_ws)
+            ws = Path(new_ws)
+        except Exception:
+            return JSONResponse({"error": "pm workspace unavailable"}, status_code=404)
+    files, total, truncated = get_repo_index(ws)
+    payload = {
+        "base": str(ws),
+        "room": room,
+        "label": "PM Workspace",
+        "alias": "pm",
+        "files": files,
+        "total": total,
+        "truncated": truncated,
+    }
+    return JSONResponse(payload)
+
+
+app.add_route("/ui/files/pm_workspace_index", ui_pm_workspace_index, methods=["GET"])
 
 
 async def preview_stream(request: Request) -> StreamingResponse:

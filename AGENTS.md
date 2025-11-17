@@ -29,6 +29,8 @@
 - Names: snake_case (Python), kebab-case (web file names), PascalCase (classes/components).
 - HTMX: prefer `id="{area}-pane"`, `hx-*` attrs close to the triggering element; partials in `web/templates/partials/` named `_{feature}.html`.
 - Keep responses and patch summaries wrapped (aim for <100 chars per line) to avoid SSE/log truncation.
+- Line wrapping: keep Python source lines ≤ 88 chars (Black/Ruff E501). Split long
+  string literals or expressions rather than disabling the rule.
 
 ## Testing Guidelines
 - Back end: `pytest` with `tests/server/` and `test_*.py` files.

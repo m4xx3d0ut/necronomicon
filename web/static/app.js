@@ -81,6 +81,9 @@ const __fileIndexCache = new Map();
 const __fileIndexPending = new Map();
 let __fileIndexErrorKey = null;
 let __fileIndexMountErrorKey = null;
+const __pmWsIndexCache = new Map(); // room -> payload
+const __pmWsIndexPending = new Map(); // room -> promise
+let __pmWsIndexErrorRoom = null;
 
 function normalizeFilesBase(value) {
   const raw = (value || '.').trim();
@@ -150,6 +153,37 @@ function requestFilesIndex(base, room, options = {}) {
 function syncFilesIndexFor(room, base, options = {}) {
   const normalizedBase = normalizeFilesBase(base);
   return requestFilesIndex(normalizedBase, room || 'pm', options).catch(() => null);
+}
+
+function requestPmWorkspaceIndex(room) {
+  const r = (room || 'pm').trim() || 'pm';
+  if (__pmWsIndexCache.has(r)) return Promise.resolve(__pmWsIndexCache.get(r));
+  if (__pmWsIndexPending.has(r)) return __pmWsIndexPending.get(r);
+  const params = new URLSearchParams({ room: r });
+  const pending = fetch(`/ui/files/pm_workspace_index?${params.toString()}`)
+    .then((resp) => {
+      if (!resp.ok) throw new Error(`HTTP ${resp.status}`);
+      return resp.json();
+    })
+    .then((data) => {
+      const payload = { ...data, fetchedAt: Date.now() };
+      __pmWsIndexCache.set(r, payload);
+      __pmWsIndexErrorRoom = null;
+      document.dispatchEvent(new CustomEvent('files:pm-index-loaded', { detail: payload }));
+      return payload;
+    })
+    .catch((err) => {
+      if (__pmWsIndexErrorRoom !== r) {
+        __pmWsIndexErrorRoom = r;
+        console.error('pm workspace index fetch failed', err);
+      }
+      throw err;
+    })
+    .finally(() => {
+      __pmWsIndexPending.delete(r);
+    });
+  __pmWsIndexPending.set(r, pending);
+  return pending;
 }
 
 function initFilesBrowseForm(){
@@ -1715,6 +1749,13 @@ document.addEventListener('click', (event) => {
 document.addEventListener("keydown", (e) => {
   const ta = e.target;
   if (!(ta instanceof HTMLTextAreaElement)) return;
+  // If slash menu is open for this textarea, let slash handler own Enter/Tab
+  const ss = ta.__slashState;
+  if (ss && ss.visible && e.key === "Enter") {
+    // Do not submit while selecting a slash command
+    e.preventDefault();
+    return;
+  }
   if (e.key === "Enter") {
     if (e.ctrlKey || e.metaKey || e.shiftKey) {
       // insert newline at cursor
@@ -2092,7 +2133,7 @@ function hideSlashMenu(state) {
 function renderSlashMenu(state, matches) {
   if (!state || !state.menu) return;
   state.matches = matches;
-  if (state.activeIndex >= matches.length) state.activeIndex = 0;
+  if (state.activeIndex >= matches.length) state.activeIndex = Math.max(0, matches.length - 1);
   state.menu.innerHTML = '';
   matches.forEach((match, idx) => {
     const btn = document.createElement('button');
@@ -2150,7 +2191,20 @@ function updateSlashMenu(state) {
     hideSlashMenu(state);
     return;
   }
-  state.activeIndex = 0;
+  // Preserve current selection if prefix hasn't changed and list is stable
+  const prevPrefix = state.prefix || null;
+  const prevMatches = state.matches || [];
+  const prevIndex = state.activeIndex || 0;
+  const samePrefix = prefix === prevPrefix;
+  const sameList = prevMatches.length === matches.length && prevMatches.every((m, i) => m.command === matches[i].command);
+  if (!state.visible || !samePrefix || !sameList) {
+    // Reset only on first open or when list actually changed
+    state.activeIndex = 0;
+  } else {
+    // Keep prior selection within bounds
+    state.activeIndex = Math.min(prevIndex, Math.max(0, matches.length - 1));
+  }
+  state.prefix = prefix;
   renderSlashMenu(state, matches);
 }
 
@@ -2291,6 +2345,24 @@ function buildMentionMatches(indexData, query, limit = 8) {
   return matches.slice(0, limit);
 }
 
+function buildMentionMatchesMulti(indexList, query, perIndexLimit = 8, totalLimit = 8) {
+  const all = [];
+  (indexList || []).forEach((idx) => {
+    all.push(...buildMentionMatches(idx, query, perIndexLimit));
+  });
+  // De-duplicate by alias/path combo
+  const seen = new Set();
+  const deduped = [];
+  for (const m of all.sort((a, b) => b.score - a.score)) {
+    const key = `${m.alias}::${m.path}`;
+    if (seen.has(key)) continue;
+    seen.add(key);
+    deduped.push(m);
+    if (deduped.length >= totalLimit) break;
+  }
+  return deduped;
+}
+
 function renderMentionMenu(state) {
   if (!state || !state.menu) return;
   state.menu.innerHTML = '';
@@ -2353,21 +2425,21 @@ function updateMentionMenuState(state) {
   state.pendingRequest = requestId;
   const room = resolveMentionRoom(state.textarea);
   const base = window.currentFilesBase || '.';
-  requestFilesIndex(base, room)
-    .then((indexData) => {
+  const isPm = getRoomKind(room) === 'pm';
+  const tasks = [requestFilesIndex(base, room)];
+  if (isPm) tasks.push(requestPmWorkspaceIndex(room));
+  Promise.all(tasks)
+    .then((indices) => {
       if (state.pendingRequest !== requestId) return;
-      const matches = buildMentionMatches(indexData, ctx.query);
-      if (!matches.length) {
-        hideMentionMenu(state);
-        return;
-      }
+      const matches = isPm
+        ? buildMentionMatchesMulti(indices, ctx.query, 8, 8)
+        : buildMentionMatches(indices[0], ctx.query);
+      if (!matches.length) { hideMentionMenu(state); return; }
       state.matches = matches;
       state.activeIndex = 0;
       renderMentionMenu(state);
     })
-    .catch(() => {
-      if (state.pendingRequest === requestId) hideMentionMenu(state);
-    });
+    .catch(() => { if (state.pendingRequest === requestId) hideMentionMenu(state); });
 }
 
 function setupMentionInput(textarea) {
