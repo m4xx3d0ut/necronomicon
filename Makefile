@@ -8,7 +8,8 @@ PRECOMMIT=$(VENV)/bin/pre-commit
 BACKEND_PORT?=8800
 BACKEND_HOST?=0.0.0.0
 
-.PHONY: setup dev dev-backend dev-backend-noreload dev-codex codex-ada test fmt lint smoke-codex hooks build clean kill reset-db
+.PHONY: setup dev dev-backend dev-backend-noreload dev-codex codex-ada test fmt lint smoke-codex smoke-codex-local hooks build clean kill reset-db
+.PHONY: smoke-codex-mcp
 
 setup:
 	$(PY) -m venv $(VENV)
@@ -36,14 +37,7 @@ dev-codex:
 	cd codex-adapter && npm install && npm run dev
 
 codex-ada:
-	REPO_ROOT=$(PWD) bash -lc 'set -a; \
-	  source .env 2>/dev/null || true; \
-	  set +a; \
-  if [ -z "$$NVM_DIR" ]; then export NVM_DIR="$$HOME/.nvm"; fi; \
-  if [ -s "$$NVM_DIR/nvm.sh" ]; then . "$$NVM_DIR/nvm.sh"; fi; \
-	  cd codex-adapter; \
-	  if [ ! -d node_modules ]; then npm install --no-fund --no-audit --silent; fi; \
-	  npm run dev'
+	bash tools/run_adapter.sh
 
 test:
 	$(PYTEST) -q --cov=server --cov-report=term-missing
@@ -59,6 +53,15 @@ smoke-codex:
 	WORKSPACE=$${CODEX_SMOKE_WORKSPACE:-local_pm_workdirs/default}; \
 	MESSAGE=$${CODEX_SMOKE_MESSAGE:-status}; \
 	$(PYTHON) tools/codex_adapter_bench.py --url "$$CODEX_URL" --workspace "$$WORKSPACE" --message "$$MESSAGE"
+
+smoke-codex-local:
+	CODEX_LOCAL_URL=$${CODEX_LOCAL_URL:-http://localhost:8790}; \
+	MESSAGE=$${CODEX_SMOKE_MESSAGE:-status}; \
+	WORKSPACE=$${CODEX_SMOKE_WORKSPACE:-.}; \
+	$(PYTHON) tools/smoke_codex_local.py --url "$$CODEX_LOCAL_URL" --workspace "$$WORKSPACE" --message "$$MESSAGE"
+
+smoke-codex-mcp:
+	FEATURE_CODEX_MCP=1 $(PYTHON) tools/codex_mcp_smoke.py --message "$${CODEX_MCP_SMOKE_MESSAGE:-test test test, short response please}" --room "$${CODEX_MCP_SMOKE_ROOM:-mcp_smoke}" --cwd "$${CODEX_MCP_SMOKE_CWD:-}"
 
 hooks:
 	$(PRECOMMIT) run --all-files

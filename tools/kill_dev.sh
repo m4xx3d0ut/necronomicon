@@ -7,7 +7,16 @@ set -Euo pipefail
 ROOT_DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")"/.. && pwd)"
 cd "$ROOT_DIR"
 
+# Load .env if present to pick up CODEX_ADAPTER_PORT and custom ports
+if [[ -f .env ]]; then
+  set -a
+  # shellcheck disable=SC1091
+  source .env
+  set +a
+fi
+
 BACKEND_PORT="${BACKEND_PORT:-8800}"
+ADAPTER_PORT="${CODEX_ADAPTER_PORT:-8787}"
 USER_NAME="$(id -un)"
 DRY_RUN="${KILL_DRY_RUN:-0}"
 
@@ -51,12 +60,20 @@ collect_process_matches() {
   done < <(ps -u "$USER_NAME" -o pid=,command= 2>/dev/null | awk -v pat="$pattern" 'index($0, pat) > 0 {print $1}' || true)
 }
 
+# Collect backend (uvicorn) by port
 collect_from_port
+# Collect adapter by its port as well
+BACKEND_PORT="$ADAPTER_PORT" collect_from_port || true
 collect_process_matches "server.app:app --reload"
 collect_process_matches ".venv/bin/uvicorn"
 collect_process_matches "python -m uvicorn"
+# Collect known adapter process patterns (dev + non-watch launcher)
 collect_process_matches "codex-adapter npm run dev"
+collect_process_matches "codex-adapter && npm start"
+collect_process_matches " codex-adapter "
 collect_process_matches "node --watch ./src/index.js"
+collect_process_matches "node ./src/index.js"
+collect_process_matches "/codex-adapter/src/index.js"
 
 if [[ ${#TARGET_PIDS[@]} -eq 0 ]]; then
   log "Nothing to terminate."
@@ -71,6 +88,20 @@ for pid in "${TARGET_PIDS[@]}"; do
   if [[ -z "${seen[$pid]:-}" ]]; then
     seen[$pid]=1
     UNIQUE_PIDS+=("$pid")
+  fi
+done
+
+# Also include direct children of targets (e.g., codex vendor subprocess)
+for base in "${TARGET_PIDS[@]}"; do
+  [[ -z "$base" ]] && continue
+  if command -v pgrep >/dev/null 2>&1; then
+    while IFS= read -r cpid; do
+      [[ -z "$cpid" ]] && continue
+      if [[ -z "${seen[$cpid]:-}" ]]; then
+        seen[$cpid]=1
+        UNIQUE_PIDS+=("$cpid")
+      fi
+    done < <(pgrep -P "$base" 2>/dev/null || true)
   fi
 done
 

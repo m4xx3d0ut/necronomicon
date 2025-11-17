@@ -66,6 +66,56 @@ class CodexClient:
                         yield {"type": "log", "text": raw}
 
 
+class CodexLocalClient:
+    def __init__(self, base_url: Optional[str] = None) -> None:
+        self.base_url = base_url or os.getenv(
+            "CODEX_LOCAL_URL", "http://localhost:8790"
+        )
+        self._client = httpx.AsyncClient(base_url=self.base_url, timeout=None)
+
+    async def aclose(self) -> None:
+        await self._client.aclose()
+
+    async def stream_chat(
+        self,
+        *,
+        room: str,
+        message: str,
+        thread_id: str | None = None,
+        workspace: str | None = None,
+        sandbox_mode: str | None = None,
+        approval_policy: str | None = None,
+        model: str | None = None,
+        network_access_enabled: bool | None = None,
+    ) -> AsyncIterator[dict]:
+        payload: dict[str, object] = {"message": message}
+        if thread_id:
+            payload["threadId"] = thread_id
+        if workspace:
+            payload["workspace"] = workspace
+        async with self._client.stream(
+            "POST", "/codex-local/stream", json=payload
+        ) as resp:
+            resp.raise_for_status()
+            async for line in resp.aiter_lines():
+                if not line:
+                    continue
+                if line.startswith(":"):
+                    continue
+                if line.startswith("data: "):
+                    raw = line[len("data: ") :].strip()
+                elif line.startswith("data:"):
+                    raw = line[len("data:") :].strip()
+                else:
+                    continue
+                if not raw:
+                    continue
+                try:
+                    yield json.loads(raw)
+                except json.JSONDecodeError:
+                    yield {"type": "log", "text": raw}
+
+
 class CodexClientType:
     async def stream_chat(
         self,
@@ -87,6 +137,7 @@ class CodexClientType:
 
 _codex_singleton: Optional[CodexClientType] = None
 _codex_mode: Optional[str] = None
+_codex_local_singleton: Optional[CodexClientType] = None
 
 
 def _feature_codex_mcp_enabled() -> bool:
@@ -115,3 +166,10 @@ def get_codex_client() -> CodexClientType:
             _codex_singleton = CodexClient()
         _codex_mode = desired
     return _codex_singleton
+
+
+def get_codex_local_client() -> CodexClientType:
+    global _codex_local_singleton
+    if _codex_local_singleton is None:
+        _codex_local_singleton = CodexLocalClient()
+    return _codex_local_singleton

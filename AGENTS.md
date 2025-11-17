@@ -28,6 +28,7 @@
 - TypeScript/JS: 2 spaces, Prettier + ESLint (recommended rules).
 - Names: snake_case (Python), kebab-case (web file names), PascalCase (classes/components).
 - HTMX: prefer `id="{area}-pane"`, `hx-*` attrs close to the triggering element; partials in `web/templates/partials/` named `_{feature}.html`.
+- Keep responses and patch summaries wrapped (aim for <100 chars per line) to avoid SSE/log truncation.
 
 ## Testing Guidelines
 - Back end: `pytest` with `tests/server/` and `test_*.py` files.

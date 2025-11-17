@@ -15,10 +15,11 @@
       <select name="provider" class="icon-btn" onchange="this.form.requestSubmit()">
         <option value="echo" {% if provider=='echo' %}selected{% endif %}>Echo</option>
         <option value="openai" {% if provider=='openai' %}selected{% endif %}>OpenAI</option>
-        <option value="codex" {% if provider=='codex' %}selected{% endif %}>Codex</option>
+        <option value="codex-api" {% if provider=='codex-api' %}selected{% endif %}>Codex API</option>
+        <option value="codex-local" {% if provider=='codex-local' %}selected{% endif %}>Codex Local</option>
       </select>
     </form>
-    {% if provider == 'codex' %}
+    {% if provider == 'codex-api' %}
       <button
         class="icon-btn"
         type="button"

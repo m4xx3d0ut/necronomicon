@@ -4,6 +4,7 @@ import { Codex } from '@openai/codex-sdk';
 import path from 'node:path';
 import { createRequire } from 'node:module';
 import fs from 'node:fs';
+import { spawn } from 'node:child_process';
 
 const require = createRequire(import.meta.url);
 const pkg = require('../package.json');
@@ -25,15 +26,73 @@ const NETWORK_ENABLED = ['1', 'true', 'on'].includes(
 const DEFAULT_MODEL = (process.env.CODEX_DEFAULT_MODEL || 'gpt-5-codex').trim();
 
 const DEBUG = ['1', 'true', 'on'].includes(String(process.env.CODEX_ADAPTER_DEBUG || process.env.DEBUG || '').toLowerCase());
+const FORCE_CLI = ['1', 'true', 'on'].includes(String(process.env.CODEX_FORCE_CLI || '').toLowerCase());
 
 const app = express();
 app.use(cors());
 app.use(express.json({ limit: '2mb' }));
 
+// Prefer device auth (auth.json) by default. Ensure child CLI and SDK
+// see CODEX_AUTH_JSON/CODEX_HOME. Only use an HTTP apiKey when explicitly
+// opted in via CODEX_USE_API_KEY=1.
+
+function resolveAuthJsonPath() {
+  try {
+    const explicit = (process.env.CODEX_AUTH_JSON || '').trim();
+    const home = (process.env.CODEX_HOME || path.join(process.env.HOME || '', '.codex')).trim();
+    const candidate = explicit || (home ? path.join(home, 'auth.json') : '');
+    if (!candidate) return undefined;
+    return fs.existsSync(candidate) ? candidate : undefined;
+  } catch (_err) {
+    return undefined;
+  }
+}
+
+function readApiKeyFromAuth() {
+  try {
+    const candidate = resolveAuthJsonPath();
+    if (!candidate) return undefined;
+    const text = fs.readFileSync(candidate, 'utf8');
+    const data = JSON.parse(text);
+    const key =
+      data?.OPENAI_API_KEY ||
+      data?.openai_api_key ||
+      data?.openaiApiKey ||
+      data?.api_key ||
+      data?.apiKey ||
+      '';
+    return key || undefined;
+  } catch (_err) {
+    return undefined;
+  }
+}
+
+// If auth.json exists, export its path for the CLI and expose OPENAI_API_KEY
+// to the child process, but do not pass apiKey option to the SDK (keeps CLI mode).
+const authJsonPath = resolveAuthJsonPath();
+if (authJsonPath && !process.env.CODEX_AUTH_JSON) {
+  process.env.CODEX_AUTH_JSON = authJsonPath;
+}
+if (authJsonPath && !process.env.CODEX_TOKEN_PATH) {
+  process.env.CODEX_TOKEN_PATH = authJsonPath;
+}
+const keyFromAuth = readApiKeyFromAuth();
+if (!process.env.OPENAI_API_KEY && keyFromAuth) {
+  process.env.OPENAI_API_KEY = keyFromAuth;
+}
+
+const useApiKey = ['1', 'true', 'on'].includes(
+  String(process.env.CODEX_USE_API_KEY || '').toLowerCase(),
+);
+const resolvedApiKey = useApiKey
+  ? process.env.CODEX_API_KEY || process.env.OPENAI_API_KEY || undefined
+  : undefined;
+
+// Always instantiate the SDK so device-auth users get rich streamed events.
+// If resolvedApiKey is undefined, the bundled CLI will use auth.json tokens.
 const codex = new Codex({
-  apiKey: process.env.OPENAI_API_KEY || process.env.CODEX_API_KEY || undefined,
+  apiKey: resolvedApiKey,
   baseUrl: process.env.CODEX_BASE_URL || undefined,
-  // Allow overriding the bundled binary via env (useful when installing codex via NVM or a custom path)
   codexPathOverride: process.env.CODEX_BIN || undefined,
 });
 
@@ -49,8 +108,11 @@ function snapshotEnv() {
     CODEX_BASE_URL: process.env.CODEX_BASE_URL || '(unset)',
     CODEX_SANDBOX_MODE: process.env.CODEX_SANDBOX_MODE || DEFAULT_SANDBOX_MODE,
     CODEX_APPROVAL_POLICY: process.env.CODEX_APPROVAL_POLICY || DEFAULT_APPROVAL,
+    CODEX_USE_API_KEY: process.env.CODEX_USE_API_KEY || '0',
+    CODEX_AUTH_JSON: process.env.CODEX_AUTH_JSON || '(unset)',
     OPENAI_API_KEY: redact(process.env.OPENAI_API_KEY),
     CODEX_API_KEY: redact(process.env.CODEX_API_KEY),
+    AUTH_MODE: resolvedApiKey ? 'http' : 'device',
   };
 }
 
@@ -92,11 +154,112 @@ function sendEvent(res, payload) {
   res.write(`data:${JSON.stringify(payload)}\n\n`);
 }
 
+function mapExecEvent(res, evt) {
+  if (!evt || typeof evt !== 'object') return;
+  switch (evt.type) {
+    case 'thread.started':
+      if (evt.thread_id) {
+        sendEvent(res, { type: 'thread', threadId: evt.thread_id });
+      }
+      break;
+    case 'turn.started':
+      sendEvent(res, { type: 'log', text: 'turn started' });
+      break;
+    case 'turn.completed':
+      sendEvent(res, { type: 'usage', usage: evt.usage });
+      break;
+    case 'turn.failed':
+      sendEvent(res, { type: 'error', text: evt.error?.message || 'codex turn failed' });
+      break;
+    case 'item.started':
+    case 'item.updated':
+    case 'item.completed':
+      emitItem(res, evt.item);
+      break;
+    case 'error':
+      sendEvent(res, { type: 'error', text: evt.message || 'codex error' });
+      break;
+    default:
+      debugLog('unhandled exec event', evt.type, evt);
+      break;
+  }
+}
+
+function runCodexExecStream({ message, threadId, workspace, res }) {
+  const bin = (process.env.CODEX_BIN || 'codex').trim() || 'codex';
+  const args = ['exec', '--json'];
+  if (threadId) {
+    args.push('resume', threadId, message);
+  } else {
+    args.push(message);
+  }
+
+  const options = {
+    cwd: workspace || REPO_ROOT,
+    env: process.env,
+  };
+
+  debugLog('spawning codex exec', { bin, args, cwd: options.cwd });
+  const child = spawn(bin, args, options);
+  let currentThread = threadId || null;
+
+  child.stdout.setEncoding('utf8');
+  child.stdout.on('data', (chunk) => {
+    chunk
+      .split(/\r?\n/)
+      .filter(Boolean)
+      .forEach((line) => {
+        try {
+          const evt = JSON.parse(line);
+          if (evt.type === 'thread.started' && evt.thread_id) {
+            currentThread = evt.thread_id;
+          }
+          mapExecEvent(res, evt);
+        } catch (_err) {
+          sendEvent(res, { type: 'log', text: line });
+        }
+      });
+  });
+
+  child.stderr.setEncoding('utf8');
+  child.stderr.on('data', (chunk) => {
+    chunk
+      .split(/\r?\n/)
+      .filter(Boolean)
+      .forEach((line) => sendEvent(res, { type: 'error', text: line }));
+  });
+
+  child.on('close', (code) => {
+    if (code !== 0) {
+      sendEvent(res, { type: 'error', text: `codex exited with code ${code}` });
+    }
+    sendEvent(res, { type: 'done', threadId: currentThread });
+    res.end();
+  });
+
+  child.on('error', (err) => {
+    sendEvent(res, { type: 'error', text: err.message || 'codex spawn error' });
+    sendEvent(res, { type: 'done', threadId: currentThread });
+    res.end();
+  });
+}
+
+function ensureDir(p) {
+  try {
+    fs.mkdirSync(p, { recursive: true });
+  } catch (_err) {
+    // best effort
+  }
+}
+
 function sanitizeWorkspace(raw) {
   if (!raw) return undefined;
   const abs = path.isAbsolute(raw) ? path.resolve(raw) : path.resolve(REPO_ROOT, raw);
   if (!abs.startsWith(REPO_ROOT)) {
     throw new Error(`workspace ${raw} escapes repo root`);
+  }
+  if (!fs.existsSync(abs)) {
+    ensureDir(abs);
   }
   return abs;
 }
@@ -187,72 +350,85 @@ app.post('/codex/message/stream', async (req, res) => {
   if (!message || typeof message !== 'string' || !message.trim()) {
     return res.status(422).json({ error: 'message required' });
   }
-  let thread;
-  try {
-    const threadOptions = threadOptionsFromRequest({ ...(options || {}), ...req.body });
-    debugLog('creating thread', {
-      threadId,
-      sandboxMode: threadOptions.sandboxMode,
-      workingDirectory: threadOptions.workingDirectory,
-      model: threadOptions.model,
-    });
-    thread = threadId
-      ? codex.resumeThread(threadId, threadOptions)
-      : codex.startThread(threadOptions);
-  } catch (err) {
-    debugLog('thread setup failed', err);
-    return res.status(400).json({ error: 'workspace_error', message: err?.message || String(err) });
-  }
-
   res.setHeader('Content-Type', 'text/event-stream');
   res.setHeader('Cache-Control', 'no-cache');
   res.setHeader('Connection', 'keep-alive');
 
-  try {
-    const { events } = await thread.runStreamed(message, {});
-    for await (const event of events) {
-      debugLog('event', event.type, event);
-      switch (event.type) {
-        case 'thread.started':
-          if (event.thread_id) {
-            sendEvent(res, { type: 'thread', threadId: event.thread_id });
-          }
-          break;
-        case 'turn.started':
-          sendEvent(res, { type: 'log', text: 'turn started' });
-          break;
-        case 'turn.completed':
-          sendEvent(res, { type: 'usage', usage: event.usage });
-          break;
-        case 'turn.failed':
-          sendEvent(res, { type: 'error', text: event.error?.message || 'codex turn failed' });
-          break;
-        case 'item.completed':
-          emitItem(res, event.item);
-          break;
-        case 'item.updated':
-        case 'item.started':
-          emitItem(res, event.item);
-          break;
-        case 'error':
-          sendEvent(res, { type: 'error', text: event.message || 'codex error' });
-          break;
-        default:
-          debugLog('unhandled event type', event.type);
-          break;
-      }
+  if (!FORCE_CLI) {
+    let thread;
+    try {
+      const threadOptions = threadOptionsFromRequest({ ...(options || {}), ...req.body });
+      debugLog('creating thread', {
+        threadId,
+        sandboxMode: threadOptions.sandboxMode,
+        workingDirectory: threadOptions.workingDirectory,
+        model: threadOptions.model,
+      });
+      thread = threadId
+        ? codex.resumeThread(threadId, threadOptions)
+        : codex.startThread(threadOptions);
+    } catch (err) {
+      debugLog('thread setup failed', err);
+      return res.status(400).json({ error: 'workspace_error', message: err?.message || String(err) });
     }
-    sendEvent(res, { type: 'done', threadId: thread.id || threadId || null });
-    res.end();
-  } catch (err) {
-    debugLog('stream error', err);
-    sendEvent(res, {
-      type: 'error',
-      text: err?.message || 'codex adapter error',
-    });
-    sendEvent(res, { type: 'done', threadId: thread?.id || threadId || null });
-    res.end();
+
+    try {
+      const { events } = await thread.runStreamed(message, {});
+      for await (const event of events) {
+        debugLog('event', event.type, event);
+        switch (event.type) {
+          case 'thread.started':
+            if (event.thread_id) {
+              sendEvent(res, { type: 'thread', threadId: event.thread_id });
+            }
+            break;
+          case 'turn.started':
+            sendEvent(res, { type: 'log', text: 'turn started' });
+            break;
+          case 'turn.completed':
+            sendEvent(res, { type: 'usage', usage: event.usage });
+            break;
+          case 'turn.failed':
+            sendEvent(res, { type: 'error', text: event.error?.message || 'codex turn failed' });
+            break;
+          case 'item.completed':
+            emitItem(res, event.item);
+            break;
+          case 'item.updated':
+          case 'item.started':
+            emitItem(res, event.item);
+            break;
+          case 'error':
+            sendEvent(res, { type: 'error', text: event.message || 'codex error' });
+            break;
+          default:
+            debugLog('unhandled event type', event.type);
+            break;
+        }
+      }
+      sendEvent(res, { type: 'done', threadId: thread.id || threadId || null });
+      res.end();
+    } catch (err) {
+      debugLog('stream error', err);
+      sendEvent(res, {
+        type: 'error',
+        text: err?.message || 'codex adapter error',
+      });
+      sendEvent(res, { type: 'done', threadId: thread?.id || threadId || null });
+      res.end();
+    }
+
+    return;
   }
+
+  // CLI JSON streaming (device auth)
+  const threadOptions = threadOptionsFromRequest({ ...(options || {}), ...req.body });
+  runCodexExecStream({
+    message,
+    threadId,
+    workspace: threadOptions.workingDirectory,
+    res,
+  });
 });
 
 app.post('/codex/message', async (req, res) => {
@@ -260,25 +436,78 @@ app.post('/codex/message', async (req, res) => {
   if (!message || typeof message !== 'string' || !message.trim()) {
     return res.status(422).json({ error: 'message required' });
   }
-  let thread;
-  try {
-    const threadOptions = threadOptionsFromRequest({ ...(options || {}), ...req.body });
-    thread = threadId
-      ? codex.resumeThread(threadId, threadOptions)
-      : codex.startThread(threadOptions);
-  } catch (err) {
-    return res.status(400).json({ error: 'workspace_error', message: err?.message || String(err) });
+  const threadOptions = threadOptionsFromRequest({ ...(options || {}), ...req.body });
+
+  if (!FORCE_CLI) {
+    let thread;
+    try {
+      thread = threadId
+        ? codex.resumeThread(threadId, threadOptions)
+        : codex.startThread(threadOptions);
+    } catch (err) {
+      return res.status(400).json({ error: 'workspace_error', message: err?.message || String(err) });
+    }
+
+    try {
+      const result = await thread.run(message, {});
+      res.json({
+        threadId: thread.id,
+        result,
+      });
+    } catch (err) {
+      res.status(500).json({ error: 'codex_error', message: err?.message || String(err) });
+    }
+
+    return;
   }
 
-  try {
-    const result = await thread.run(message, {});
-    res.json({
-      threadId: thread.id,
-      result,
-    });
-  } catch (err) {
-    res.status(500).json({ error: 'codex_error', message: err?.message || String(err) });
+  // CLI JSON (non-stream): collect agent_message from codex exec
+  const bin = (process.env.CODEX_BIN || 'codex').trim() || 'codex';
+  const args = ['exec', '--json'];
+  if (threadId) {
+    args.push('resume', threadId, message);
+  } else {
+    args.push(message);
   }
+
+  const child = spawn(bin, args, { cwd: threadOptions.workingDirectory || REPO_ROOT, env: process.env });
+  let stdout = '';
+  let stderr = '';
+  let lastAgentMessage = '';
+  let finalThread = threadId || null;
+
+  child.stdout.setEncoding('utf8');
+  child.stdout.on('data', (c) => {
+    stdout += c;
+    c
+      .split(/\r?\n/)
+      .filter(Boolean)
+      .forEach((line) => {
+        try {
+          const evt = JSON.parse(line);
+          if (evt.type === 'thread.started' && evt.thread_id) {
+            finalThread = evt.thread_id;
+          }
+          if (evt.type === 'item.completed' && evt.item?.type === 'agent_message' && evt.item?.text) {
+            lastAgentMessage = evt.item.text;
+          }
+        } catch (_err) {
+          /* ignore non-JSON */
+        }
+      });
+  });
+  child.stderr.setEncoding('utf8');
+  child.stderr.on('data', (c) => (stderr += c));
+  child.on('close', (code) => {
+    if (code !== 0) {
+      res.status(500).json({ error: 'codex_cli_error', message: stderr.trim() || `codex exited ${code}` });
+    } else {
+      res.json({ threadId: finalThread, result: lastAgentMessage || stdout.trim() });
+    }
+  });
+  child.on('error', (err) => {
+    res.status(500).json({ error: 'codex_spawn_error', message: err?.message || 'spawn error' });
+  });
 });
 
 app.listen(PORT, () => {

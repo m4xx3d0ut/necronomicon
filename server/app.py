@@ -24,7 +24,7 @@ from starlette.staticfiles import StaticFiles
 from starlette.templating import Jinja2Templates
 
 from .broker import broadcast
-from .codex_client import get_codex_client
+from .codex_client import get_codex_client, get_codex_local_client
 from .codex_mcp import shutdown_codex_mcp_server
 from .db import (
     add_event,
@@ -927,29 +927,40 @@ async def _enqueue_message(
 
     from .db import get_setting as _get_setting
 
-    pname = (_get_setting(room, "provider") or os.getenv("PROVIDER", "codex")).lower()
+    pname = (
+        _get_setting(room, "provider") or os.getenv("PROVIDER", "codex-local")
+    ).lower()
     cleaned = message.strip()
-    use_codex = pname == "codex"
-    if use_codex:
+    use_codex_api = pname == "codex-api"
+    use_codex_local = pname == "codex-local"
+    if use_codex_api or use_codex_local:
         # Only handle local slash commands for human/user input.
         # Forwarded PM instructions (role='pm-agent') should go to the adapter
         # so tests can observe the target room invocation and to keep behavior
         # consistent across addressed messages.
-        if cleaned.startswith("/") and role != "pm-agent":
+        if cleaned.startswith("/") and role != "pm-agent" and use_codex_api:
             handled_local = await _maybe_handle_local_codex_command(room, cleaned)
             if handled_local:
                 await _publish_event(room, {"type": "done"})
                 return
-        client = get_codex_client()
+        client = get_codex_client() if use_codex_api else get_codex_local_client()
         from .db import get_agent as _get_agent
         from .db import set_setting as _set_setting
 
         agent = _get_agent(room)
         agent_path = _resolve_agent_path(agent["path"]) if agent else None
-        codex_model = _get_setting(room, "codex_model")
-        codex_approval = _get_setting(room, "codex_approval_policy")
-        codex_sandbox = _get_setting(room, "codex_sandbox_mode")
-        codex_network = _parse_optional_bool(_get_setting(room, "codex_network_access"))
+        codex_model = _get_setting(room, "codex_model") if use_codex_api else None
+        codex_approval = (
+            _get_setting(room, "codex_approval_policy") if use_codex_api else None
+        )
+        codex_sandbox = (
+            _get_setting(room, "codex_sandbox_mode") if use_codex_api else None
+        )
+        codex_network = (
+            _parse_optional_bool(_get_setting(room, "codex_network_access"))
+            if use_codex_api
+            else None
+        )
         codex_prompt = cleaned[1:].strip() if cleaned.startswith("/") else cleaned
         if not codex_prompt:
             codex_prompt = cleaned
@@ -965,7 +976,8 @@ async def _enqueue_message(
             await _publish_event(room, {"type": "done"})
             return
 
-        thread_id = _get_setting(room, "codex_thread_id")
+        thread_key = "codex_thread_id" if use_codex_api else "codex_local_thread_id"
+        thread_id = _get_setting(room, thread_key)
 
         async def _run_codex() -> None:
             nonlocal thread_id
@@ -985,7 +997,7 @@ async def _enqueue_message(
                         new_thread = evt.get("threadId")
                         if new_thread and new_thread != thread_id:
                             thread_id = new_thread
-                            _set_setting(room, "codex_thread_id", new_thread)
+                            _set_setting(room, thread_key, new_thread)
                     elif etype == "token":
                         await _publish_event(
                             room, {"type": "token", "text": evt.get("text", "")}
@@ -1863,8 +1875,8 @@ app.add_route("/ui/codex/auth/login", ui_codex_auth_login, methods=["POST"])
 async def ui_set_provider(request: Request) -> HTMLResponse:
     room = request.path_params.get("room", "default")
     form = await request.form()
-    provider = str(form.get("provider", "codex")).lower()
-    if provider not in {"echo", "openai", "codex"}:
+    provider = str(form.get("provider", "codex-local")).lower()
+    if provider not in {"echo", "openai", "codex-api", "codex-local"}:
         return HTMLResponse("", status_code=400)
     from .db import set_setting as _set_setting
 
