@@ -235,10 +235,12 @@ def get_repo_choice_for_value(value: str | Path) -> RepoChoice | None:
 
 def _root_for(path: Path) -> Path | None:
     _choices, allowed_roots = _get_repos_state()
-    for root in allowed_roots:
-        if _is_within(path, root):
-            return root
-    return None
+    matches = [root for root in allowed_roots if _is_within(path, root)]
+    if not matches:
+        return None
+    # Pick the most specific (deepest) root so repo-relative paths do not
+    # include the project name when a broader projects root is also allowed.
+    return max(matches, key=lambda p: len(p.parts))
 
 
 def display_repo_path(value: str | Path) -> str:
