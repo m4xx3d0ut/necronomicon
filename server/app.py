@@ -156,6 +156,40 @@ def _default_codex_network_access() -> bool:
     return raw.strip().lower() in {"1", "true", "on", "yes"}
 
 
+CODEX_ALLOWED_MODELS = [
+    "gpt-5-codex",
+    "gpt-5-codex low",
+    "gpt-5-codex medium",
+    "gpt-5-codex high",
+    "gpt-5 minimal",
+    "gpt-5 low",
+    "gpt-5 medium",
+    "gpt-5 high",
+]
+
+_CODEX_ALLOWED_LOOKUP = {m.lower(): m for m in CODEX_ALLOWED_MODELS}
+
+
+def _default_provider() -> str:
+    raw = (os.getenv("PROVIDER") or "codex-local").strip().lower()
+    if not raw:
+        raw = "codex-local"
+    if raw == "codex":
+        return "codex-api"
+    return raw
+
+
+def _normalize_provider(value: str | None) -> str:
+    if value is None:
+        return _default_provider()
+    normalized = value.strip().lower()
+    if not normalized:
+        return _default_provider()
+    if normalized == "codex":
+        return "codex-api"
+    return normalized
+
+
 SLASH_COMMANDS: list[dict[str, str]] = [
     {
         "command": "/status",
@@ -583,7 +617,9 @@ def _parse_optional_bool(value: str | None) -> bool | None:
     return None
 
 
-async def _maybe_handle_local_codex_command(room: str, message: str) -> bool:
+async def _maybe_handle_local_codex_command(
+    room: str, message: str, provider: str | None = None
+) -> bool:
     cleaned = (message or "").strip()
     if not cleaned.startswith("/"):
         return False
@@ -596,26 +632,42 @@ async def _maybe_handle_local_codex_command(room: str, message: str) -> bool:
     from .db import get_setting as _get_setting
     from .db import set_setting as _set_setting
 
+    provider_value = _normalize_provider(provider or _get_setting(room, "provider"))
+
     if command == "model":
         if not argument:
             current = _get_setting(room, "codex_model") or _default_codex_model()
+            allowed_display = ", ".join(CODEX_ALLOWED_MODELS)
             await _publish_event(
                 room,
                 {
                     "type": "log",
                     "text": (
-                        f"codex model: {current}. Use `/model <name>` to change, e.g., "
-                        "gpt-5-codex or gpt-4.1-mini."
+                        "codex model: "
+                        f"{current}. Use `/model <name>` to change; allowed: "
+                        f"{allowed_display}"
                     ),
                 },
             )
             return True
-        _set_setting(room, "codex_model", argument)
+        desired = argument.strip()
+        canonical = _CODEX_ALLOWED_LOOKUP.get(desired.lower())
+        if not canonical:
+            allowed_display = ", ".join(CODEX_ALLOWED_MODELS)
+            await _publish_event(
+                room,
+                {
+                    "type": "log",
+                    "text": f"Unknown model. Allowed models: {allowed_display}",
+                },
+            )
+            return True
+        _set_setting(room, "codex_model", canonical)
         await _publish_event(
             room,
             {
                 "type": "log",
-                "text": f"codex model set to {argument}. Applies to the next turn.",
+                "text": f"codex model set to {canonical}. Applies to the next turn.",
             },
         )
         return True
@@ -751,9 +803,6 @@ async def _maybe_handle_local_codex_command(room: str, message: str) -> bool:
                 workspace = _resolve_agent_path(agent["path"])
             except Exception:
                 workspace = None
-        provider = (
-            _get_setting(room, "provider") or os.getenv("PROVIDER", "codex")
-        ).lower()
         model = _get_setting(room, "codex_model") or _default_codex_model()
         approval = (
             _get_setting(room, "codex_approval_policy") or _default_codex_approval()
@@ -762,10 +811,15 @@ async def _maybe_handle_local_codex_command(room: str, message: str) -> bool:
         network = _parse_optional_bool(_get_setting(room, "codex_network_access"))
         if network is None:
             network = _default_codex_network_access()
-        thread_id = _get_setting(room, "codex_thread_id") or "—"
+        thread_key = (
+            "codex_local_thread_id"
+            if provider_value == "codex-local"
+            else "codex_thread_id"
+        )
+        thread_id = _get_setting(room, thread_key) or "—"
         lines = [
             "codex status:",
-            f"- Provider: {provider}",
+            f"- Provider: {provider_value}",
             f"- Model: {model}",
             f"- Approval: {approval}",
             f"- Sandbox: {sandbox}",
@@ -927,9 +981,7 @@ async def _enqueue_message(
 
     from .db import get_setting as _get_setting
 
-    pname = (
-        _get_setting(room, "provider") or os.getenv("PROVIDER", "codex-local")
-    ).lower()
+    pname = _normalize_provider(_get_setting(room, "provider"))
     cleaned = message.strip()
     use_codex_api = pname == "codex-api"
     use_codex_local = pname == "codex-local"
@@ -938,8 +990,10 @@ async def _enqueue_message(
         # Forwarded PM instructions (role='pm-agent') should go to the adapter
         # so tests can observe the target room invocation and to keep behavior
         # consistent across addressed messages.
-        if cleaned.startswith("/") and role != "pm-agent" and use_codex_api:
-            handled_local = await _maybe_handle_local_codex_command(room, cleaned)
+        if cleaned.startswith("/") and role != "pm-agent":
+            handled_local = await _maybe_handle_local_codex_command(
+                room, cleaned, provider=pname
+            )
             if handled_local:
                 await _publish_event(room, {"type": "done"})
                 return
@@ -1458,8 +1512,7 @@ async def ui_index(request: Request) -> HTMLResponse:
     from .db import get_setting as _get_setting
 
     providers = {
-        room: (_get_setting(room, "provider") or os.getenv("PROVIDER", "codex")).lower()
-        for room in rooms
+        room: _normalize_provider(_get_setting(room, "provider")) for room in rooms
     }
     # metadata for pane headers
     labels: dict[str, str | None] = {}
@@ -1556,9 +1609,7 @@ def _pane_context(room: str) -> dict[str, Any]:
     from .db import get_agent as _get_agent
     from .db import get_setting as _get_setting
 
-    provider = (
-        _get_setting(room, "provider") or os.getenv("PROVIDER", "codex")
-    ).lower()
+    provider = _normalize_provider(_get_setting(room, "provider"))
     history = {"timeline": _prepare_timeline(recent_timeline(room, limit=100))}
     count = timeline_count(room)
     agent = _get_agent(room)
@@ -1884,12 +1935,12 @@ app.add_route("/ui/codex/auth/login", ui_codex_auth_login, methods=["POST"])
 async def ui_set_provider(request: Request) -> HTMLResponse:
     room = request.path_params.get("room", "default")
     form = await request.form()
-    provider = str(form.get("provider", "codex-local")).lower()
-    if provider not in {"echo", "openai", "codex-api", "codex-local"}:
+    provider_raw = str(form.get("provider", "codex-local")).lower()
+    if provider_raw not in {"echo", "openai", "codex-api", "codex-local", "codex"}:
         return HTMLResponse("", status_code=400)
     from .db import set_setting as _set_setting
 
-    _set_setting(room, "provider", provider)
+    _set_setting(room, "provider", _normalize_provider(provider_raw))
     return _render_pane(request, room)
 
 
@@ -2210,8 +2261,7 @@ async def ui_admin(request: Request) -> HTMLResponse:
 
     counts = {room: timeline_count(room) for room in rooms}
     providers = {
-        room: (_get_setting(room, "provider") or os.getenv("PROVIDER", "codex")).lower()
-        for room in rooms
+        room: _normalize_provider(_get_setting(room, "provider")) for room in rooms
     }
     # pm settings
     pm_max_retry = _get_setting("pm", "pm_max_retry") or os.getenv("PM_MAX_RETRY", "2")

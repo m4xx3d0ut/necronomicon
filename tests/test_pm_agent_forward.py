@@ -108,8 +108,9 @@ async def test_pm_addressing_you_role_routes_to_named_agent(monkeypatch):
 
     from server import codex_client as cc
 
-    cc._codex_singleton = DummyClient()  # type: ignore
-    cc._codex_mode = "legacy"
+    dbmod.set_setting("test1", "provider", "codex-local")
+
+    cc._codex_local_singleton = DummyClient()  # type: ignore
 
     transport = httpx.ASGITransport(app=app)
     async with httpx.AsyncClient(

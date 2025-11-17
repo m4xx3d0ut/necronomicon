@@ -27,4 +27,4 @@ async def test_set_provider_codex(monkeypatch):
     ) as ac:
         r = await ac.post(f"/ui/provider/{room}", data={"provider": "codex"})
         assert r.status_code == 200
-    assert dbmod.get_setting(room, "provider") == "codex"
+    assert dbmod.get_setting(room, "provider") == "codex-api"

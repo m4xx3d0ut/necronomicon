@@ -133,10 +133,40 @@ async def test_local_model_command_updates_setting(monkeypatch, tmp_path):
 
     consumer = asyncio.create_task(consume())
     await asyncio.sleep(0)
-    await _enqueue_message(room, "/model gpt-4.1-mini")
+    await _enqueue_message(room, "/model gpt-5-codex high")
     await asyncio.wait_for(consumer, timeout=1)
 
-    assert dbmod.get_setting(room, "codex_model") == "gpt-4.1-mini"
+    assert dbmod.get_setting(room, "codex_model") == "gpt-5-codex high"
+    assert any("model set" in (evt.get("text") or "") for evt in events)
+
+
+@pytest.mark.anyio("asyncio")
+async def test_local_model_command_updates_setting_codex_local(monkeypatch, tmp_path):
+    dbmod.init_db()
+    room = f"pm_{uuid.uuid4().hex[:6]}"
+    dbmod.add_agent(kind="pm", room=room, label="PM Agent", path=".")
+    dbmod.set_setting(room, "provider", "codex-local")
+    events = []
+
+    class FailClient:
+        async def stream_chat(self, **kwargs):
+            raise AssertionError("codex-local client should not run for /model")
+
+    async def consume():
+        async for evt in broadcast.stream(room):
+            events.append(evt)
+            if evt.get("type") == "done":
+                break
+
+    monkeypatch.setattr("server.app.TRANSCRIPTS_DIR", tmp_path)
+    monkeypatch.setattr("server.app.get_codex_local_client", lambda: FailClient())
+
+    consumer = asyncio.create_task(consume())
+    await asyncio.sleep(0)
+    await _enqueue_message(room, "/model gpt-5-codex high")
+    await asyncio.wait_for(consumer, timeout=1)
+
+    assert dbmod.get_setting(room, "codex_model") == "gpt-5-codex high"
     assert any("model set" in (evt.get("text") or "") for evt in events)
 
 

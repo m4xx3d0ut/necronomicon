@@ -26,9 +26,12 @@ async def test_slash_command_uses_codex_adapter(monkeypatch):
 
     # Inject singleton
     from server import codex_client as cc
+    from server import db as dbmod
 
-    cc._codex_singleton = DummyClient()  # type: ignore
-    cc._codex_mode = "legacy"
+    dbmod.init_db()
+    dbmod.set_setting("dev", "provider", "codex-local")
+
+    cc._codex_local_singleton = DummyClient()  # type: ignore
 
     transport = httpx.ASGITransport(app=app)
     async with httpx.AsyncClient(

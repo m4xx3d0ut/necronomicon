@@ -6,7 +6,11 @@ import os
 import shlex
 from typing import Optional
 
-from agents.mcp import MCPServerStdio, MCPServerStdioParams
+try:  # Optional dependency; only required when FEATURE_CODEX_MCP is on
+    from agents.mcp import MCPServerStdio, MCPServerStdioParams
+except Exception:  # pragma: no cover - fallback for environments without agents.mcp
+    MCPServerStdio = None  # type: ignore
+    MCPServerStdioParams = None  # type: ignore
 
 _SERVER: MCPServerStdio | None = None
 _SERVER_LOCK = asyncio.Lock()
@@ -53,6 +57,10 @@ def build_managed_config_base64() -> Optional[str]:
 
 
 def _build_stdio_params() -> MCPServerStdioParams:
+    if MCPServerStdioParams is None:
+        raise ImportError(
+            "agents.mcp is not installed; set FEATURE_CODEX_MCP=0 or install agents-mcp"
+        )
     command = (os.getenv("CODEX_MCP_CMD") or "codex").strip() or "codex"
     args_value = os.getenv("CODEX_MCP_ARGS")
     args = shlex.split(args_value) if args_value else ["mcp"]
@@ -76,6 +84,10 @@ def _build_stdio_params() -> MCPServerStdioParams:
 
 async def _ensure_server() -> MCPServerStdio:
     global _SERVER
+    if MCPServerStdio is None:
+        raise ImportError(
+            "agents.mcp is not installed; set FEATURE_CODEX_MCP=0 or install agents-mcp"
+        )
     async with _SERVER_LOCK:
         if _SERVER is None:
             params = _build_stdio_params()

@@ -15,15 +15,24 @@ from .db import (
 )
 
 
+def _normalize_provider(value: str | None) -> str:
+    raw = (value or "codex-local").strip().lower()
+    if not raw:
+        return "codex-local"
+    if raw == "codex":
+        return "codex-api"
+    return raw
+
+
 def _provider_for_room(room: str) -> str:
     try:
         from .db import get_setting as _get_setting
 
-        return (
-            _get_setting(room, "provider") or os.getenv("PROVIDER", "codex")
-        ).lower()
+        return _normalize_provider(
+            _get_setting(room, "provider") or os.getenv("PROVIDER")
+        )
     except Exception:
-        return os.getenv("PROVIDER", "codex").lower()
+        return _normalize_provider(os.getenv("PROVIDER"))
 
 
 async def _extract_with_codex(md: str, room: str) -> Optional[List[dict]]:
@@ -84,7 +93,9 @@ async def extract_tasks_from_markdown(md: str, room: str = "pm") -> List[dict]:
         "true",
         "on",
     }
-    if codex_pm_enabled and _provider_for_room(room) == "codex":
+    provider = _provider_for_room(room)
+    is_codex = provider.startswith("codex")
+    if codex_pm_enabled and is_codex:
         tasks = await _extract_with_codex(md, room)
         if tasks:
             return tasks
@@ -211,7 +222,9 @@ async def final_summary(enqueue_message, room: str) -> None:
         "true",
         "on",
     }
-    if total > 0 and codex_pm_enabled and _provider_for_room(room) == "codex":
+    provider = _provider_for_room(room)
+    is_codex = provider.startswith("codex")
+    if total > 0 and codex_pm_enabled and is_codex:
         checklist = "\n".join(
             [f"- [{'x' if t['status']=='done' else ' '}] {t['title']}" for t in tasks]
         )
