@@ -1480,17 +1480,26 @@ async def ui_index(request: Request) -> HTMLResponse:
         if not raw_path and kind == "dev":
             raw_path = "."
         paths[r] = raw_path
-    # adapter status (fast, best-effort)
+    # adapter status (fast, best-effort). Consider both codex-api and codex-local
     adapter_status = {"up": False, "version": None}
     try:
         import httpx  # type: ignore
 
-        base = os.getenv("CODEX_ADAPTER_URL", "http://localhost:8787").rstrip("/")
+        api_base = os.getenv("CODEX_ADAPTER_URL", "http://localhost:8787").rstrip("/")
+        local_base = os.getenv("CODEX_LOCAL_URL", "http://localhost:8790").rstrip("/")
         with httpx.Client(timeout=0.3) as c:
-            r = c.get(f"{base}/codex/version")
-            if r.status_code == 200:
-                adapter_status["up"] = True
-                adapter_status["version"] = r.json().get("version")
+            for base in (api_base, local_base):
+                try:
+                    r = c.get(f"{base}/codex/version")
+                except Exception:
+                    try:
+                        r = c.get(f"{base}/health")
+                    except Exception:
+                        continue
+                if r.status_code == 200:
+                    adapter_status["up"] = True
+                    adapter_status["version"] = r.json().get("version") or base
+                    break
     except Exception:
         adapter_status = {"up": False, "version": None}
     return TEMPLATES.TemplateResponse(
@@ -2218,12 +2227,21 @@ async def ui_admin(request: Request) -> HTMLResponse:
     try:
         import httpx  # type: ignore
 
-        base = os.getenv("CODEX_ADAPTER_URL", "http://localhost:8787").rstrip("/")
+        api_base = os.getenv("CODEX_ADAPTER_URL", "http://localhost:8787").rstrip("/")
+        local_base = os.getenv("CODEX_LOCAL_URL", "http://localhost:8790").rstrip("/")
         with httpx.Client(timeout=0.3) as c:
-            r = c.get(f"{base}/codex/version")
-            if r.status_code == 200:
-                adapter_status["up"] = True
-                adapter_status["version"] = r.json().get("version")
+            for base in (api_base, local_base):
+                try:
+                    r = c.get(f"{base}/codex/version")
+                except Exception:
+                    try:
+                        r = c.get(f"{base}/health")
+                    except Exception:
+                        continue
+                if r.status_code == 200:
+                    adapter_status["up"] = True
+                    adapter_status["version"] = r.json().get("version") or base
+                    break
     except Exception:
         adapter_status = {"up": False, "version": None}
     return TEMPLATES.TemplateResponse(

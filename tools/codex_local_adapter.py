@@ -20,6 +20,7 @@ Notes
 from __future__ import annotations
 
 import asyncio
+import base64
 import json
 import os
 from pathlib import Path
@@ -41,6 +42,7 @@ REPO_ROOT = Path(os.getenv("REPO_ROOT", os.getcwd())).resolve()
 DEFAULT_WORKSPACE = Path(os.getenv("CODEX_LOCAL_WORKSPACE", REPO_ROOT)).resolve()
 CODEX_BIN = (os.getenv("CODEX_BIN") or "codex").strip() or "codex"
 CODEX_FLAGS = (os.getenv("CODEX_FLAGS") or "").strip()
+DEBUG_RAW = _bool_env("CODEX_LOCAL_DEBUG_RAW", False)
 
 app = FastAPI(title="Codex Local Adapter", version="0.1.0")
 
@@ -83,7 +85,8 @@ def _map_event(evt: Dict, state: Dict) -> Optional[Dict]:
     if etype == "turn.started":
         return {"type": "log", "text": "turn started"}
     if etype == "turn.completed":
-        return {"type": "usage", "usage": evt.get("usage")}
+        # Suppress in chat; optional usage data is not shown
+        return None
     if etype == "turn.failed":
         return {
             "type": "error",
@@ -133,6 +136,78 @@ def _map_event(evt: Dict, state: Dict) -> Optional[Dict]:
             "type": "error",
             "text": evt["msg"].get("message", "codex stream error"),
         }
+    # Broader CLI msg mapping
+    msg = evt.get("msg")
+    if isinstance(msg, dict):
+        mtype = msg.get("type")
+        if mtype == "task_started":
+            return None
+        if mtype == "turn_completed":
+            return None
+        if mtype == "agent_message" and msg.get("message"):
+            state["last_agent"] = msg.get("message", "")
+            return {"type": "agent_message", "text": msg.get("message", "")}
+        if mtype == "agent_reasoning" and msg.get("text"):
+            return {"type": "reasoning", "text": msg.get("text", "")}
+        if mtype == "agent_reasoning_section_break":
+            return {"type": "reasoning", "text": "---"}
+        if mtype == "session.created" and msg.get("session_id"):
+            state["thread_id"] = msg.get("session_id")
+            return {"type": "thread", "threadId": msg.get("session_id")}
+        if mtype in {"item.started", "item.updated", "item.completed"}:
+            item = msg.get("item") or {}
+            itype = item.get("item_type") or item.get("type")
+            text = item.get("text")
+            if itype == "assistant_message" and text:
+                state["last_agent"] = text
+                return {"type": "agent_message", "text": text}
+            if itype == "reasoning" and text:
+                return {"type": "reasoning", "text": text}
+            if itype == "command_execution":
+                return {
+                    "type": "command_execution",
+                    "command": item.get("command") or "",
+                    "output": item.get("aggregated_output", ""),
+                    "status": item.get("status", "in_progress"),
+                }
+        if mtype == "token_count":
+            info = msg.get("info") or {}
+            if not info:
+                return None
+            total = (info.get("total_token_usage") or {}).get("total_tokens")
+            if total is not None:
+                return {"type": "usage", "usage": {"total_tokens": total}}
+            return {"type": "usage", "usage": info}
+        if mtype == "task_started":
+            return {"type": "log", "text": "task started"}
+        if mtype == "exec_command_begin":
+            return {
+                "type": "command_execution",
+                "command": " ".join(msg.get("command", [])),
+                "status": "in_progress",
+            }
+        if mtype == "exec_command_output_delta":
+            chunk = msg.get("chunk", "")
+            out = ""
+            try:
+                out = base64.b64decode(chunk).decode("utf-8", "replace")
+            except Exception:
+                out = chunk
+            return {
+                "type": "command_execution",
+                "command": "",
+                "output": out,
+                "status": "in_progress",
+            }
+        if mtype == "exec_command_end":
+            return {
+                "type": "command_execution",
+                "command": "",
+                "output": msg.get("aggregated_output", ""),
+                "status": "completed",
+            }
+        if mtype == "stream_error":
+            return {"type": "error", "text": msg.get("message", "codex error")}
     return None
 
 
@@ -166,26 +241,29 @@ async def _run_codex(
             line = raw.decode().rstrip("\n")
             if not line:
                 continue
+            print("[codex-local json]", line)
             evt = _event_from_json_line(line)
             mapped = _map_event(evt or {}, state) if evt else None
             if mapped:
                 payload = "data: " + json.dumps(mapped, separators=(",", ":")) + "\n\n"
                 yield payload.encode()
             else:
-                # Pass through raw lines for visibility
-                payload = {
-                    "type": "log",
-                    "text": line,
-                }
-                yield (
-                    "data: " + json.dumps(payload, separators=(",", ":")) + "\n\n"
-                ).encode()
+                if DEBUG_RAW:
+                    payload = {"type": "log", "text": line}
+                    yield (
+                        "data: " + json.dumps(payload, separators=(",", ":")) + "\n\n"
+                    ).encode()
+                else:
+                    print("[codex-local raw]", line)
 
         # Drain stderr at end (best-effort)
         assert proc.stderr
         async for raw in proc.stderr:
             text = raw.decode().rstrip()
             if not text:
+                continue
+            if "--json" in text and "deprecated" in text:
+                print("[codex-local]", text)
                 continue
             payload = {"type": "error", "text": text}
             yield (
@@ -206,7 +284,12 @@ async def _run_codex(
 
 @app.get("/health")
 async def health():
-    return {"status": "ok", "cwd": str(REPO_ROOT)}
+    return {"status": "ok", "cwd": str(REPO_ROOT), "version": "codex-local"}
+
+
+@app.get("/codex/version")
+async def codex_version():
+    return {"version": "codex-local"}
 
 
 @app.post("/codex-local/stream")
