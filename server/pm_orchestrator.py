@@ -25,17 +25,18 @@ SCHEMA_MULTI = "multi-agent-v1"
 def _is_integration_label(label: str | None) -> bool:
     if not label:
         return False
-    return label.strip().lower().startswith("integ")
+    low = label.strip().lower()
+    return low.startswith("integ") or low == "pm"
 
 
 def _resolve_agent_for_label(label: str) -> Optional[dict]:
     row = get_agent_by_label(label)
-    if (
-        not row
-        or (row.get("kind") if hasattr(row, "keys") else row["kind"]).lower() != "dev"
-    ):
+    if not row:
         return None
-    return dict(row)
+    data = dict(row)
+    if (data.get("kind") or "").lower() != "dev":
+        return None
+    return data
 
 
 def _normalize_provider(value: str | None) -> str:
