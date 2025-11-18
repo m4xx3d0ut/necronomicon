@@ -29,7 +29,7 @@ class RunSpecError(ValueError):
 
 
 _HEADING_RE = re.compile(r"^(#+)\s+(.*)$")
-_REPO_HINT_RE = re.compile(r"\[\s*repo\s*=\s*([^\]]+)\]", re.I)
+_REPO_HINT_RE = re.compile(r"[\[\(]\s*repo\s*=\s*([^\]\)]+)[\]\)]", re.I)
 _DEPENDS_RE = re.compile(r"^\s*depends\s*:\s*(.+)$", re.I)
 
 
