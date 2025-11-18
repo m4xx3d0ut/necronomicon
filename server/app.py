@@ -270,7 +270,23 @@ CODEX_ALLOWED_MODELS = [
     "gpt-5 high",
 ]
 
+CODEX_APPROVAL_CHOICES = ["untrusted", "on-request", "on-failure", "never"]
+CODEX_SANDBOX_CHOICES = [
+    "workspace-write",
+    "read-only",
+    "danger-full-access",
+]
+BOOL_CHOICES = ["on", "off"]
+DANGER_CHOICES = ["on", "off", "confirm"]
+
+_APPROVAL_USAGE = "|".join(CODEX_APPROVAL_CHOICES)
+_SANDBOX_USAGE = "|".join(CODEX_SANDBOX_CHOICES)
+
 _CODEX_ALLOWED_LOOKUP = {m.lower(): m for m in CODEX_ALLOWED_MODELS}
+
+
+def _default_full_auto(provider: str | None) -> bool:
+    return (provider or "").strip().lower() == "codex-local"
 
 
 def _default_provider() -> str:
@@ -293,7 +309,7 @@ def _normalize_provider(value: str | None) -> str:
     return normalized
 
 
-SLASH_COMMANDS: list[dict[str, str]] = [
+SLASH_COMMANDS: list[dict[str, Any]] = [
     {
         "command": "/status",
         "usage": "/status",
@@ -303,21 +319,25 @@ SLASH_COMMANDS: list[dict[str, str]] = [
         "command": "/model",
         "usage": "/model <name>",
         "description": "Pin a Codex model (e.g., gpt-5-codex, gpt-4.1-mini).",
+        "options": CODEX_ALLOWED_MODELS,
     },
     {
         "command": "/approvals",
-        "usage": "/approvals <on-request|always|never>",
+        "usage": f"/approvals <{_APPROVAL_USAGE}>",
         "description": "Set the Codex approval policy for this room.",
+        "options": CODEX_APPROVAL_CHOICES,
     },
     {
         "command": "/sandbox",
-        "usage": "/sandbox <workspace-write|read-only|danger-full-access>",
+        "usage": f"/sandbox <{_SANDBOX_USAGE}>",
         "description": "Control Codex sandbox mode for the room's workspace.",
+        "options": CODEX_SANDBOX_CHOICES,
     },
     {
         "command": "/network",
         "usage": "/network <on|off>",
         "description": "Enable or disable outbound network access for Codex runs.",
+        "options": BOOL_CHOICES,
     },
     {
         "command": "/open",
@@ -356,11 +376,13 @@ SLASH_COMMANDS: list[dict[str, str]] = [
         "command": "/plan",
         "usage": "/plan <on|off>",
         "description": "Toggle including the plan tool in Codex.",
+        "options": BOOL_CHOICES,
     },
     {
         "command": "/full-auto",
         "usage": "/full-auto <on|off>",
         "description": "Enable/disable Codex CLI --full-auto convenience mode.",
+        "options": BOOL_CHOICES,
     },
     {
         "command": "/danger",
@@ -368,6 +390,7 @@ SLASH_COMMANDS: list[dict[str, str]] = [
         "description": (
             "Dangerous: bypass approvals & sandbox (requires /danger confirm)."
         ),
+        "options": DANGER_CHOICES,
     },
     {
         "command": "/config",
@@ -979,6 +1002,8 @@ async def _maybe_handle_local_codex_command(
         profile = _get_setting(room, "codex_profile")
         include_plan = _parse_optional_bool(_get_setting(room, "codex_include_plan"))
         full_auto = _parse_optional_bool(_get_setting(room, "codex_full_auto"))
+        if full_auto is None:
+            full_auto = _default_full_auto(provider_value)
         danger = _parse_optional_bool(_get_setting(room, "codex_danger_bypass"))
         try:
             cfg_raw = _get_setting(room, "codex_config_overrides") or "[]"
@@ -1405,6 +1430,8 @@ async def _enqueue_message(
             _get_setting(room, "codex_include_plan")
         )
         codex_full_auto = _parse_optional_bool(_get_setting(room, "codex_full_auto"))
+        if codex_full_auto is None:
+            codex_full_auto = _default_full_auto(pname)
         codex_danger_bypass = _parse_optional_bool(
             _get_setting(room, "codex_danger_bypass")
         )

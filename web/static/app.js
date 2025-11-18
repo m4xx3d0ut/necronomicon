@@ -2143,15 +2143,25 @@ function normalizeSlashCommands() {
   return SLASH_COMMANDS.map((entry) => {
     const command = typeof entry.command === 'string' ? entry.command.trim() : '';
     if (!command.startsWith('/')) return null;
+    const options = Array.isArray(entry.options)
+      ? entry.options
+          .map((opt) => (typeof opt === 'string' ? opt.trim() : ''))
+          .filter(Boolean)
+      : [];
+    const uniqueOptions = Array.from(new Set(options));
     return {
       command,
       usage: (entry.usage && entry.usage.trim()) || command,
-      description: entry.description || ''
+      description: entry.description || '',
+      options: uniqueOptions,
     };
   }).filter(Boolean);
 }
 
 const __normalizedSlashCommands = normalizeSlashCommands();
+const __slashCommandMap = new Map(
+  __normalizedSlashCommands.map((cmd) => [cmd.command, cmd])
+);
 
 function getSlashPrefix(textarea) {
   if (!textarea) return null;
@@ -2174,6 +2184,37 @@ function filterSlashCommands(prefix) {
   return __normalizedSlashCommands.filter((cmd) => cmd.command.slice(1).toLowerCase().startsWith(query));
 }
 
+function getSlashCommandContext(textarea) {
+  if (!textarea) return null;
+  const value = textarea.value || '';
+  if (value.includes('\n')) return null;
+  const trimmed = value.trimStart();
+  if (!trimmed.startsWith('/')) return null;
+  const firstSpace = trimmed.indexOf(' ');
+  if (firstSpace === -1) return null;
+  const tokens = trimmed
+    .slice(firstSpace + 1)
+    .split(/\s+/)
+    .filter(Boolean);
+  if (tokens.length > 1) return null;
+  const caret = typeof textarea.selectionStart === 'number' ? textarea.selectionStart : value.length;
+  const before = value.slice(0, caret).trimStart();
+  if (!before.startsWith('/')) return null;
+  if (before.indexOf(' ') === -1) return null;
+  const prefix = before.slice(before.indexOf(' ') + 1);
+  return { command: trimmed.slice(0, firstSpace), prefix };
+}
+
+function filterSlashOptions(context, provider) {
+  if (!context) return [];
+  if (provider && provider !== 'codex-local') return [];
+  const entry = __slashCommandMap.get(context.command);
+  if (!entry || !entry.options || !entry.options.length) return [];
+  const query = (context.prefix || '').trim().toLowerCase();
+  if (!query) return entry.options;
+  return entry.options.filter((opt) => opt.toLowerCase().startsWith(query));
+}
+
 function hideSlashMenu(state) {
   if (!state) return;
   state.visible = false;
@@ -2183,6 +2224,42 @@ function hideSlashMenu(state) {
     state.menu.hidden = true;
     state.menu.innerHTML = '';
   }
+}
+
+function hideSlashOptions(state) {
+  if (!state) return;
+  state.optionsVisible = false;
+  state.optionMatches = [];
+  state.optionActiveIndex = 0;
+  state.optionContext = null;
+  if (state.optionMenu) {
+    state.optionMenu.hidden = true;
+    state.optionMenu.innerHTML = '';
+  }
+}
+
+function renderSlashOptionsMenu(state, matches) {
+  if (!state || !state.optionMenu) return;
+  state.optionMatches = matches;
+  if (state.optionActiveIndex >= matches.length) {
+    state.optionActiveIndex = Math.max(0, matches.length - 1);
+  }
+  state.optionMenu.innerHTML = '';
+  matches.forEach((value, idx) => {
+    const btn = document.createElement('button');
+    btn.type = 'button';
+    btn.className = 'slash-menu-item';
+    if (idx === state.optionActiveIndex) btn.classList.add('active');
+    btn.dataset.slashOptionIndex = String(idx);
+    btn.dataset.slashOptionValue = value;
+    const title = document.createElement('div');
+    title.className = 'slash-menu-title';
+    title.textContent = value;
+    btn.appendChild(title);
+    state.optionMenu.appendChild(btn);
+  });
+  state.optionMenu.hidden = false;
+  state.optionsVisible = true;
 }
 
 function renderSlashMenu(state, matches) {
@@ -2222,6 +2299,18 @@ function moveSlashSelection(state, delta) {
   });
 }
 
+function moveSlashOptionSelection(state, delta) {
+  if (!state || !state.optionsVisible) return;
+  const total = state.optionMatches.length;
+  if (!total) return;
+  state.optionActiveIndex = (state.optionActiveIndex + delta + total) % total;
+  const buttons = state.optionMenu.querySelectorAll('.slash-menu-item');
+  buttons.forEach((btn, idx) => {
+    if (idx === state.optionActiveIndex) btn.classList.add('active');
+    else btn.classList.remove('active');
+  });
+}
+
 function applySlashCommand(state, match) {
   if (!state || !match) return;
   const textarea = state.textarea;
@@ -2236,6 +2325,12 @@ function applySlashCommand(state, match) {
     textarea.focus();
   });
   hideSlashMenu(state);
+  if (Array.isArray(match.options) && match.options.length) {
+    state.optionActiveIndex = 0;
+    requestAnimationFrame(() => updateSlashOptionsMenu(state));
+  } else {
+    hideSlashOptions(state);
+  }
 }
 
 function updateSlashMenu(state) {
@@ -2251,7 +2346,9 @@ function updateSlashMenu(state) {
   const prevMatches = state.matches || [];
   const prevIndex = state.activeIndex || 0;
   const samePrefix = prefix === prevPrefix;
-  const sameList = prevMatches.length === matches.length && prevMatches.every((m, i) => m.command === matches[i].command);
+  const sameList =
+    prevMatches.length === matches.length &&
+    prevMatches.every((m, i) => m.command === matches[i].command);
   if (!state.visible || !samePrefix || !sameList) {
     // Reset only on first open or when list actually changed
     state.activeIndex = 0;
@@ -2263,18 +2360,84 @@ function updateSlashMenu(state) {
   renderSlashMenu(state, matches);
 }
 
+function applySlashOption(state, option) {
+  if (!state || !state.textarea) return;
+  const choice = typeof option === 'string' ? option : '';
+  if (!choice) {
+    hideSlashOptions(state);
+    return;
+  }
+  const textarea = state.textarea;
+  const raw = textarea.value || '';
+  const leadingMatch = raw.match(/^\s*/);
+  const leading = leadingMatch ? leadingMatch[0] : '';
+  const trimmed = raw.slice(leading.length);
+  if (!trimmed.startsWith('/')) return;
+  const firstSpace = trimmed.indexOf(' ');
+  if (firstSpace === -1) return;
+  const tailStart = leading.length + firstSpace + 1;
+  const tail = raw.slice(tailStart);
+  const firstBreak = tail.search(/\s/);
+  const remainder = firstBreak === -1 ? '' : tail.slice(firstBreak);
+  const suffix = remainder || ' ';
+  const commandPart = trimmed.slice(0, firstSpace);
+  textarea.value = `${leading}${commandPart} ${choice}${suffix}`;
+  const caret = (leading + commandPart + ' ' + choice).length + 1;
+  requestAnimationFrame(() => {
+    textarea.setSelectionRange(caret, caret);
+    textarea.focus();
+  });
+  hideSlashOptions(state);
+}
+
+function updateSlashOptionsMenu(state) {
+  if (!state) return;
+  const context = getSlashCommandContext(state.textarea);
+  const matches = filterSlashOptions(context, state.provider);
+  if (!matches.length) {
+    hideSlashOptions(state);
+    return;
+  }
+  const prevContext = state.optionContext;
+  const sameCommand = prevContext && context && prevContext.command === context.command;
+  const prevMatches = state.optionMatches || [];
+  const sameList =
+    prevMatches.length === matches.length &&
+    prevMatches.every((val, idx) => val === matches[idx]);
+  if (!state.optionsVisible || !sameCommand || !sameList) {
+    state.optionActiveIndex = 0;
+  } else {
+    state.optionActiveIndex = Math.min(state.optionActiveIndex, matches.length - 1);
+  }
+  state.optionContext = context;
+  renderSlashOptionsMenu(state, matches);
+}
+
+function updateSlashMenus(state) {
+  updateSlashMenu(state);
+  updateSlashOptionsMenu(state);
+}
+
 function setupSlashInput(textarea) {
   if (!textarea || __slashInputs.has(textarea)) return;
   const root = textarea.closest('[data-slash-root]');
   if (!root) return;
   const menu = root.querySelector('[data-slash-menu]');
   if (!menu) return;
+  const optionMenu = root.querySelector('[data-slash-options-menu]');
+  const provider = root.getAttribute('data-provider') || '';
   const state = {
     textarea,
     menu,
+    optionMenu,
+    provider,
     visible: false,
     matches: [],
     activeIndex: 0,
+    optionsVisible: false,
+    optionMatches: [],
+    optionActiveIndex: 0,
+    optionContext: null,
   };
   textarea.__slashState = state;
   menu.addEventListener('mousedown', (event) => {
@@ -2285,24 +2448,49 @@ function setupSlashInput(textarea) {
     const match = state.matches[idx];
     if (match) applySlashCommand(state, match);
   });
-  textarea.addEventListener('input', () => updateSlashMenu(state));
-  textarea.addEventListener('focus', () => updateSlashMenu(state));
-  textarea.addEventListener('blur', () => setTimeout(() => hideSlashMenu(state), 120));
+  if (optionMenu) {
+    optionMenu.addEventListener('mousedown', (event) => {
+      const item = event.target.closest('[data-slash-option-index]');
+      if (!item) return;
+      event.preventDefault();
+      const idx = Number(item.getAttribute('data-slash-option-index'));
+      const option = state.optionMatches[idx];
+      applySlashOption(state, option);
+    });
+  }
+  textarea.addEventListener('input', () => updateSlashMenus(state));
+  textarea.addEventListener('focus', () => updateSlashMenus(state));
+  textarea.addEventListener('blur', () =>
+    setTimeout(() => {
+      hideSlashMenu(state);
+      hideSlashOptions(state);
+    }, 120)
+  );
   textarea.addEventListener('keydown', (event) => {
-    if (!state.visible) return;
+    const optionsOpen = state.optionsVisible;
+    const commandsOpen = state.visible;
+    if (!optionsOpen && !commandsOpen) return;
     if (event.key === 'ArrowDown') {
       event.preventDefault();
-      moveSlashSelection(state, 1);
+      if (optionsOpen) moveSlashOptionSelection(state, 1);
+      else moveSlashSelection(state, 1);
     } else if (event.key === 'ArrowUp') {
       event.preventDefault();
-      moveSlashSelection(state, -1);
+      if (optionsOpen) moveSlashOptionSelection(state, -1);
+      else moveSlashSelection(state, -1);
     } else if (event.key === 'Enter' || event.key === 'Tab') {
       event.preventDefault();
-      const match = state.matches[state.activeIndex];
-      applySlashCommand(state, match);
+      if (optionsOpen) {
+        const option = state.optionMatches[state.optionActiveIndex];
+        applySlashOption(state, option);
+      } else {
+        const match = state.matches[state.activeIndex];
+        applySlashCommand(state, match);
+      }
     } else if (event.key === 'Escape') {
       event.preventDefault();
       hideSlashMenu(state);
+      hideSlashOptions(state);
     }
   });
   __slashInputs.add(textarea);

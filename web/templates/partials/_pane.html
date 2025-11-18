@@ -118,7 +118,12 @@
   <div class="input-bar">
     <form hx-post="/ui/send/{{ room }}" hx-target="#msgs-{{ room }}" hx-swap="beforeend" style="display:flex; gap:8px; width:100%;" data-clear-on-send data-room="{{ room }}">
       <div class="composer-body">
-        <div class="composer-input-wrapper" data-slash-root="{{ room }}" data-mention-root="{{ room }}">
+        <div
+          class="composer-input-wrapper"
+          data-slash-root="{{ room }}"
+          data-mention-root="{{ room }}"
+          data-provider="{{ provider }}"
+        >
           <textarea
             id="input-{{ room }}"
             class="input input-textarea"
@@ -130,6 +135,7 @@
             placeholder="Message {{ room }}… (use /open FEAT.md; include [task:N] if replying to a task)"
           ></textarea>
           <div class="slash-menu" data-slash-menu="{{ room }}" hidden></div>
+          <div class="slash-options-menu" data-slash-options-menu="{{ room }}" hidden></div>
           <div class="mention-menu" data-mention-menu="{{ room }}" hidden></div>
         </div>
         <div class="composer-context" data-context-room="{{ room }}" hidden>
