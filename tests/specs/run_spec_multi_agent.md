@@ -1,30 +1,54 @@
 # DEV0: FastAPI middleware (repo=fastapi-mw)
+> Repo starts empty. Do not ask for guidance—scaffold everything needed. Keep
+> code under `fastapi_app/` and ensure tests run offline.
+
 ## Scaffold clean FastAPI service
-- Create a new repo folder and init FastAPI with minimal app and health route.
-- Add uvicorn dev entrypoint and requirements file.
+- Create package `fastapi_app/app/main.py` with FastAPI app and `GET /health`
+  returning `{ "status": "ok" }`.
+- Add `if __name__ == "__main__": uvicorn.run(..., host="0.0.0.0", port=8000, reload=True)`.
+- Add `requirements.txt` with pinned `fastapi`, `uvicorn[standard]`, `pytest`.
+- Add `Makefile` targets: `make dev` (uvicorn reload), `make test` (pytest),
+  `make lint` (placeholder OK if no ruff install available).
+
 ## Implement request logging middleware
-- Add middleware capturing method, path, status, duration; log to stdout.
-- Cover happy/error paths with pytest in the repo.
+- Middleware must capture method, path, status, duration (ms), request id, user
+  id (from auth stub). Log to stdout as a single line per request.
+- Tests: async client hits `/health` and a 404; assert log text contains fields.
+
 ## Add auth stub hook
-- Add dependency or middleware stub that checks Authorization header and sets
-  request.state.user (fake user id from header); include tests.
+- Dependency/middleware reads `Authorization: Bearer <id>`; sets
+  `request.state.user=<id>` else `anonymous`. Invalid header -> 401 JSON error.
+- Tests cover valid token, missing header, malformed header.
+
+## Repo hygiene
+- Add `README.md` with how to run and test.
+- Keep code formatted (Black-compatible) and ≤88 chars/line.
 
 ---
 # DEV1: Node client SDK (repo=node-sdk)
+> Repo starts empty; assume no npm install available. Create files with pinned
+> versions but do not fetch packages. Use built-in fetch.
+
 ## Scaffold clean Node project
-- Init npm package (ESM) with lint/format scripts and basic build.
-- Add HTTP client with configurable base URL and timeout.
+- `package.json` (type: module) with scripts: `lint`, `fmt`, `test`, `build`
+  (copy `src` to `dist`). Add devDeps versions (eslint, prettier, vitest) and
+  note install required later in README.
+- Add `src/index.js` exporting `createClient` factory.
+
 ## Implement middleware client wrapper
-- Expose `createClient({ baseUrl, apiKey })` that adds Authorization header.
-- Add retry (3x) on 5xx and surface structured errors.
-## Add integration-ready sample
-- Provide example usage script hitting `/health` and `/echo` endpoints; add
-  vitest covering success + error path (mock fetch).
+- `createClient({ baseUrl, apiKey, timeoutMs=5000 })` -> `{ get, post }` that
+  adds `Authorization: Bearer <apiKey>`, uses AbortController for timeout, and
+  returns `{ data, status }`; on non-2xx throw `{ status, message, body }`.
+- Retry up to 3x on 5xx with exponential backoff.
+
+## Add integration-ready sample + tests
+- `examples/health.js` hitting `/health` (baseUrl from env) logs result.
+- `tests/client.test.js` (vitest) mocking fetch: success, 401, 500 w/ retry count.
 
 ---
 # PM: INTEG TEST
 ## Wire Node SDK to FastAPI middleware
-- Copy/point Node SDK build output into FastAPI project (e.g., `app/clients/sdk`).
-- Run FastAPI app locally and exercise SDK sample against middleware; verify
-  auth stub sets request.state.user and logging middleware records the call.
+- Copy/point Node SDK build output into FastAPI project (e.g., `fastapi_app/app/clients/sdk`).
+- Run FastAPI app locally and exercise SDK sample against middleware; verify auth
+  stub sets `request.state.user` and logging middleware records the call.
 - Report results and paste log excerpts; note follow-ups if failures occur.
