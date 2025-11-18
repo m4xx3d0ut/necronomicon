@@ -33,6 +33,7 @@ from .db import (
     clear_history,
     ensure_default_agents,
     ensure_dev_paths,
+    get_settings,
     init_db,
     recent_timeline,
     timeline_chunk,
@@ -247,6 +248,15 @@ SSE_HEADERS = {
 }
 _CODEX_LOGIN_LOCK = asyncio.Lock()
 _FANOUT_RE = re.compile(r"^([A-Z0-9_-]+):\s+(.*)$")
+_CANCEL_FLAGS: dict[str, asyncio.Event] = {}
+
+
+def _cancel_event_for(room: str) -> asyncio.Event:
+    ev = _CANCEL_FLAGS.get(room)
+    if ev is None:
+        ev = asyncio.Event()
+        _CANCEL_FLAGS[room] = ev
+    return ev
 
 
 def _default_codex_model() -> str:
@@ -269,6 +279,59 @@ def _default_codex_network_access() -> bool:
     if raw is None:
         return False
     return raw.strip().lower() in {"1", "true", "on", "yes"}
+
+
+DEV_SYSTEM_PROMPT = (
+    "You are a focused DEV agent working directly in the repo. Apply commands and "
+    "code changes concisely. Always include an explicit '[task:N] done' token and a "
+    "one-line summary when a task is finished."
+)
+DEV_USER_PREFIX = "DEV: "
+
+PM_SYSTEM_PROMPT = (
+    "You are the PM orchestrator. Interpret Run Spec blocks, keep tasks moving, "
+    "and avoid stalling. Keep instructions concise."
+)
+PM_USER_PREFIX = "PM: "
+
+
+def _agent_kind(room: str) -> str:
+    try:
+        from .db import get_agent as _get_agent
+
+        ag = _get_agent(room)
+        if ag:
+            return ag["kind"]
+    except Exception:
+        pass
+    return "pm" if room.startswith("pm") else "dev"
+
+
+def _prompts_for_room(room: str) -> tuple[str, str]:
+    kind = _agent_kind(room)
+    defaults = (
+        (PM_SYSTEM_PROMPT, PM_USER_PREFIX)
+        if kind == "pm"
+        else (DEV_SYSTEM_PROMPT, DEV_USER_PREFIX)
+    )
+    try:
+        settings = get_settings(room)
+    except Exception:
+        settings = {}
+    sys_p = settings.get("system_prompt") or defaults[0]
+    user_pref = settings.get("user_prompt_prefix") or defaults[1]
+    return sys_p, user_pref
+
+
+def _apply_prompts(system_prompt: str, user_prefix: str, message: str) -> str:
+    parts = []
+    if system_prompt:
+        parts.append(system_prompt.strip())
+    if user_prefix:
+        parts.append(f"{user_prefix}{message}")
+    else:
+        parts.append(message)
+    return "\n\n".join(parts)
 
 
 CODEX_ALLOWED_MODELS = [
@@ -1628,6 +1691,7 @@ async def _enqueue_message(
 
     pname = _normalize_provider(_get_setting(room, "provider"))
     cleaned = message.strip()
+    sys_prompt, user_prefix = _prompts_for_room(room)
     use_codex_api = pname == "codex-api"
     use_codex_local = pname == "codex-local"
     if use_codex_api or use_codex_local:
@@ -1708,9 +1772,12 @@ async def _enqueue_message(
                             ] or None
                 except Exception:
                     images_list = None
+                cancel_ev = _cancel_event_for(room)
+                cancel_ev.clear()
+                patched_message = _apply_prompts(sys_prompt, user_prefix, codex_prompt)
                 async for evt in client.stream_chat(
                     room=room,
-                    message=codex_prompt,
+                    message=patched_message,
                     thread_id=thread_id,
                     workspace=agent_path,
                     sandbox_mode=codex_sandbox,
@@ -1724,6 +1791,8 @@ async def _enqueue_message(
                     config=codex_config,
                     images=images_list,
                 ):
+                    if cancel_ev.is_set():
+                        break
                     etype = evt.get("type")
                     if etype == "thread":
                         new_thread = evt.get("threadId")
@@ -2718,9 +2787,6 @@ async def ui_task_status(request: Request) -> HTMLResponse:
     return HTMLResponse("", status_code=204)
 
 
-app.add_route("/ui/task/status", ui_task_status, methods=["POST"])
-
-
 async def ui_task_dispatch(request: Request) -> HTMLResponse:
     # manually dispatch next task
     await pm_dispatch_ready(_enqueue_message, "pm", on_dispatch=_on_task_dispatch)
@@ -2728,6 +2794,25 @@ async def ui_task_dispatch(request: Request) -> HTMLResponse:
     return HTMLResponse("", status_code=204)
 
 
+async def ui_task_cancel_all(request: Request) -> HTMLResponse:
+    from .db import list_tasks as _list
+    from .db import set_setting as _set_setting
+    from .db import set_task_status as _set_status
+
+    tasks = _list("pm")
+    for t in tasks:
+        if t["status"] != "done":
+            _set_status(t["id"], "failed")
+    _set_setting("pm", "pm_active", "0")
+    _set_setting("pm", "pm_active_task", "")
+    await _publish_event(
+        "pm", {"type": "log", "text": "orchestrator: cancelled all tasks"}
+    )
+    return HTMLResponse("", status_code=204)
+
+
+app.add_route("/ui/task/status", ui_task_status, methods=["POST"])
+app.add_route("/ui/task/cancel_all", ui_task_cancel_all, methods=["POST"])
 app.add_route("/ui/task/dispatch", ui_task_dispatch, methods=["POST"])
 
 

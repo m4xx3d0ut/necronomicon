@@ -1,10 +1,13 @@
-<div class="pane" style="margin: 8px;">
-  <div class="pane-header" style="display:flex; justify-content:space-between; align-items:center;">
-    <strong>Tasks</strong>
-    <form hx-post="/ui/task/dispatch" hx-swap="none" hx-on:htmx:afterRequest="showToast('Dispatched next task')">
-      <button class="icon-btn" type="submit">Dispatch next</button>
-    </form>
-  </div>
+  <div class="pane" style="margin: 8px;">
+    <div class="pane-header" style="display:flex; justify-content:space-between; align-items:center;">
+      <strong>Tasks</strong>
+      <form hx-post="/ui/task/dispatch" hx-swap="none" hx-on:htmx:afterRequest="showToast('Dispatched next task')">
+        <button class="icon-btn" type="submit">Dispatch next</button>
+      </form>
+      <form hx-post="/ui/task/cancel_all" hx-swap="none" hx-on:htmx:afterRequest="showToast('Cancelled all tasks')">
+        <button class="icon-btn" type="submit" onclick="return confirm('Cancel all pending tasks?')">Cancel all</button>
+      </form>
+    </div>
   <div style="padding:10px;">
     <div style="font-size:12px; color:var(--color-muted); margin-bottom:6px;">Progress {{ done }}/{{ total }}</div>
     <div style="height:8px; background:#222; border-radius:6px; border:1px solid var(--color-outline); overflow:hidden;">

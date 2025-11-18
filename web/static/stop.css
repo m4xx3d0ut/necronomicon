@@ -1,0 +1,9 @@
+.pill-stop {
+  padding: 6px 10px;
+  background: var(--color-danger);
+  color: var(--color-bg);
+  border-radius: 999px;
+  border: none;
+  font-size: 12px;
+  cursor: pointer;
+}

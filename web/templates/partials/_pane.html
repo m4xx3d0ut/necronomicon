@@ -70,6 +70,9 @@
       <form hx-post="/ui/clear/{{ room }}" hx-target="#msgs-{{ room }}" hx-swap="innerHTML">
         <button class="icon-btn" type="submit" onclick="return confirm('Clear history for {{ room }}?')">Clear</button>
       </form>
+      <form hx-post="/ui/stop/{{ room }}" hx-swap="none">
+        <button class="pill-stop" type="submit">Stop</button>
+      </form>
     </div>
     <div class="messages" id="msgs-{{ room }}">
       {% for item in history.timeline %}

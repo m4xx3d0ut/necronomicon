@@ -493,6 +493,15 @@ def set_setting(room: str, key: str, value: str) -> None:
     cx.commit()
 
 
+def get_settings(room: str) -> dict:
+    cx = _get_conn()
+    cur = cx.execute("SELECT key, value FROM settings WHERE room=?", (room,))
+    out = {}
+    for row in cur.fetchall():
+        out[row["key"]] = row["value"]
+    return out
+
+
 def get_setting(room: str, key: str) -> Optional[str]:
     cx = _get_conn()
     cur = cx.execute("SELECT value FROM settings WHERE room=? AND key=?", (room, key))
