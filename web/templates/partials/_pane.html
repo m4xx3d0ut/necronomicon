@@ -37,8 +37,11 @@
   <details class="collapsible">
     <summary>Run Spec</summary>
     <div class="input-bar">
-      <form hx-post="/ui/upload/{{ room }}" hx-target="#tasks-{{ room }}-inner" hx-swap="innerHTML" enctype="multipart/form-data" style="display:flex; gap:8px; width:100%;">
-        <input type="file" name="file" accept=".md,text/markdown" class="icon-btn" />
+      <form hx-post="/ui/upload/{{ room }}" hx-target="#tasks-{{ room }}-inner" hx-swap="innerHTML" enctype="multipart/form-data" style="display:flex; gap:8px; width:100%; align-items:center;">
+        <label class="btn" style="margin:0;">
+          Choose file
+          <input type="file" name="file" accept=".md,text/markdown" style="display:none;" onchange="this.form.requestSubmit()" />
+        </label>
         <button class="btn" type="submit">Run Spec</button>
       </form>
     </div>
