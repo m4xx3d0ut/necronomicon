@@ -2387,7 +2387,21 @@ async def ui_pane(request: Request) -> HTMLResponse:
 
 async def ui_stop(request: Request) -> HTMLResponse:
     room = request.path_params.get("room", "pm")
-    _cancel_event_for(room).set()
+    cancel_ev = _cancel_event_for(room)
+    cancel_ev.set()
+    from .db import get_setting as _get_setting
+    from .db import set_setting as _set_setting
+
+    use_codex_api = (_get_setting(room, "provider") or "codex-local") == "codex-api"
+    thread_key = "codex_thread_id" if use_codex_api else "codex_local_thread_id"
+    thread_id = _get_setting(room, thread_key)
+    try:
+        client = get_codex_client() if use_codex_api else get_codex_local_client()
+        await client.cancel_thread(thread_id)
+    except Exception:
+        pass
+    # Clear thread id so next turn starts fresh
+    _set_setting(room, thread_key, "")
     await _publish_event(room, {"type": "log", "text": "stop requested"})
     await _publish_event(room, {"type": "done"})
     return HTMLResponse("", status_code=204)

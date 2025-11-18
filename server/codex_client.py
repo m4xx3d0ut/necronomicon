@@ -1,6 +1,7 @@
 from __future__ import annotations
 
 import asyncio
+import contextlib
 import inspect
 import json
 import os
@@ -71,6 +72,14 @@ class CodexClient:
                         yield json.loads(raw)
                     except json.JSONDecodeError:
                         yield {"type": "log", "text": raw}
+
+    async def cancel_thread(self, thread_id: str | None = None) -> None:
+        if not thread_id:
+            return
+        with contextlib.suppress(Exception):
+            await self._client.post(
+                "/codex/message/cancel", json={"threadId": thread_id}
+            )
 
 
 class CodexLocalClient:
@@ -146,6 +155,12 @@ class CodexLocalClient:
                     yield json.loads(raw)
                 except json.JSONDecodeError:
                     yield {"type": "log", "text": raw}
+
+    async def cancel_thread(self, thread_id: str | None = None) -> None:
+        if not thread_id:
+            return
+        with contextlib.suppress(Exception):
+            await self._client.post("/codex-local/cancel", json={"threadId": thread_id})
 
 
 class CodexClientType:
