@@ -7,6 +7,9 @@
       <form hx-post="/ui/task/cancel_all" hx-swap="none" hx-on:htmx:afterRequest="showToast('Cancelled all tasks')">
         <button class="icon-btn" type="submit" onclick="return confirm('Cancel all pending tasks?')">Cancel all</button>
       </form>
+      <form hx-post="/ui/task/resume" hx-swap="none" hx-on:htmx:afterRequest="showToast('Resumed tasks')">
+        <button class="icon-btn" type="submit">Resume</button>
+      </form>
     </div>
   <div style="padding:10px;">
     <div style="font-size:12px; color:var(--color-muted); margin-bottom:6px;">Progress {{ done }}/{{ total }}</div>

@@ -69,7 +69,13 @@ ensure_default_agents()
 ensure_dev_paths(os.getenv("DEFAULT_DEV_CWD", "."))
 
 # Optional: seed DEV agents from configured repo choices only (not discovered)
-if os.getenv("SEED_DEV_AGENTS_FROM_REPOS", "0").strip() in {"1", "true", "on", "yes"}:
+SEED_DEV_FROM_CONFIG = os.getenv("SEED_DEV_AGENTS_FROM_REPOS", "0").strip() in {
+    "1",
+    "true",
+    "on",
+    "yes",
+}
+if SEED_DEV_FROM_CONFIG:
     try:
         from .db import ensure_dev_agents_for_paths
         from .fs import get_configured_repo_paths
@@ -2880,8 +2886,25 @@ async def ui_task_cancel_all(request: Request) -> HTMLResponse:
     return HTMLResponse("", status_code=204)
 
 
+async def ui_task_resume(request: Request) -> HTMLResponse:
+    from .db import list_tasks as _list
+    from .db import set_setting as _set_setting
+    from .db import set_task_status as _set_status
+
+    tasks = _list("pm")
+    for t in tasks:
+        if t["status"] in {"failed", "in_progress"}:
+            _set_status(t["id"], "retry")
+    _set_setting("pm", "pm_active", "1")
+    _set_setting("pm", "pm_active_task", "")
+    await pm_dispatch_ready(_enqueue_message, "pm", on_dispatch=_on_task_dispatch)
+    await _publish_event("pm", {"type": "log", "text": "orchestrator: resumed"})
+    return HTMLResponse("", status_code=204)
+
+
 app.add_route("/ui/task/status", ui_task_status, methods=["POST"])
 app.add_route("/ui/task/cancel_all", ui_task_cancel_all, methods=["POST"])
+app.add_route("/ui/task/resume", ui_task_resume, methods=["POST"])
 app.add_route("/ui/task/dispatch", ui_task_dispatch, methods=["POST"])
 
 
