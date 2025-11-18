@@ -21,6 +21,7 @@ from __future__ import annotations
 
 import asyncio
 import base64
+import contextlib
 import json
 import os
 from pathlib import Path
@@ -45,6 +46,9 @@ CODEX_FLAGS = (os.getenv("CODEX_FLAGS") or "").strip()
 DEBUG_RAW = _bool_env("CODEX_LOCAL_DEBUG_RAW", False)
 
 app = FastAPI(title="Codex Local Adapter", version="0.1.0")
+
+# Track running codex exec procs by thread id so we can cancel them
+RUNNING: Dict[str, asyncio.subprocess.Process] = {}
 
 
 def _sanitize_workspace(raw: Optional[str]) -> Path:
@@ -303,6 +307,8 @@ async def _run_codex(
     )
 
     state: Dict = {"thread_id": thread_id, "last_agent": ""}
+    if thread_id:
+        RUNNING[str(thread_id)] = proc
 
     async def consume_stderr():
         assert proc.stderr
@@ -324,6 +330,11 @@ async def _run_codex(
             if mapped:
                 payload = "data: " + json.dumps(mapped, separators=(",", ":")) + "\n\n"
                 yield payload.encode()
+                if mapped.get("type") == "thread":
+                    tid = mapped.get("threadId")
+                    if tid:
+                        state["thread_id"] = tid
+                        RUNNING[str(tid)] = proc
             else:
                 if DEBUG_RAW:
                     payload = {"type": "log", "text": line}
@@ -348,6 +359,9 @@ async def _run_codex(
             ).encode()
 
         code = await proc.wait()
+        tid = state.get("thread_id")
+        if tid and RUNNING.get(str(tid)) is proc:
+            RUNNING.pop(str(tid), None)
         payload = {
             "type": "done",
             "threadId": state.get("thread_id"),
@@ -518,6 +532,26 @@ async def codex_local_run(body: Dict):
         )
 
     return {"threadId": final_thread, "result": last_agent}
+
+
+@app.post("/codex-local/cancel")
+async def codex_local_cancel(body: Dict):
+    thread_id = (body or {}).get("threadId")
+    if not thread_id or not isinstance(thread_id, str):
+        raise HTTPException(status_code=422, detail="threadId required")
+    proc = RUNNING.get(thread_id)
+    if not proc:
+        return {"cancelled": False, "reason": "not found"}
+    try:
+        proc.terminate()
+        await asyncio.wait_for(proc.wait(), timeout=1)
+        RUNNING.pop(thread_id, None)
+        return {"cancelled": True}
+    except Exception:
+        with contextlib.suppress(Exception):
+            proc.kill()
+        RUNNING.pop(thread_id, None)
+        return {"cancelled": False, "reason": "kill sent"}
 
 
 def main() -> None:
