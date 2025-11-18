@@ -22,6 +22,7 @@ from .db import (
 )
 from .fs import get_repo_choices
 from .run_spec_parser import RunSpecError, parse_run_spec
+from .workspaces import ensure_pm_workspace, link_repo_into_workspace
 
 SCHEMA_MULTI = "multi-agent-v1"
 
@@ -55,6 +56,12 @@ def _repo_path_for_hint(hint: str) -> Optional[str]:
         if hint.strip().lower() == label or hint.strip() == value:
             return value
     return None
+
+
+def _mount_repo_for_pm(repo_path: str) -> str:
+    pm_ws = Path(ensure_pm_workspace("pm", "PM Agent")).expanduser().resolve()
+    mount = link_repo_into_workspace(pm_ws, repo_path, alias=Path(repo_path).name)
+    return str(mount)
 
 
 def _ensure_agent_docs(target_rooms: list[str], tasks: list[dict]) -> None:
@@ -185,24 +192,29 @@ async def extract_tasks_from_markdown(
                     target_path = None
                 else:
                     agent = _resolve_agent_for_label(block.label)
+                    repo_path = _repo_path_for_hint(block.repo_hint or block.label)
+                    mounted = None
+                    if not agent and repo_path:
+                        mounted = _mount_repo_for_pm(repo_path)
+                        add_agent(
+                            kind="dev",
+                            room=str(block.label).lower(),
+                            label=block.label,
+                            path=mounted,
+                        )
+                        agent = _resolve_agent_for_label(block.label)
                     if not agent:
-                        repo_path = _repo_path_for_hint(block.repo_hint or block.label)
-                        if repo_path:
-                            add_agent(
-                                kind="dev",
-                                room=str(block.label).lower(),
-                                label=block.label,
-                                path=repo_path,
-                            )
-                            agent = _resolve_agent_for_label(block.label)
-                        if not agent:
-                            raise RunSpecError(
-                                f"Unknown agent label '{block.label}'. Map it first."
-                            )
+                        raise RunSpecError(
+                            f"Unknown agent label '{block.label}'. Map it first."
+                        )
                     target_room = (agent.get("room") if agent else None) or str(
                         block.label
                     ).lower()
-                    target_path = (agent.get("path") if agent else None) or repo_path
+                    target_path = (agent.get("path") if agent else None) or mounted
+                    if not target_path:
+                        raise RunSpecError(
+                            f"Unknown agent label '{block.label}'. Map it first."
+                        )
                 for t in block.tasks:
                     deps = list(
                         {*block.depends_on_labels, *(t.depends_on_labels or [])}
@@ -298,6 +310,8 @@ async def start_from_markdown(room: str, source_doc: str, content: str) -> None:
         for lbl in target_labels:
             if not lbl:
                 continue
+            if lbl.strip().lower() == "pm":
+                continue
             ag_row = get_agent(lbl.lower()) or get_agent_by_label(lbl)
             ag = dict(ag_row) if ag_row else None
             if not ag:
@@ -311,7 +325,8 @@ async def start_from_markdown(room: str, source_doc: str, content: str) -> None:
                     repo_hint = lbl.lower()
                 repo_path = _repo_path_for_hint(repo_hint)
                 if repo_path and repo_path in allowed:
-                    add_agent(kind="dev", room=lbl.lower(), label=lbl, path=repo_path)
+                    mounted = _mount_repo_for_pm(repo_path)
+                    add_agent(kind="dev", room=lbl.lower(), label=lbl, path=mounted)
                     ag_row = get_agent(lbl.lower())
                     ag = dict(ag_row) if ag_row else None
             if not ag or not ag.get("path") or str(ag.get("path")) not in allowed:
