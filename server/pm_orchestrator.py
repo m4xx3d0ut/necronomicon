@@ -190,7 +190,7 @@ async def extract_tasks_from_markdown(
                         if repo_path:
                             add_agent(
                                 kind="dev",
-                                room=block.label.lower(),
+                                room=str(block.label).lower(),
                                 label=block.label,
                                 path=repo_path,
                             )
@@ -199,8 +199,10 @@ async def extract_tasks_from_markdown(
                             raise RunSpecError(
                                 f"Unknown agent label '{block.label}'. Map it first."
                             )
-                    target_room = agent.get("room") or agent["room"]
-                    target_path = agent.get("path")
+                    target_room = (agent.get("room") if agent else None) or str(
+                        block.label
+                    ).lower()
+                    target_path = (agent.get("path") if agent else None) or repo_path
                 for t in block.tasks:
                     deps = list(
                         {*block.depends_on_labels, *(t.depends_on_labels or [])}
