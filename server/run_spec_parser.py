@@ -174,9 +174,17 @@ def parse_run_spec(md: str) -> list[SpecBlock]:
     if not blocks:
         raise RunSpecError("No blocks found in Run Spec")
 
-    last_label = (blocks[-1].label or "").strip().lower()
-    if last_label not in {"integ test", "integration test", "integ", "integration"}:
-        raise RunSpecError("Final block must be '# INTEG TEST' or '# INTEGRATION TEST'")
+    last = blocks[-1]
+    last_label = (last.label or "").strip().lower()
+    last_title = (last.title or "").strip().lower()
+    is_integration = last_label.startswith("integ") or (
+        last_label == "pm" and last_title.startswith("integ")
+    )
+    if not is_integration:
+        raise RunSpecError(
+            "Final block must be '# INTEG TEST', '# INTEGRATION TEST', or "
+            "'# PM: INTEG TEST'"
+        )
     return blocks
 
 

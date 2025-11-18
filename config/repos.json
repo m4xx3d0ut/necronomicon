@@ -11,6 +11,14 @@
     {
       "label": "music-agent-poc",
       "path": "/home/m4xx3d0ut/git/ir-napster-music-agent-personas/music-agent-poc"
+    },
+    {
+      "label": "fastapi-mw",
+      "path": "/home/m4xx3d0ut/git/fastapi-mw"
+    },
+    {
+      "label": "node-sdk",
+      "path": "/home/m4xx3d0ut/git/node-sdk"
     }
   ]
 }

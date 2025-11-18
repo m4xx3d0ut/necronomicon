@@ -799,6 +799,21 @@ async def _mirror_turn_to_pm(
                     if isinstance(msg_text, str):
                         patt = rf"\[task:{task_id}\].*(done|completed|ok)"
                         ok = re.search(patt, msg_text, re.I) is not None
+                    # Soft-accept if only one task is in progress for this room
+                    if not ok and isinstance(task_id, int):
+                        try:
+                            from .db import list_tasks as _list_tasks
+
+                            in_prog = [
+                                t
+                                for t in _list_tasks("pm")
+                                if t["status"] == "in_progress"
+                                and (t.get("target_room") or "dev") == src_room
+                            ]
+                            if len(in_prog) <= 1:
+                                ok = True
+                        except Exception:
+                            ok = False
                     if ok:
                         try:
                             _set_status(int(task_id), "done")
@@ -821,7 +836,7 @@ async def _mirror_turn_to_pm(
                         # Missing explicit done token; nudge DEV and keep task open
                         try:
                             _set_status(
-                                int(task_id), "retry", err="missing [task:N] done"
+                                int(task_id), "retry", err="missing [task:N] done token"
                             )
                         except Exception:
                             pass
@@ -830,19 +845,17 @@ async def _mirror_turn_to_pm(
                             {
                                 "type": "log",
                                 "text": (
-                                    f"{prefix}ignored done (no [task:{task_id}] "
-                                    "done ack); asked DEV to confirm"
+                                    f"{prefix}ignored done (missing [task:{task_id}] "
+                                    "token); asked DEV to confirm"
                                 ).strip(),
                             },
                         )
                         await _enqueue_message(
                             src_room,
                             (
-                                (
-                                    f"[task:{task_id}] Please confirm completion and "
-                                    f"include '[task:{task_id}] done' plus a one-line "
-                                    "summary."
-                                )
+                                f"[task:{task_id}] Please confirm completion and "
+                                f"include '[task:{task_id}] done' plus a one-line "
+                                "summary."
                             ),
                             role="pm-agent",
                         )
