@@ -115,6 +115,20 @@ def init_db() -> None:
         )
     except Exception:
         pass
+    # best-effort schema upgrades for multi-agent Run Spec
+    for stmt in [
+        "ALTER TABLE tasks ADD COLUMN agent_label TEXT",
+        "ALTER TABLE tasks ADD COLUMN target_room TEXT",
+        "ALTER TABLE tasks ADD COLUMN target_path TEXT",
+        "ALTER TABLE tasks ADD COLUMN block_seq INTEGER",
+        "ALTER TABLE tasks ADD COLUMN parent_path TEXT",
+        "ALTER TABLE tasks ADD COLUMN depends_on TEXT",
+        "ALTER TABLE tasks ADD COLUMN source_schema TEXT",
+    ]:
+        try:
+            cx.execute(stmt)
+        except Exception:
+            pass
     # best-effort schema upgrade for messages.context
     try:
         cx.execute("ALTER TABLE messages ADD COLUMN context TEXT")
@@ -495,6 +509,23 @@ def get_agent(room: str) -> Optional[sqlite3.Row]:
     return cur.fetchone()
 
 
+def get_agent_by_label(label: str) -> Optional[sqlite3.Row]:
+    """Return the first agent whose room or label matches case-insensitively."""
+
+    lname = (label or "").strip().lower()
+    if not lname:
+        return None
+    cx = _get_conn()
+    cur = cx.execute(
+        (
+            "SELECT room, kind, label, path FROM agents "
+            "WHERE LOWER(room)=? OR LOWER(COALESCE(label,''))=? LIMIT 1"
+        ),
+        (lname, lname),
+    )
+    return cur.fetchone()
+
+
 def add_tasks(room: str, source_doc: str, items: List[dict]) -> None:
     cx = _get_conn()
     ts = now_iso()
@@ -514,6 +545,58 @@ def add_tasks(room: str, source_doc: str, items: List[dict]) -> None:
                 None,
                 ts,
                 ts,
+            ),
+        )
+    cx.commit()
+
+
+def add_tasks_with_meta(room: str, source_doc: str, items: List[dict]) -> None:
+    """Insert tasks with optional multi-agent metadata.
+
+    Each item may include: agent_label, target_room, target_path, block_seq,
+    parent_path, depends_on (list), source_schema. Status defaults to 'todo'.
+    """
+
+    cx = _get_conn()
+    ts = now_iso()
+    for i, it in enumerate(items, start=1):
+        depends = it.get("depends_on") or []
+        if isinstance(depends, list):
+            try:
+                import json as _json
+
+                depends_val = _json.dumps(depends)
+            except Exception:
+                depends_val = None
+        else:
+            depends_val = str(depends)
+        seq_val = it.get("seq", i)
+        cx.execute(
+            (
+                "INSERT INTO tasks(room,source_doc,seq,title,detail,status,last_error,"
+                "retry_count,last_output,created_ts,updated_ts,agent_label,target_room,"
+                "target_path,block_seq,parent_path,depends_on,source_schema) "
+                "VALUES(?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?)"
+            ),
+            (
+                room,
+                source_doc,
+                seq_val,
+                it.get("title", f"Task {i}"),
+                it.get("detail", it.get("title", "")),
+                it.get("status", "todo"),
+                it.get("last_error"),
+                it.get("retry_count", 0),
+                it.get("last_output"),
+                ts,
+                ts,
+                it.get("agent_label"),
+                it.get("target_room"),
+                it.get("target_path"),
+                it.get("block_seq"),
+                it.get("parent_path"),
+                depends_val,
+                it.get("source_schema"),
             ),
         )
     cx.commit()
@@ -562,7 +645,9 @@ def list_tasks(room: str) -> List[sqlite3.Row]:
     cur = cx.execute(
         (
             "SELECT id, room, source_doc, seq, title, detail, status, last_error, "
-            "retry_count, last_output FROM tasks WHERE room=? ORDER BY seq ASC"
+            "retry_count, last_output, agent_label, target_room, target_path, "
+            "block_seq, parent_path, depends_on, source_schema "
+            "FROM tasks WHERE room=? ORDER BY seq ASC"
         ),
         (room,),
     )
@@ -653,7 +738,11 @@ def set_task_output(task_id: int, output: str) -> None:
 def get_task(task_id: int) -> Optional[sqlite3.Row]:
     cx = _get_conn()
     cur = cx.execute(
-        "SELECT id, room, detail, retry_count FROM tasks WHERE id=?",
+        (
+            "SELECT id, room, title, detail, status, retry_count, last_error, "
+            "last_output, agent_label, target_room, target_path, block_seq, "
+            "parent_path, depends_on, source_schema FROM tasks WHERE id=?"
+        ),
         (task_id,),
     )
     return cur.fetchone()

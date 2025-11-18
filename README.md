@@ -38,7 +38,7 @@ Make Targets
 - make reset-db — delete `var/data.db` and any stored transcripts; restarts will re-create the default PM agent
 
 PM Orchestrator (Markdown → Tasks → Dev)
-- In the PM pane, click “Run Spec” to upload a `.md` file. The PM agent extracts atomic tasks (OpenAI if configured; fallback uses headings).
+- In the PM pane, click “Run Spec” to upload a `.md` file. The PM agent extracts atomic tasks (OpenAI if configured; fallback uses headings). New: multi-agent Run Specs support blocks like `# DEV0: FastAPI` / `---` / `# TEST1: Node` with a final `# INTEG TEST` block; tasks route to the matching DEV label and stream back into PM.
 - The first task is dispatched to Dev automatically with a reminder to include `[task:N] done` upon completion.
 - On Dev ‘done’, PM marks the current task done and dispatches the next. On error, PM auto‑retries up to `pm_max_retry`.
 - Use the Tasks panel to filter, Mark Done/Retry/Failed, Reopen, Dispatch next, and Export CSV.
@@ -65,6 +65,7 @@ PM ↔ Dev
 - Only the PM room exists on first launch; use the “+” button in the Agents list to create your DEV agent (pick the repo path you want it to work in).
  - Right‑click an agent in the list to Export (JSON transcript), Archive (hide from list), or Delete (remove the agent and all its messages/tasks). PM cannot be archived/deleted.
 - In the PM pane, type `/to-dev …` to forward a message to the Dev room, or just address the DEV agent directly from its pane. Optionally set `PM_AGENT_MODE=openai` to rewrite PM text into a developer instruction.
+- Multi-line PM fanout: send one message with lines like `DEV1: /status` and `TEST1: /status`; each line routes to the matching agent and streams back into PM with the label prefix.
 - In the Files sidebar, right-click any file and use “Send to PM/DEV” to attach the snippet to whichever pane is active. Attachments show up as chips next to the composer, can be stacked, and the file contents ride along with your next message without bloating chat history.
  - Strict ack: Dev should include `[task:N] done` when a step is complete (the PM reminder is sent with each dispatch).
 

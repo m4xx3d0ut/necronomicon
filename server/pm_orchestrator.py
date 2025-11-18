@@ -1,18 +1,41 @@
 from __future__ import annotations
 
+import json
 import os
-from typing import List, Optional
+import re
+from typing import Any, Callable, List, Optional
 
 import httpx
 
 from .db import (
     add_tasks,
+    add_tasks_with_meta,
+    get_agent_by_label,
+    get_setting,
     get_task,
     list_tasks,
-    next_pending_task,
     set_setting,
     set_task_status,
 )
+from .run_spec_parser import RunSpecError, parse_run_spec
+
+SCHEMA_MULTI = "multi-agent-v1"
+
+
+def _is_integration_label(label: str | None) -> bool:
+    if not label:
+        return False
+    return label.strip().lower().startswith("integ")
+
+
+def _resolve_agent_for_label(label: str) -> Optional[dict]:
+    row = get_agent_by_label(label)
+    if (
+        not row
+        or (row.get("kind") if hasattr(row, "keys") else row["kind"]).lower() != "dev"
+    ):
+        return None
+    return dict(row)
 
 
 def _normalize_provider(value: str | None) -> str:
@@ -95,7 +118,54 @@ async def _extract_with_codex(
         return None
 
 
-async def extract_tasks_from_markdown(md: str, room: str = "pm") -> List[dict]:
+async def extract_tasks_from_markdown(
+    md: str, room: str = "pm"
+) -> tuple[List[dict], str]:
+    is_candidate_run_spec = "---" in md or bool(
+        re.search(r"^#\s+[A-Z0-9_-]+:\s+", md, flags=re.MULTILINE)
+    )
+    if is_candidate_run_spec:
+        try:
+            blocks = parse_run_spec(md)
+            items: list[dict[str, Any]] = []
+            seq = 1
+            for b_idx, block in enumerate(blocks):
+                if _is_integration_label(block.label):
+                    target_room = "pm"
+                    target_path = None
+                else:
+                    agent = _resolve_agent_for_label(block.label)
+                    if not agent:
+                        raise RunSpecError(
+                            f"Unknown agent label '{block.label}'. Map it first."
+                        )
+                    target_room = agent.get("room") or agent["room"]
+                    target_path = agent.get("path")
+                for t in block.tasks:
+                    deps = list(
+                        {*block.depends_on_labels, *(t.depends_on_labels or [])}
+                    )
+                    items.append(
+                        {
+                            "seq": seq,
+                            "title": t.title,
+                            "detail": t.detail,
+                            "status": "todo",
+                            "agent_label": block.label,
+                            "target_room": target_room,
+                            "target_path": target_path,
+                            "block_seq": b_idx,
+                            "parent_path": t.path,
+                            "depends_on": deps,
+                            "source_schema": SCHEMA_MULTI,
+                        }
+                    )
+                    seq += 1
+            return items, SCHEMA_MULTI
+        except RunSpecError:
+            # Propagate for caller to surface to the user
+            raise
+
     # Prefer Codex when explicitly enabled and PM provider is codex
     codex_pm_enabled = os.getenv("FEATURE_CODEX_PM", "0").strip().lower() in {
         "1",
@@ -107,7 +177,7 @@ async def extract_tasks_from_markdown(md: str, room: str = "pm") -> List[dict]:
     if codex_pm_enabled and is_codex:
         tasks = await _extract_with_codex(md, room, provider)
         if tasks:
-            return tasks
+            return tasks, "legacy"
     api_key = os.getenv("OPENAI_API_KEY")
     model = os.getenv("OPENAI_MODEL", "gpt-4o-mini")
     base_url = os.getenv("OPENAI_BASE_URL", "https://api.openai.com/v1").rstrip("/")
@@ -119,7 +189,7 @@ async def extract_tasks_from_markdown(md: str, room: str = "pm") -> List[dict]:
                 title = line.lstrip("#").strip()
                 if title:
                     items.append({"title": title, "detail": title})
-        return items or ([{"title": "Implement spec", "detail": md[:200]}])
+        return items or ([{"title": "Implement spec", "detail": md[:200]}]), "legacy"
     prompt = (
         "You are a project manager. Extract a concise ordered list of atomic dev "
         "tasks from the provided Markdown. Return JSON with an array under key "
@@ -141,9 +211,7 @@ async def extract_tasks_from_markdown(md: str, room: str = "pm") -> List[dict]:
             )
         resp.raise_for_status()
         text = resp.json()["choices"][0]["message"]["content"]
-        import json as _json
-
-        data = _json.loads(text)
+        data = json.loads(text)
         tasks = data.get("tasks") or []
         # normalize
         out = []
@@ -152,48 +220,141 @@ async def extract_tasks_from_markdown(md: str, room: str = "pm") -> List[dict]:
             detail = str(t.get("detail") or title).strip()
             if title:
                 out.append({"title": title, "detail": detail})
-        return out
+        return out, "legacy"
     except Exception:
-        return [{"title": "Implement spec", "detail": md[:200]}]
+        return ([{"title": "Implement spec", "detail": md[:200]}]), "legacy"
 
 
 async def start_from_markdown(room: str, source_doc: str, content: str) -> None:
     # create tasks and set orchestrator active
-    tasks = await extract_tasks_from_markdown(content, room)
-    add_tasks(room, source_doc, tasks)
+    tasks, schema = await extract_tasks_from_markdown(content, room)
+    if schema == SCHEMA_MULTI:
+        add_tasks_with_meta(room, source_doc, tasks)
+    else:
+        add_tasks(room, source_doc, tasks)
     set_setting(room, "pm_active", "1")
     set_setting(room, "pm_source", source_doc)
+    set_setting(room, "pm_run_schema", schema)
 
 
-async def next_and_dispatch(enqueue_message, room: str) -> Optional[int]:
-    t = next_pending_task(room)
-    if not t:
+async def dispatch_ready_tasks(
+    enqueue_message,
+    room: str,
+    on_dispatch: Callable[[dict], Any] | None = None,
+) -> List[dict]:
+    tasks = [dict(t) for t in list_tasks(room)]
+    pending = [t for t in tasks if t["status"] in ("todo", "retry")]
+    if not pending:
         set_setting(room, "pm_active", "0")
-        return None
-    set_task_status(t["id"], "in_progress")
-    set_setting(room, "pm_active_task", str(t["id"]))
-    # Prefix instruction with task id for clarity
-    await enqueue_message("dev", f"[task:{t['id']}] {t['detail']}", role="pm-agent")
-    await enqueue_message(
-        "dev",
-        f"Reminder: when you finish, include '[task:{t['id']}] done' in your reply.",
-        role="pm-agent",
+        return []
+
+    schema = get_setting(room, "pm_run_schema") or "legacy"
+    dispatched: list[dict] = []
+
+    if schema != SCHEMA_MULTI:
+        t = pending[0]
+        set_task_status(t["id"], "in_progress")
+        set_setting(room, "pm_active", "1")
+        set_setting(room, "pm_active_task", str(t["id"]))
+        await enqueue_message("dev", f"[task:{t['id']}] {t['detail']}", role="pm-agent")
+        await enqueue_message(
+            "dev",
+            (
+                f"Reminder: when you finish, include '[task:{t['id']}] done' "
+                "and a one-line summary."
+            ),
+            role="pm-agent",
+        )
+        dispatched.append(dict(t))
+        if on_dispatch:
+            await on_dispatch(dict(t))
+        return dispatched
+
+    in_progress_rooms = {
+        (t["target_room"] or "dev") for t in tasks if t["status"] == "in_progress"
+    }
+    non_integ = [t for t in tasks if not _is_integration_label(t.get("agent_label"))]
+    non_integ_pending = [
+        t for t in non_integ if t["status"] in {"todo", "retry", "in_progress"}
+    ]
+    non_integ_failed = [t for t in non_integ if t["status"] == "failed"]
+
+    for t in sorted(pending, key=lambda x: ((x["block_seq"] or 0), x["seq"])):
+        target_room = t.get("target_room") or "dev"
+        if target_room in in_progress_rooms:
+            continue
+        if _is_integration_label(t.get("agent_label")):
+            if non_integ_failed:
+                continue
+            if non_integ_pending:
+                continue
+        set_task_status(t["id"], "in_progress")
+        set_setting(room, "pm_active", "1")
+        set_setting(room, "pm_active_task", str(t["id"]))
+        if target_room == "pm":
+            await enqueue_message(
+                room,
+                f"[task:{t['id']}] integration: {t['detail']}",
+                role="pm-agent",
+            )
+        else:
+            await enqueue_message(
+                target_room,
+                f"[task:{t['id']}] {t['detail']}",
+                role="pm-agent",
+            )
+            await enqueue_message(
+                target_room,
+                (
+                    f"Reminder: when you finish, include '[task:{t['id']}] done' "
+                    "and a one-line summary."
+                ),
+                role="pm-agent",
+            )
+        dispatched.append(dict(t))
+        in_progress_rooms.add(target_room)
+        if on_dispatch:
+            await on_dispatch(dict(t))
+    return dispatched
+
+
+async def next_and_dispatch(
+    enqueue_message,
+    room: str,
+    on_dispatch: Callable[[dict], Any] | None = None,
+) -> Optional[int]:
+    dispatched = await dispatch_ready_tasks(
+        enqueue_message, room, on_dispatch=on_dispatch
     )
-    return t["id"]
+    if not dispatched:
+        return None
+    return dispatched[0].get("id")
 
 
-async def dispatch_task_by_id(enqueue_message, room: str, task_id: int) -> None:
+async def dispatch_task_by_id(
+    enqueue_message,
+    room: str,
+    task_id: int,
+    on_dispatch: Callable[[dict], Any] | None = None,
+) -> None:
     row = get_task(task_id)
     if not row:
         return
+    row_dict = dict(row)
     set_task_status(task_id, "in_progress")
     set_setting(room, "pm_active_task", str(task_id))
-    await enqueue_message("dev", f"[task:{task_id}] {row['detail']}", role="pm-agent")
+    target_room = row_dict.get("target_room") or "dev"
     await enqueue_message(
-        "dev",
-        f"Reminder: when you finish, include '[task:{task_id}] done' in your reply.",
-        role="pm-agent",
+        target_room, f"[task:{task_id}] {row_dict['detail']}", role="pm-agent"
     )
+    if target_room != "pm":
+        await enqueue_message(
+            target_room,
+            f"Reminder: when you finish, include '[task:{task_id}] done'",
+            role="pm-agent",
+        )
+    if on_dispatch:
+        await on_dispatch(row_dict)
 
 
 async def _final_summary_with_codex(

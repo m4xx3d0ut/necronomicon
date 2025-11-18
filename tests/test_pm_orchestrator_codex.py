@@ -24,7 +24,8 @@ async def test_codex_pm_extract_tasks(monkeypatch):
 
     from server.pm_orchestrator import extract_tasks_from_markdown
 
-    tasks = await extract_tasks_from_markdown("# Spec\n- work", room="pm_codex")
+    tasks, schema = await extract_tasks_from_markdown("# Spec\n- work", room="pm_codex")
+    assert schema == "legacy"
     assert tasks and isinstance(tasks, list)
     assert tasks[0]["title"] == "Alpha"
     assert tasks[0]["detail"].lower().startswith("do alpha")

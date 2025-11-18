@@ -26,11 +26,16 @@
       {% for t in tasks %}
         <div class="msg {% if t['status']=='failed' %}task-failed{% endif %}" style="display:flex; flex-direction:column; gap:6px;">
           <div><strong>[{{ t['seq'] }}]</strong> {{ t['title'] }}
+            {% if t['agent_label'] %}<span class="chip" style="margin-left:6px;">{{ t['agent_label'] }}</span>{% endif %}
+            {% if t['target_room'] and t['target_room']!='dev' %}<span class="chip" style="margin-left:6px; background:var(--color-fg-soft); color:var(--color-bg);">to {{ t['target_room'] }}</span>{% endif %}
             {% if t['status']=='in_progress' %}
             <span class="chip" style="margin-left:6px;"><span class="dot"></span> running…</span>
             {% endif %}
           </div>
           <div class="timestamp">{{ t['status'] }}{% if t['retry_count'] %} • retry {{ t['retry_count'] }}{% endif %}{% if t['last_error'] %} • {{ t['last_error'] }}{% endif %}</div>
+          {% if t['target_path'] %}
+          <div class="timestamp">target: {{ t['target_path'] }}</div>
+          {% endif %}
           {% if t['last_output'] %}
           <details class="tool">
             <summary>View last output</summary>

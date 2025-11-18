@@ -6,6 +6,7 @@ import json
 import logging
 import mimetypes
 import os
+import re
 import shlex
 from asyncio.subprocess import PIPE
 from contextlib import asynccontextmanager, suppress
@@ -48,8 +49,18 @@ from .fs import (
     safe_path,
 )
 from .pm_agent import PMAgent
-from .pm_orchestrator import final_summary as pm_final_summary
-from .pm_orchestrator import next_and_dispatch as pm_next_and_dispatch
+from .pm_orchestrator import (
+    SCHEMA_MULTI,
+)
+from .pm_orchestrator import (
+    dispatch_ready_tasks as pm_dispatch_ready,
+)
+from .pm_orchestrator import (
+    final_summary as pm_final_summary,
+)
+from .pm_orchestrator import (
+    next_and_dispatch as pm_next_and_dispatch,
+)
 from .providers import get_provider_by_name
 from .workspaces import (
     ensure_pm_workspace,
@@ -235,6 +246,7 @@ SSE_HEADERS = {
     "X-Accel-Buffering": "no",
 }
 _CODEX_LOGIN_LOCK = asyncio.Lock()
+_FANOUT_RE = re.compile(r"^([A-Z0-9_-]+):\s+(.*)$")
 
 
 def _default_codex_model() -> str:
@@ -563,6 +575,25 @@ async def chat_send(request: Request) -> JSONResponse:
     return JSONResponse({"queued": True, "room": room})
 
 
+async def run_spec_preview(request: Request) -> JSONResponse:
+    try:
+        payload = await request.json()
+    except Exception:
+        return JSONResponse({"error": "invalid json"}, status_code=400)
+    md = str((payload or {}).get("markdown", ""))
+    if not md.strip():
+        return JSONResponse({"error": "markdown required"}, status_code=422)
+    try:
+        from .run_spec_parser import RunSpecError, parse_run_spec, serialize_blocks
+
+        blocks = parse_run_spec(md)
+        return JSONResponse({"blocks": serialize_blocks(blocks)})
+    except RunSpecError as exc:
+        return JSONResponse({"error": str(exc)}, status_code=400)
+    except Exception as exc:  # pragma: no cover - defensive
+        return JSONResponse({"error": str(exc)}, status_code=500)
+
+
 async def sse_events(request: Request) -> StreamingResponse:
     room = request.path_params.get("room", "default")
     once = request.query_params.get("once") == "1"
@@ -717,16 +748,24 @@ async def _publish_event(room: str, evt: dict) -> None:
     await broadcast.publish(room, payload)
 
 
-async def _mirror_turn_to_pm(src_room: str, *, task_id: int | None = None) -> None:
+async def _mirror_turn_to_pm(
+    src_room: str,
+    *,
+    task_id: int | None = None,
+    label: str | None = None,
+    on_done=None,
+) -> None:
     """Mirror a single turn from src_room into PM and optionally close a task.
 
-    Streams events from the source room until a 'done' event is seen, mirroring
-    reasoning and agent_message chunks to the PM room for visibility. On 'done',
-    publishes 'done' to PM and, if task_id is provided, marks that task as done.
+    Streams events from the source room until a 'done' or 'error' event is seen,
+    mirroring reasoning and agent_message chunks to the PM room. On completion,
+    marks the task (if provided) and invokes on_done callback.
     """
     from .db import last_message as _last_msg
     from .db import set_task_output as _set_out
     from .db import set_task_status as _set_status
+
+    prefix = f"[{label}] " if label else ""
 
     try:
         async for evt in broadcast.stream(src_room):
@@ -734,22 +773,195 @@ async def _mirror_turn_to_pm(src_room: str, *, task_id: int | None = None) -> No
             if et in {"reasoning", "agent_message"}:
                 text = evt.get("text", "")
                 if text:
-                    await _publish_event("pm", {"type": et, "text": text})
+                    await _publish_event("pm", {"type": et, "text": f"{prefix}{text}"})
             elif et == "error":
-                await _publish_event("pm", {"type": "error", "text": evt.get("text")})
+                msg = evt.get("text")
+                await _publish_event(
+                    "pm",
+                    {"type": "error", "text": f"{prefix}{msg}" if msg else msg},
+                )
+                if task_id is not None:
+                    try:
+                        _set_status(int(task_id), "failed", err=str(msg or "error"))
+                    except Exception:
+                        pass
+                if on_done:
+                    try:
+                        await on_done(task_id)
+                    except Exception:
+                        pass
+                return
             elif et == "done":
                 if task_id is not None:
                     last = _last_msg(src_room)
+                    msg_text = last["message"] if last else None  # type: ignore[index]
+                    ok = False
+                    if isinstance(msg_text, str):
+                        patt = rf"\[task:{task_id}\].*(done|completed|ok)"
+                        ok = re.search(patt, msg_text, re.I) is not None
+                    if ok:
+                        try:
+                            _set_status(int(task_id), "done")
+                            if last:
+                                _set_out(int(task_id), msg_text)  # type: ignore[arg-type]
+                        except Exception:
+                            pass
+                        await _publish_event(
+                            "pm",
+                            {"type": "log", "text": f"{prefix}done".strip()},
+                        )
+                        await _publish_event("pm", {"type": "done"})
+                        if on_done:
+                            try:
+                                await on_done(task_id)
+                            except Exception:
+                                pass
+                        return
+                    else:
+                        # Missing explicit done token; nudge DEV and keep task open
+                        try:
+                            _set_status(
+                                int(task_id), "retry", err="missing [task:N] done"
+                            )
+                        except Exception:
+                            pass
+                        await _publish_event(
+                            "pm",
+                            {
+                                "type": "log",
+                                "text": (
+                                    f"{prefix}ignored done (no [task:{task_id}] "
+                                    "done ack); asked DEV to confirm"
+                                ).strip(),
+                            },
+                        )
+                        await _enqueue_message(
+                            src_room,
+                            (
+                                (
+                                    f"[task:{task_id}] Please confirm completion and "
+                                    f"include '[task:{task_id}] done' plus a one-line "
+                                    "summary."
+                                )
+                            ),
+                            role="pm-agent",
+                        )
+                        # Attempt to redispatch tasks (may re-queue this task)
+                        if on_done:
+                            try:
+                                await on_done(task_id)
+                            except Exception:
+                                pass
+                        return
+                await _publish_event(
+                    "pm", {"type": "log", "text": f"{prefix}done".strip()}
+                )
+                await _publish_event("pm", {"type": "done"})
+                if on_done:
                     try:
-                        _set_status(int(task_id), "done")
-                        if last:
-                            _set_out(int(task_id), last["message"])  # type: ignore[index]
+                        await on_done(task_id)
                     except Exception:
                         pass
-                await _publish_event("pm", {"type": "done"})
                 return
     except Exception:
         return
+
+
+async def _on_task_done(_: int | None = None) -> None:
+    dispatched = await pm_dispatch_ready(
+        _enqueue_message, "pm", on_dispatch=_on_task_dispatch
+    )
+    if not dispatched:
+        try:
+            from .db import tasks_counts as _counts
+
+            counts = _counts("pm")
+            pending = (
+                counts.get("todo", 0)
+                + counts.get("retry", 0)
+                + counts.get("in_progress", 0)
+            )
+            if pending == 0:
+                await pm_final_summary(_enqueue_message, "pm")
+        except Exception:
+            pass
+
+
+async def _on_task_dispatch(task: dict) -> None:
+    target_room = task.get("target_room") or "dev"
+    label = task.get("agent_label")
+    if target_room == "pm":
+        # Integration tasks stay in PM; nothing to mirror
+        return
+    asyncio.create_task(
+        _mirror_turn_to_pm(
+            target_room,
+            task_id=task.get("id"),
+            label=label,
+            on_done=_on_task_done,
+        )
+    )
+
+
+async def _fanout_pm_lines(message: str) -> bool:
+    """Route multi-line PM message to multiple agents.
+
+    Expects lines like "DEV1: /status"; requires >=2 matching lines to avoid
+    accidental triggers. Unknown labels are logged and skipped.
+    """
+
+    lines = [ln.strip() for ln in message.splitlines() if ln.strip()]
+    if len(lines) < 2:
+        return False
+    parsed: list[tuple[str, str]] = []
+    for line in lines:
+        m = _FANOUT_RE.match(line)
+        if not m:
+            return False
+        parsed.append((m.group(1), m.group(2)))
+
+    from .db import list_agents as _list_agents
+
+    agents = _list_agents()
+    sent = 0
+    missing: list[str] = []
+    for label, body in parsed:
+        lname = label.strip().lower()
+        target_room: str | None = None
+        for a in agents:
+            if (a["room"] or "").lower() == lname:
+                target_room = a["room"]
+                break
+        if not target_room:
+            matches = [a for a in agents if (a["label"] or "").strip().lower() == lname]
+            if len(matches) == 1:
+                target_room = matches[0]["room"]
+        if not target_room:
+            missing.append(label)
+            continue
+        await _publish_event(
+            "pm",
+            {
+                "type": "status",
+                "phase": "queued",
+                "text": f"fanout -> {target_room}",
+            },
+        )
+        asyncio.create_task(_mirror_turn_to_pm(target_room, label=label))
+        await _enqueue_message(target_room, body, role="pm-agent")
+        sent += 1
+
+    if missing:
+        await _publish_event(
+            "pm",
+            {"type": "log", "text": f"fanout skipped: {', '.join(missing)}"},
+        )
+    if sent:
+        await _publish_event(
+            "pm",
+            {"type": "log", "text": f"fanout sent {sent} line(s)"},
+        )
+    return sent > 0
 
 
 def _normalize_approval_value(value: str | None) -> str | None:
@@ -1240,6 +1452,7 @@ async def _maybe_handle_local_codex_command(
         first = detail.splitlines()[0].split(".")[0].strip() or detail[:80].strip()
         title = first[:80]
         _add_tasks(room, source_doc="adhoc", items=[{"title": title, "detail": detail}])
+        _set_setting(room, "pm_run_schema", "legacy")
         _set_setting(room, "pm_active", "1")
         # Immediately dispatch the next pending task
         nid = await _next_and_dispatch(_enqueue_message, room)
@@ -1310,6 +1523,9 @@ async def _enqueue_message(
     # PM agent: optionally forward to another agent based on PM message
     # Accept human-sent roles: 'user' (API) and 'you' (UI path)
     if room == "pm" and role in {"user", "you"}:
+        # Multi-line fanout (DEV1: cmd \n TEST1: cmd)
+        if await _fanout_pm_lines(message):
+            return
         # Address any agent by name: "NAME: do X" where NAME matches room id or label
         trimmed = message.strip()
         colon = trimmed.find(":")
@@ -1694,6 +1910,7 @@ async def _refresh_adapter_auth_cache() -> None:
 
 routes = [
     Route("/health", health, methods=["GET"]),
+    Route("/api/run_spec/preview", run_spec_preview, methods=["POST"]),
     Route("/chat/{room}", chat_send, methods=["POST"]),
     Route("/events/{room}", sse_events, methods=["GET"]),
 ]
@@ -1762,6 +1979,10 @@ async def _pm_watch_loop():
         from .db import set_task_status as _set_status
 
         async for evt in broadcast.stream("dev"):
+            pm_schema = _get("pm", "pm_run_schema") or "legacy"
+            if pm_schema == SCHEMA_MULTI:
+                # Multi-agent runs rely on per-task mirrors and callbacks
+                continue
             # auto-retry on error
             if evt.get("type") == "error" and (_get("pm", "pm_active") == "1"):
                 from .db import inc_task_retry as _inc_retry
@@ -1819,7 +2040,9 @@ async def _pm_watch_loop():
                             await _wh({"type": "task_failed", "task_id": task_id})
                         except Exception:
                             pass
-                nxt = await pm_next_and_dispatch(_enqueue_message, "pm")
+                nxt = await pm_next_and_dispatch(
+                    _enqueue_message, "pm", on_dispatch=_on_task_dispatch
+                )
                 if nxt is None:
                     await pm_final_summary(_enqueue_message, "pm")
                 continue
@@ -1893,7 +2116,9 @@ async def _pm_watch_loop():
                                     "text": "orchestrator: auto-marked done",
                                 },
                             )
-                            nxt = await pm_next_and_dispatch(_enqueue_message, "pm")
+                            nxt = await pm_next_and_dispatch(
+                                _enqueue_message, "pm", on_dispatch=_on_task_dispatch
+                            )
                             if nxt is None:
                                 await pm_final_summary(_enqueue_message, "pm")
                             continue
@@ -1935,7 +2160,9 @@ async def _pm_watch_loop():
                     _set_status(row[0], "done")
                     if last:
                         _set_out(row[0], last["message"])  # type: ignore[index]
-                nxt = await pm_next_and_dispatch(_enqueue_message, "pm")
+                nxt = await pm_next_and_dispatch(
+                    _enqueue_message, "pm", on_dispatch=_on_task_dispatch
+                )
                 if nxt is None:
                     await pm_final_summary(_enqueue_message, "pm")
 
@@ -2297,10 +2524,15 @@ async def ui_upload(request: Request) -> HTMLResponse:
     path.write_text(text, encoding="utf-8")
     # kick off extraction and first dispatch
     from .pm_orchestrator import start_from_markdown as _start
+    from .run_spec_parser import RunSpecError
 
-    await _start("pm", str(path), text)
+    try:
+        await _start("pm", str(path), text)
+    except RunSpecError as exc:
+        await _publish_event("pm", {"type": "error", "text": str(exc)})
+        return HTMLResponse(str(exc), status_code=400)
     # dispatch first task automatically
-    await pm_next_and_dispatch(_enqueue_message, "pm")
+    await pm_dispatch_ready(_enqueue_message, "pm", on_dispatch=_on_task_dispatch)
     await _publish_event(
         "pm", {"type": "log", "text": f"orchestrator: started from {name}"}
     )
@@ -2478,7 +2710,7 @@ app.add_route("/ui/task/status", ui_task_status, methods=["POST"])
 
 async def ui_task_dispatch(request: Request) -> HTMLResponse:
     # manually dispatch next task
-    await pm_next_and_dispatch(_enqueue_message, "pm")
+    await pm_dispatch_ready(_enqueue_message, "pm", on_dispatch=_on_task_dispatch)
     await _publish_event("pm", {"type": "log", "text": "orchestrator: manual dispatch"})
     return HTMLResponse("", status_code=204)
 
@@ -2501,8 +2733,24 @@ async def ui_tasks_export(request: Request) -> HTMLResponse:
 
     buf = StringIO()
     w = csv.writer(buf)
-    w.writerow(["id", "seq", "title", "detail", "status", "retry_count", "last_error"])
+    w.writerow(
+        [
+            "id",
+            "seq",
+            "title",
+            "detail",
+            "status",
+            "retry_count",
+            "last_error",
+            "agent_label",
+            "target_room",
+            "target_path",
+        ]
+    )
     for t in tasks:
+        agent_label = t["agent_label"] if "agent_label" in t.keys() else None
+        target_room = t["target_room"] if "target_room" in t.keys() else None
+        target_path = t["target_path"] if "target_path" in t.keys() else None
         w.writerow(
             [
                 t["id"],
@@ -2512,6 +2760,9 @@ async def ui_tasks_export(request: Request) -> HTMLResponse:
                 t["status"],
                 t["retry_count"] if "retry_count" in t.keys() else 0,
                 t["last_error"] if "last_error" in t.keys() else "",
+                agent_label,
+                target_room,
+                target_path,
             ]
         )
     return HTMLResponse(

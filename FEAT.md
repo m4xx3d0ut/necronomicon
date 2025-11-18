@@ -1,137 +1,116 @@
-codex exec options we want to support via "/" commands in chat when using codex-local provider:
-```bash
-┌──(.venv)─(m4xx3d0ut㉿h4ckt0p)-[~/git/core-dev-pm-chat-htmx]
-└─$ codex exec --help
-Run Codex non-interactively
+Multi-Agent Run Spec & PM Fanout Plan
+Date: 2025-11-18
 
-Usage: codex exec [OPTIONS] [PROMPT] [COMMAND]
+Objective
+- Let a single PM input (Run Spec upload or multi-line chat) address multiple
+  DEV/TEST agents, run their tasks in parallel queues, and stream results back
+  into the PM pane. Preserve today’s single-agent flow as the default.
 
-Commands:
-  resume  Resume a previous session by id or pick the most recent with --last
-  help    Print this message or the help of the given subcommand(s)
+User Stories
+- PM uploads a Run Spec with blocks for DEV0 (FastAPI) and TEST1 (Node). Tasks
+  are dispatched to each agent; PM watches interleaved streams and can rerun
+  failed items.
+- PM types a multi-line message: "DEV1: /status\nTEST1: /status" and receives
+  two status replies, each tagged by agent, inside the PM chat stream.
+- After all agent blocks finish, PM runs the final INTEG TEST block that pulls
+  artifacts from multiple repos (e.g., Node client dropped into FastAPI server)
+  and reports the outcome.
 
-Arguments:
-  [PROMPT]
-          Initial instructions for the agent. If not provided as an argument (or if `-` is used), instructions are read from stdin
+Run Spec Format & Validation
+- Blocks delimited by "---"; each block must start with a level-1 heading of
+  the form "# <LABEL>: <title>" (LABEL matches an agent label like DEV0/TEST1).
+- Subtasks use nested headings under the block (##, ###, ####). We will flatten
+  them but retain a `path` field such as "DEV0/REQ/Happy path" for clarity.
+- The final block must be "# INTEG TEST" or "# INTEGRATION TEST"; reject/flag
+  specs where this block is missing or not last.
+- Optional repo hints in the title: "# DEV0: FastAPI Middleware [repo=api]" and
+  optional dependencies: "Depends: DEV0" inside the block ancestor text.
 
-Options:
-  -c, --config <key=value>
-          Override a configuration value that would otherwise be loaded from `~/.codex/config.toml`. Use a dotted path (`foo.bar.baz`) to override
-          nested values. The `value` portion is parsed as JSON. If it fails to parse as JSON, the raw string is used as a literal.
+Parsing & Normalization
+- Build a dedicated parser (no LLM) that splits on "---", validates headings,
+  and returns structured blocks: `{label, title, repo_hint, tasks[]}` where each
+  task has `{seq, title, detail, path, depends_on_labels}`.
+- Keep a fallback simple heading splitter for legacy single-agent specs; store
+  `source_schema` on the run to gate behaviors.
 
-          Examples: - `-c model="o3"` - `-c 'sandbox_permissions=["disk-full-read-access"]'` - `-c shell_environment_policy.inherit=all`
+Agent Mapping & Multi-Repo Support
+- Map LABEL -> agent room via `agents.label` (case-insensitive). If not found
+  but `repo_hint` provided, auto-seed a DEV agent by calling
+  `ensure_dev_agents_for_paths([repo_hint])` inside the PM workspace. Otherwise
+  pause after parsing and show a small UI to let the user pick an existing dev
+  room or path per label before dispatching.
+- Store resolved `target_room` and `target_path` on tasks for routing and for
+  safe artifact copy later.
+- Restriction: repo hints must point to an already-mapped DEV agent CWD (or its
+  workspace-mapped path). Specs that reference unmapped or external paths are
+  rejected with a prompt to map the repo first.
 
-  -i, --image <FILE>...
-          Optional image(s) to attach to the initial prompt
+Task Storage & Scheduling Changes
+- Add columns to `tasks`: `agent_label`, `target_room`, `target_path`,
+  `block_seq`, `parent_path`, `depends_on` (JSON list of task IDs or labels),
+  `source_schema`. Write a migration helper that is idempotent for existing DBs.
+- Replace the single `pm_active`/`pm_active_task` flags with a per-room run
+  context: `pm_run_active`, `pm_active_blocks` (JSON map label->task_id), and a
+  dedicated `integration_block_id` to gate the final step.
+- Dispatch policy: one in-flight task per target_room; if a room finishes its
+  queue, move to the next block. Integration block can dispatch only after all
+  other blocks are `done` (not `failed`).
 
-  -m, --model <MODEL>
-          Model the agent should use
+PM Chat Fanout (multi-line to many agents)
+- Detect multi-line messages where each non-empty line matches
+  "^([A-Z0-9_-]+):\s+(.*)$". For each match, send the command to the mapped
+  agent room; ignore/leave the remaining PM text untouched if any line does not
+  match the pattern to avoid false positives.
+- Execution: fan out concurrently but stream responses back to the PM room with
+  a prepended label tag (e.g., "[DEV1] …"). Ensure SSE events preserve order per
+  agent while allowing interleaving across agents.
+- Error handling: if a label is unknown, return a PM-pane warning and skip that
+  line; do not block other lines.
 
-      --oss
+Integration Test Block
+- Treat the final block as tasks assigned to the PM room (target_room="pm") **when the "#" starts with "PM" (this doesn't have to be the PM label, just indicates that the PM running it should action it).
+- Enforce dependency: integration tasks are locked until all non-integration
+  tasks reach `done`. If any upstream task is `failed`, prompt the PM to rerun
+  or explicitly override before unlocking the integration block.
+- Provide a helper to pull artifacts from other agent workspaces into the PM
+  workspace (e.g., copy `repos/node-client/dist` into `repos/fastapi/app/static`)
+  using `server.fs.safe_path` guards. Record copies in a per-run manifest and
+  surface it in the integration task detail.
 
+UI/UX Updates
+- Run Spec upload: after parsing, show the detected agent blocks, repo hints,
+  and mapping dropdowns. Require confirmation before seeding tasks.
+- Tasks accordion: add agent label badges, filter by agent, and show whether a
+  task came from integration block. Display `target_path` for context.
+- PM chat: when a multi-line fanout is detected, show a small summary row (e.g.,
+  "Sent 2 lines to DEV1, TEST1") before the streamed replies arrive.
 
-  -s, --sandbox <SANDBOX_MODE>
-          Select the sandbox policy to use when executing model-generated shell commands
+APIs & Backend Hooks
+- New endpoint to preview a Run Spec parse (returns structured blocks) so UI can
+  render the mapping step without creating tasks yet.
+- Extend `/chat/pm` to run the multi-line fanout path before the existing
+  `/to-dev` forwarding logic; reuse the same enqueue_message helper to preserve
+  tooling/sandbox context.
 
-          [possible values: read-only, workspace-write, danger-full-access]
+Testing Plan
+- Parser unit tests covering valid/invalid specs, integration-block ordering,
+  repo hints, and dependency extraction.
+- PM chat fanout tests (ASGI): multi-line parse, unknown label warning, mixed
+  normal + fanout text, and SSE ordering per agent.
+- Migration tests for new `tasks` columns and backward compatibility with old
+  DB files.
+- Integration-style test: simulate a Run Spec with DEV/TEST + final integration
+  block and assert dispatch order plus lock/unlock behavior.
 
-  -p, --profile <CONFIG_PROFILE>
-          Configuration profile from config.toml to specify default options
+Rollout & Migration
+- Add migration helper invoked on startup; log when new columns are added.
+- Keep legacy single-agent behavior when no agent labels are present; default
+  to `dev` room to avoid breaking existing specs and chat flows.
+- Document the new Run Spec format and PM chat fanout usage in README and the
+  Run Spec modal helper text.
 
-      --full-auto
-          Convenience alias for low-friction sandboxed automatic execution (-a on-failure, --sandbox workspace-write)
-
-      --dangerously-bypass-approvals-and-sandbox
-          Skip all confirmation prompts and execute commands without sandboxing. EXTREMELY DANGEROUS. Intended solely for running in environments that
-          are externally sandboxed
-
-  -C, --cd <DIR>
-          Tell the agent to use the specified directory as its working root
-
-      --skip-git-repo-check
-          Allow running Codex outside a Git repository
-
-      --output-schema <FILE>
-          Path to a JSON Schema file describing the model's final response shape
-
-      --color <COLOR>
-          Specifies color settings for use in the output
-
-          [default: auto]
-          [possible values: always, never, auto]
-
-      --json
-          Print events to stdout as JSONL
-
-      --experimental-json
-
-
-      --include-plan-tool
-          Whether to include the plan tool in the conversation
-
-      --output-last-message <LAST_MESSAGE_FILE>
-          Specifies file where the last message from the agent should be written
-
-  -h, --help
-          Print help (see a summary with '-h')
-
-  -V, --version
-          Print version
-```
-
-We suspect that some of these can be handles transparently to the user, "--json" for example is a constant.
-
-Review the current state of codex-local slash commands and advise on a logica path to wire these up for any chat using codex-local as the provider.  Advise on optoins that are handled transparently to the user and those that require user interaction.
-
-
-Implementation notes (2025-11-17)
-----------------------------------
-
-Phase 1–3 completed:
-
-- New slash commands (room‑scoped settings):
-  - `/profile <name>` – store Codex profile.
-  - `/plan <on|off>` – toggle `--include-plan-tool`.
-  - `/full-auto <on|off>` – toggle `--full-auto`.
-  - `/danger <on|off|confirm>` – guarded toggle for
-    `--dangerously-bypass-approvals-and-sandbox`.
-  - `/config <k=v ...>` / `/config --clear` – list of extra `-c` overrides.
-  - `/status` now shows Profile/Plan/Full‑auto/Danger/Config count.
-
-- Local client payload extended (CodexLocalClient):
-  - Sends `model`, `approvalPolicy`, `sandboxMode`, `profile`,
-    `includePlanTool`, `fullAuto`, `dangerBypass`, `config` along with
-    `message`, `workspace`, `threadId`.
-
-- Local adapter flag mapping (tools/codex_local_adapter.py):
-  - Maps payload to CLI: `-m`, `-a`, `-s`, `-p`, `--include-plan-tool`,
-    `--full-auto`, `--dangerously-bypass-approvals-and-sandbox`, repeated
-    `-c key=value`.
-  - Automatically appends `--skip-git-repo-check` when the workspace has no
-    `.git/` (unless already provided via `CODEX_FLAGS`).
-
-Planned next (Phase 4–5)
-------------------------
-
-4) Image support for codex-local
-
-- Chat UX:
-  - Add `/image <path> [more paths]` to stage one‑turn images (stored in a
-    transient room key, cleared after next turn).
-  - Treat UI uploads with image mime types as staged images automatically.
-- Client: include `images: ["path", ...]` in local payload.
-- Adapter: map to CLI `-i FILE` (repeat for each staged image). Files are read
-  from the workspace (or absolute paths if under `REPO_ROOT`).
-- Status: show the count of staged images, not filenames (avoid log spam).
-
-5) Testing
-
-- Add unit tests under `tests/`:
-  - Slash handlers: `/profile`, `/plan`, `/full-auto`, `/danger`, `/config`.
-  - Client payload: assert keys are present for codex-local, and omitted for
-    codex-api.
-  - Adapter args: factor `_build_args` into a pure function and test mapping of
-    each flag, including `--skip-git-repo-check` when `.git` is absent.
-  - Danger flow: `/danger on` requires `/danger confirm`; ensure no dangerous
-    flag without confirmation; switching provider resets danger to off.
-- Avoid network or real CLI in tests; use dummy client and adapter stubs.
+Open Questions
+- Do we allow more than one parallel task per agent, or keep the current single
+  in-flight rule? (Plan assumes one for now.)
+- Should integration block tasks be allowed to dispatch to a dedicated TEST
+  agent instead of PM when the run provides one?

@@ -6,7 +6,7 @@ import os
 from pathlib import Path
 
 
-async def _run(md: str) -> list[dict]:
+async def _run(md: str) -> tuple[list[dict], str]:
     # Force PM to use codex-local for extraction
     os.environ.setdefault("FEATURE_CODEX_PM", "1")
     os.environ.setdefault("PROVIDER", "codex-local")
@@ -33,8 +33,9 @@ def main() -> None:
             "- Parse markdown into actionable tasks.\n"
             "- Return JSON with tasks: title + detail.\n"
         )
-    tasks = asyncio.run(_run(md))
+    tasks, schema = asyncio.run(_run(md))
     # Pretty-print minimal result for humans and CI
+    print(f"schema: {schema}")
     print("tasks:")
     for t in tasks:
         print(f"- {t.get('title')}: {t.get('detail')}")

@@ -100,7 +100,8 @@ async def test_extract_tasks_from_markdown_openai(monkeypatch):
 
     monkeypatch.setattr("server.pm_orchestrator.httpx.AsyncClient", FakeClient)
 
-    tasks = await extract_tasks_from_markdown("Spec text")
+    tasks, schema = await extract_tasks_from_markdown("Spec text")
+    assert schema == "legacy"
     assert tasks == [{"title": "Delta", "detail": "Finish"}]
 
 
