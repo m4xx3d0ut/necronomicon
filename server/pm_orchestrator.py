@@ -3,6 +3,7 @@ from __future__ import annotations
 import json
 import os
 import re
+from pathlib import Path
 from typing import Any, Callable, List, Optional
 
 import httpx
@@ -10,6 +11,7 @@ import httpx
 from .db import (
     add_tasks,
     add_tasks_with_meta,
+    get_agent,
     get_agent_by_label,
     get_setting,
     get_task,
@@ -37,6 +39,37 @@ def _resolve_agent_for_label(label: str) -> Optional[dict]:
     if (data.get("kind") or "").lower() != "dev":
         return None
     return data
+
+
+def _ensure_agent_docs(target_rooms: list[str], tasks: list[dict]) -> None:
+    """Create or refresh AGENTS.md and PLAN.md for target dev rooms."""
+
+    for room in target_rooms:
+        if not room:
+            continue
+        ag = get_agent(room)
+        if not ag or (ag["kind"] or "dev").lower() != "dev":
+            continue
+        path = ag["path"] or "."
+        try:
+            from .app import create_agents_md_for_room
+
+            create_agents_md_for_room(room, target="dev", path=path, force=True)
+        except Exception:
+            pass
+        try:
+            ws = Path(path).expanduser().resolve()
+            plan_path = ws / "PLAN.md"
+            relevant = [t for t in tasks if (t.get("target_room") or "dev") == room]
+            lines = [f"# Plan for {room}", "", "## Tasks", ""]
+            for t in relevant:
+                status = t.get("status", "todo")
+                title = t.get("title") or t.get("detail") or "Task"
+                lines.append(f"- [{status}] {title}")
+            lines.append("\n## Notes\n- Update as you progress.")
+            plan_path.write_text("\n".join(lines), encoding="utf-8")
+        except Exception:
+            pass
 
 
 def _normalize_provider(value: str | None) -> str:
@@ -231,6 +264,11 @@ async def start_from_markdown(room: str, source_doc: str, content: str) -> None:
     tasks, schema = await extract_tasks_from_markdown(content, room)
     if schema == SCHEMA_MULTI:
         add_tasks_with_meta(room, source_doc, tasks)
+        # Ensure AGENTS.md and PLAN.md for referenced dev agents
+        target_rooms = sorted(
+            {t.get("target_room") for t in tasks if t.get("target_room")}
+        )
+        _ensure_agent_docs(target_rooms, tasks)
     else:
         add_tasks(room, source_doc, tasks)
     set_setting(room, "pm_active", "1")

@@ -50,18 +50,10 @@ from .fs import (
     safe_path,
 )
 from .pm_agent import PMAgent
-from .pm_orchestrator import (
-    SCHEMA_MULTI,
-)
-from .pm_orchestrator import (
-    dispatch_ready_tasks as pm_dispatch_ready,
-)
-from .pm_orchestrator import (
-    final_summary as pm_final_summary,
-)
-from .pm_orchestrator import (
-    next_and_dispatch as pm_next_and_dispatch,
-)
+from .pm_orchestrator import SCHEMA_MULTI
+from .pm_orchestrator import dispatch_ready_tasks as pm_dispatch_ready
+from .pm_orchestrator import final_summary as pm_final_summary
+from .pm_orchestrator import next_and_dispatch as pm_next_and_dispatch
 from .providers import get_provider_by_name
 from .workspaces import (
     ensure_pm_workspace,
@@ -2389,6 +2381,14 @@ async def ui_pane(request: Request) -> HTMLResponse:
     return _render_pane(request, room)
 
 
+async def ui_stop(request: Request) -> HTMLResponse:
+    room = request.path_params.get("room", "pm")
+    _cancel_event_for(room).set()
+    await _publish_event(room, {"type": "log", "text": "stop requested"})
+    await _publish_event(room, {"type": "done"})
+    return HTMLResponse("", status_code=204)
+
+
 app.add_route("/ui/pane/{room}", ui_pane, methods=["GET"])
 
 
@@ -2773,6 +2773,7 @@ async def ui_set_provider(request: Request) -> HTMLResponse:
 app.add_route("/ui/provider/{room}", ui_set_provider, methods=["POST"])
 app.add_route("/ui/upload/{room}", ui_upload, methods=["POST"])
 app.add_route("/ui/tasks/{room}", ui_tasks, methods=["GET"])
+app.add_route("/ui/stop/{room}", ui_stop, methods=["POST"])
 
 
 async def ui_task_status(request: Request) -> HTMLResponse:
