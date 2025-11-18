@@ -273,16 +273,27 @@ def _default_codex_network_access() -> bool:
     return raw.strip().lower() in {"1", "true", "on", "yes"}
 
 
+def _auto_close_done_enabled() -> bool:
+    return os.getenv("AUTO_CLOSE_ON_DONE", "1").strip().lower() in {
+        "1",
+        "true",
+        "on",
+        "yes",
+    }
+
+
 DEV_SYSTEM_PROMPT = (
     "You are a focused DEV agent working directly in the repo. Apply commands and "
-    "code changes concisely. Always include an explicit '[task:N] done' token and a "
-    "one-line summary when a task is finished."
+    "code changes concisely and safely. When you finish a task, ALWAYS include the "
+    "explicit token '[task:N] done' plus a one-line summary. Do not ask what to do "
+    "when the spec already states the work; proceed unless blocked by errors."
 )
 DEV_USER_PREFIX = "DEV: "
 
 PM_SYSTEM_PROMPT = (
     "You are the PM orchestrator. Interpret Run Spec blocks, keep tasks moving, "
-    "and avoid stalling. Keep instructions concise."
+    "and avoid stalling. Expect DEV replies to include '[task:N] done'; if missing, "
+    "prompt once then advance with best effort. Keep instructions concise."
 )
 PM_USER_PREFIX = "PM: "
 
@@ -870,6 +881,11 @@ async def _mirror_turn_to_pm(
                                 and (t.get("target_room") or "dev") == src_room
                             ]
                             if len(in_prog) <= 1:
+                                ok = True
+                            elif _auto_close_done_enabled() and in_prog:
+                                # Close the oldest in-progress task for this agent
+                                oldest = in_prog[0]
+                                _set_status(int(oldest["id"]), "done")
                                 ok = True
                         except Exception:
                             ok = False
@@ -2657,6 +2673,41 @@ async def ui_tasks(request: Request) -> HTMLResponse:
     )
 
 
+async def ui_prompts_get(request: Request) -> HTMLResponse:
+    room = request.path_params.get("room", "pm")
+    settings = get_settings(room)
+    sys_prompt = settings.get("system_prompt") or (
+        PM_SYSTEM_PROMPT if _agent_kind(room) == "pm" else DEV_SYSTEM_PROMPT
+    )
+    user_pref = settings.get("user_prompt_prefix") or (
+        PM_USER_PREFIX if _agent_kind(room) == "pm" else DEV_USER_PREFIX
+    )
+    return TEMPLATES.TemplateResponse(
+        request,
+        "_prompts.html",
+        {"room": room, "system": sys_prompt, "user_prefix": user_pref},
+    )
+
+
+async def ui_prompts_save(request: Request) -> HTMLResponse:
+    room = request.path_params.get("room", "pm")
+    form = await request.form()
+    sys_prompt = str(form.get("system_prompt", "")).strip()
+    user_pref = str(form.get("user_prompt_prefix", "")).strip()
+    from .db import set_setting as _set_setting
+
+    if sys_prompt:
+        _set_setting(room, "system_prompt", sys_prompt)
+    else:
+        _set_setting(room, "system_prompt", "")
+    if user_pref:
+        _set_setting(room, "user_prompt_prefix", user_pref)
+    else:
+        _set_setting(room, "user_prompt_prefix", "")
+    await _publish_event(room, {"type": "log", "text": "prompts updated"})
+    return await ui_prompts_get(request)
+
+
 # Custom security middlewares loaded after routes to keep things simple
 from .security import BasicAuthMiddleware, RateLimitMiddleware  # noqa: E402
 
@@ -2788,6 +2839,8 @@ async def ui_set_provider(request: Request) -> HTMLResponse:
 app.add_route("/ui/provider/{room}", ui_set_provider, methods=["POST"])
 app.add_route("/ui/upload/{room}", ui_upload, methods=["POST"])
 app.add_route("/ui/tasks/{room}", ui_tasks, methods=["GET"])
+app.add_route("/ui/prompts/{room}", ui_prompts_get, methods=["GET"])
+app.add_route("/ui/prompts/{room}", ui_prompts_save, methods=["POST"])
 app.add_route("/ui/stop/{room}", ui_stop, methods=["POST"])
 
 

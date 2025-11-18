@@ -10,6 +10,7 @@ BACKEND_HOST?=0.0.0.0
 
 .PHONY: setup dev dev-backend dev-backend-noreload dev-codex codex-ada test fmt lint smoke-codex smoke-codex-local hooks build clean kill reset-db
 .PHONY: smoke-codex-mcp
+.PHONY: smoke-codex-local-done
 
 setup:
 	$(PY) -m venv $(VENV)
@@ -70,6 +71,10 @@ smoke-codex-local:
 	MESSAGE=$${CODEX_SMOKE_MESSAGE:-status}; \
 	WORKSPACE=$${CODEX_SMOKE_WORKSPACE:-.}; \
 	$(PYTHON) tools/smoke_codex_local.py --url "$$CODEX_LOCAL_URL" --workspace "$$WORKSPACE" --message "$$MESSAGE"
+
+smoke-codex-local-done:
+	@echo "Starting codex-local done-token smoke (adapter must be running on :8790)"; \
+	$(PYTHON) tools/smoke_codex_local_done.py
 
 smoke-codex-mcp:
 	FEATURE_CODEX_MCP=1 $(PYTHON) tools/codex_mcp_smoke.py --message "$${CODEX_MCP_SMOKE_MESSAGE:-test test test, short response please}" --room "$${CODEX_MCP_SMOKE_ROOM:-mcp_smoke}" --cwd "$${CODEX_MCP_SMOKE_CWD:-}"

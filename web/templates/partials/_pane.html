@@ -47,6 +47,10 @@
     <summary>Tasks</summary>
     <div id="tasks-{{ room }}-inner" hx-get="/ui/tasks/{{ room }}" hx-trigger="revealed" hx-swap="innerHTML" class="messages"></div>
   </details>
+  <details class="collapsible" id="prompts-{{ room }}">
+    <summary>Prompts</summary>
+    <div id="prompts-{{ room }}-inner" hx-get="/ui/prompts/{{ room }}" hx-trigger="revealed" hx-target="this" hx-swap="outerHTML"></div>
+  </details>
   {% endif %}
   {% if pane_kind == 'dev' %}
   <details class="collapsible" id="cwd-{{ room }}">

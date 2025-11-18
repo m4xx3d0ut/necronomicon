@@ -1,0 +1,11 @@
+<div class="msg" style="display:flex; flex-direction:column; gap:8px;">
+  <form hx-post="/ui/prompts/{{ room }}" hx-target="#prompts-{{ room }}" hx-swap="outerHTML" style="display:flex; flex-direction:column; gap:8px;">
+    <label style="font-size:12px; color:var(--color-muted);">System prompt</label>
+    <textarea name="system_prompt" rows="4" class="input" style="min-height:80px;">{{ system }}</textarea>
+    <label style="font-size:12px; color:var(--color-muted);">User prefix</label>
+    <input type="text" name="user_prompt_prefix" class="input" value="{{ user_prefix }}" />
+    <div style="display:flex; gap:8px;">
+      <button class="btn" type="submit">Save prompts</button>
+    </div>
+  </form>
+</div>
