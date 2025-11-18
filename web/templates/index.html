@@ -24,28 +24,30 @@
           hx-get="/ui/tree"
           hx-target="#files-list"
           hx-swap="innerHTML"
-          style="display:flex; gap:6px; margin:6px 0; align-items:flex-start;"
+          style="display:flex; gap:6px; margin:6px 0; align-items:flex-start; flex-wrap:wrap;"
         >
-          <select
-            class="input"
-            id="files-rel-select"
-            name="rel"
-            data-files-select
-            style="max-width: 70%;"
-          >
-            {% if file_roots %}
-              {% for repo in file_roots %}
-                <option value="{{ repo.value }}" {% if loop.first %}selected{% endif %}>{{ repo.label }}</option>
-              {% endfor %}
-            {% else %}
-              <option value=".">Current Repo</option>
-            {% endif %}
-          </select>
-          <label style="display:flex; align-items:center; gap:4px; font-size:11px; color:var(--color-muted);">
+          <div style="display:flex; gap:6px; width:100%; align-items:flex-start;">
+            <select
+              class="input"
+              id="files-rel-select"
+              name="rel"
+              data-files-select
+              style="flex:1; min-width:0;"
+            >
+              {% if file_roots %}
+                {% for repo in file_roots %}
+                  <option value="{{ repo.value }}" {% if loop.first %}selected{% endif %}>{{ repo.label }}</option>
+                {% endfor %}
+              {% else %}
+                <option value=".">Current Repo</option>
+              {% endif %}
+            </select>
+            <button class="icon-btn" type="submit" id="files-browse-btn">Browse</button>
+          </div>
+          <label style="display:flex; align-items:center; gap:4px; font-size:11px; color:var(--color-muted); margin-top:6px;">
             <input type="checkbox" name="show_hidden" value="1" onchange="this.form.requestSubmit()" />
             Show hidden
           </label>
-          <button class="icon-btn" type="submit" id="files-browse-btn">Browse</button>
         </form>
         <div id="files-list" class="file-browser">
           <div class="tree-placeholder">Select a repo and click Browse to load its tree.</div>
