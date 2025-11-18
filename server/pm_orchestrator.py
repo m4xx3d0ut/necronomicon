@@ -19,6 +19,7 @@ from .db import (
     set_setting,
     set_task_status,
 )
+from .fs import get_repo_choices
 from .run_spec_parser import RunSpecError, parse_run_spec
 
 SCHEMA_MULTI = "multi-agent-v1"
@@ -262,6 +263,25 @@ async def extract_tasks_from_markdown(
 async def start_from_markdown(room: str, source_doc: str, content: str) -> None:
     # create tasks and set orchestrator active
     tasks, schema = await extract_tasks_from_markdown(content, room)
+    if tasks and schema == SCHEMA_MULTI:
+        # Validate that referenced dev agents have seeded repos from config
+        allowed = {c["value"] for c in get_repo_choices()}
+        target_labels = {t.get("agent_label") for t in tasks if t.get("agent_label")}
+        missing: list[str] = []
+        for lbl in target_labels:
+            if not lbl:
+                continue
+            ag = get_agent(lbl.lower()) or get_agent_by_label(lbl)
+            if not ag or not ag.get("path"):
+                missing.append(lbl)
+                continue
+            if str(ag.get("path")) not in allowed:
+                missing.append(lbl)
+        if missing:
+            raise RunSpecError(
+                "Run Spec references agents not seeded in config repos: "
+                + ", ".join(sorted(set(missing)))
+            )
     if schema == SCHEMA_MULTI:
         add_tasks_with_meta(room, source_doc, tasks)
         # Ensure AGENTS.md and PLAN.md for referenced dev agents
