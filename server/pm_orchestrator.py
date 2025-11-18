@@ -9,6 +9,7 @@ from typing import Any, Callable, List, Optional
 import httpx
 
 from .db import (
+    add_agent,
     add_tasks,
     add_tasks_with_meta,
     get_agent,
@@ -40,6 +41,20 @@ def _resolve_agent_for_label(label: str) -> Optional[dict]:
     if (data.get("kind") or "").lower() != "dev":
         return None
     return data
+
+
+def _repo_path_for_hint(hint: str) -> Optional[str]:
+    if not hint:
+        return None
+    choices = get_repo_choices()
+    for c in choices:
+        if not isinstance(c, dict):
+            continue
+        label = (c.get("label") or "").strip().lower()
+        value = (c.get("value") or "").strip()
+        if hint.strip().lower() == label or hint.strip() == value:
+            return value
+    return None
 
 
 def _ensure_agent_docs(target_rooms: list[str], tasks: list[dict]) -> None:
@@ -171,9 +186,19 @@ async def extract_tasks_from_markdown(
                 else:
                     agent = _resolve_agent_for_label(block.label)
                     if not agent:
-                        raise RunSpecError(
-                            f"Unknown agent label '{block.label}'. Map it first."
-                        )
+                        repo_path = _repo_path_for_hint(block.repo_hint or block.label)
+                        if repo_path:
+                            add_agent(
+                                kind="dev",
+                                room=block.label.lower(),
+                                label=block.label,
+                                path=repo_path,
+                            )
+                            agent = _resolve_agent_for_label(block.label)
+                        if not agent:
+                            raise RunSpecError(
+                                f"Unknown agent label '{block.label}'. Map it first."
+                            )
                     target_room = agent.get("room") or agent["room"]
                     target_path = agent.get("path")
                 for t in block.tasks:
@@ -272,10 +297,20 @@ async def start_from_markdown(room: str, source_doc: str, content: str) -> None:
             if not lbl:
                 continue
             ag = get_agent(lbl.lower()) or get_agent_by_label(lbl)
-            if not ag or not ag.get("path"):
-                missing.append(lbl)
-                continue
-            if str(ag.get("path")) not in allowed:
+            if not ag:
+                # try to create if repo_hint available for this label
+                repo_hint = None
+                for t in tasks:
+                    if t.get("agent_label") == lbl and t.get("target_path"):
+                        repo_hint = Path(t.get("target_path")).name
+                        break
+                if not repo_hint:
+                    repo_hint = lbl.lower()
+                repo_path = _repo_path_for_hint(repo_hint)
+                if repo_path and repo_path in allowed:
+                    add_agent(kind="dev", room=lbl.lower(), label=lbl, path=repo_path)
+                    ag = get_agent(lbl.lower())
+            if not ag or not ag.get("path") or str(ag.get("path")) not in allowed:
                 missing.append(lbl)
         if missing:
             raise RunSpecError(
