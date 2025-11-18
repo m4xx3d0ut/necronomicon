@@ -52,3 +52,29 @@
 - Keep patches small and reversible; only touch files in scope.
 - Use `apply_patch`; reference paths explicitly in discussions.
 - Prefer repository-wide utilities over ad‑hoc scripts; add missing Make targets when needed.
+
+## Live Adapter/Backend For Local Tests
+- When we need to run smoke tests against the Codex local adapter or hit the
+  live dev backend during tests, please start those services in a separate
+  terminal so this agent can run tests against them.
+
+- Start the local adapter (preferred exact command):
+  - `set -a; source .env; set +a`
+  - `python tools/codex_local_adapter.py`
+  - Verify: `curl -sf http://localhost:${CODEX_LOCAL_PORT:-8790}/health`
+  - Note: Use this Python command (not the Make target) to keep auth/env in
+    sync with the shell session.
+
+- Start the backend (reload optional):
+  - `set -a; source .env; set +a`
+  - `make dev-backend`  (or)  `python -m uvicorn server.app:app --reload --host 0.0.0.0 --port ${BACKEND_PORT:-8800}`
+  - Verify: `curl -sf http://localhost:${BACKEND_PORT:-8800}/health`
+
+- Once they’re up, I can run from this shell:
+  - Adapter smoke: `make smoke-codex-local`
+  - Backend tests: `make test` (selective pytest targets as needed)
+
+- If auth is required for Codex:
+  - Run `codex auth login` in the same shell where you launched the adapter so
+    the CLI can access credentials. You can also trigger it via the UI endpoint
+    `/ui/codex/auth/login`.

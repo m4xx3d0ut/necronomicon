@@ -997,16 +997,28 @@ async def _maybe_handle_local_codex_command(
         ]
         if workspace:
             lines.append(f"- Workspace: {workspace}")
-        if profile:
-            lines.append(f"- Profile: {profile}")
-        if include_plan is not None:
-            lines.append(f"- Plan Tool: {'on' if include_plan else 'off'}")
-        if full_auto is not None:
-            lines.append(f"- Full-auto: {'on' if full_auto else 'off'}")
-        if danger is not None:
-            lines.append(f"- Danger bypass: {'on' if danger else 'off'}")
-        if cfg_count:
-            lines.append(f"- Config overrides: {cfg_count}")
+
+        # Show all codex-local toggles even when unset so users get a full snapshot
+        lines.append(f"- Profile: {profile or '—'}")
+        plan_label = (
+            "on"
+            if include_plan
+            else "off"
+            if include_plan is not None
+            else "auto (pm handoffs on)"
+        )
+        lines.append(f"- Plan Tool: {plan_label}")
+        lines.append(
+            f"- Full-auto: {'on' if full_auto else 'off'}"
+            if full_auto is not None
+            else "- Full-auto: off"
+        )
+        lines.append(
+            f"- Danger bypass: {'on' if danger else 'off'}"
+            if danger is not None
+            else "- Danger bypass: off"
+        )
+        lines.append(f"- Config overrides: {cfg_count}")
         await _publish_event(
             room,
             {
@@ -1396,6 +1408,9 @@ async def _enqueue_message(
         codex_danger_bypass = _parse_optional_bool(
             _get_setting(room, "codex_danger_bypass")
         )
+        # Default plan tool on for PM->DEV handoffs unless explicitly set
+        if role == "pm-agent" and codex_include_plan_tool is None:
+            codex_include_plan_tool = True
         try:
             cfg_raw = _get_setting(room, "codex_config_overrides") or "[]"
             codex_config = json.loads(cfg_raw) if cfg_raw else None

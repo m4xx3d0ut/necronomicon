@@ -138,5 +138,24 @@ Ports & LAN Access
   - Headless Codex login: set `BROWSER=/bin/true` (or another no-op command) on the host so `codex auth login` only streams the magic link to the pane without spawning a local browser window.
   - Want to poke at `codex proto` directly? Run `node tools/codex_proto.js` (after sourcing `.env`) and interact with the raw JSONL stream; type `/quit` to exit.
   - Production hardening (systemd units, adapter binding, reverse proxy) lives in `infra/DEPLOYMENT.md`.
+- Codex-local exec flag coverage (maps to `codex exec`):
+  - Always adds `exec --json`; resumes with `resume <threadId> <msg>` when a room-scoped thread
+    id exists.
+  - `-m/--model` via `/model <name>`; `-a/--approvals` via `/approvals <mode>`; `-s/--sandbox`
+    via `/sandbox <mode>`.
+  - `-p/--profile` via `/profile <name>`; `--include-plan-tool` via `/plan on|off` (defaults to
+    on for PM→DEV handoffs and Run Spec extraction when using codex-local).
+  - `--full-auto` via `/full-auto on|off`; guarded `--dangerously-bypass-approvals-and-sandbox`
+    via `/danger on` then `/danger confirm` (room-scoped, shown in `/status`).
+  - Repeated `-c key=value` via `/config k=v ...` (stored JSON list, shown as a count in
+    `/status`).
+  - Image arguments `-i FILE` are attached automatically when the UI sends image uploads in the
+    message context; paths are clamped to `REPO_ROOT`. A `/image` helper command is planned but
+    not wired yet.
+  - The adapter injects `--skip-git-repo-check` when the target workspace lacks `.git/` (unless
+    already present in `CODEX_FLAGS`).
+  - Any extra flags can be forced with `CODEX_FLAGS` or by editing `CODEX_BIN`/`CODEX_FLAGS` in the
+    adapter env; options like `--output-schema`, `--color`, or `--output-last-message` are not
+    surfaced as slash commands today.
 - Codex MCP/Agents SDK (experimental): set `FEATURE_CODEX_MCP=1` and configure the `CODEX_MCP_*` env vars if you want the backend to launch `codex mcp` as an MCP server and stream via the OpenAI Agents SDK instead of the legacy Node adapter. Sandbox/edit/network permissions are injected via a generated Codex config (base64 TOML), so you don’t have to guess CLI flags; see `config/.env.example` for knobs that match the [Edit + Network permissions](https://developers.openai.com/codex/sdk/?utm_source=openai#sandbox) guidance. When running this mode we read the host’s `~/.codex/auth.json` (or `CODEX_AUTH_JSON`) to hydrate `OPENAI_API_KEY`, so the same `codex auth login` session powers both the CLI and the SDK without copying keys around.
   - Important: the stored `access_token` that `codex auth login` creates is **not** enough for the Agents SDK. Run `codex auth login --api-key sk-...` (or set `OPENAI_API_KEY`) once so the key is written to `auth.json`; afterward the backend will pick it up automatically.

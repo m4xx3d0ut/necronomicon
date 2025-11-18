@@ -35,14 +35,21 @@ def _provider_for_room(room: str) -> str:
         return _normalize_provider(os.getenv("PROVIDER"))
 
 
-async def _extract_with_codex(md: str, room: str) -> Optional[List[dict]]:
-    """Attempt task extraction via Codex provider.
+def _get_pm_codex_client(provider: str):
+    """Return the appropriate Codex client for the PM room provider."""
+    from .codex_client import get_codex_client, get_codex_local_client
+
+    return get_codex_local_client() if provider == "codex-local" else get_codex_client()
+
+
+async def _extract_with_codex(
+    md: str, room: str, provider: str
+) -> Optional[List[dict]]:
+    """Attempt task extraction via Codex provider (API or local).
 
     Returns a list of normalized tasks or None on failure so caller can fallback.
     """
-    from .codex_client import get_codex_client
-
-    client = get_codex_client()
+    client = _get_pm_codex_client(provider)
     prompt = (
         "You are a project manager. Extract a concise ordered list of atomic dev "
         "tasks from the provided Markdown. Return JSON with an array under key "
@@ -50,7 +57,9 @@ async def _extract_with_codex(md: str, room: str) -> Optional[List[dict]]:
     )
     buf: List[str] = []
     try:
-        async for evt in client.stream_chat(room=room, message=prompt):
+        async for evt in client.stream_chat(
+            room=room, message=prompt, include_plan_tool=True
+        ):
             et = evt.get("type")
             if et == "agent_message" and isinstance(evt.get("text"), str):
                 buf.append(evt.get("text"))
@@ -96,7 +105,7 @@ async def extract_tasks_from_markdown(md: str, room: str = "pm") -> List[dict]:
     provider = _provider_for_room(room)
     is_codex = provider.startswith("codex")
     if codex_pm_enabled and is_codex:
-        tasks = await _extract_with_codex(md, room)
+        tasks = await _extract_with_codex(md, room, provider)
         if tasks:
             return tasks
     api_key = os.getenv("OPENAI_API_KEY")
@@ -187,10 +196,10 @@ async def dispatch_task_by_id(enqueue_message, room: str, task_id: int) -> None:
     )
 
 
-async def _final_summary_with_codex(checklist: str, room: str) -> Optional[str]:
-    from .codex_client import get_codex_client
-
-    client = get_codex_client()
+async def _final_summary_with_codex(
+    checklist: str, room: str, provider: str
+) -> Optional[str]:
+    client = _get_pm_codex_client(provider)
     prompt = (
         "Summarize these tasks and outcomes in <= 120 words and include the "
         "checklist exactly as provided (do not add items):\n\n" + checklist
@@ -228,7 +237,7 @@ async def final_summary(enqueue_message, room: str) -> None:
         checklist = "\n".join(
             [f"- [{'x' if t['status']=='done' else ' '}] {t['title']}" for t in tasks]
         )
-        summary = await _final_summary_with_codex(checklist, room)
+        summary = await _final_summary_with_codex(checklist, room, provider)
     elif api_key and total > 0:
         checklist = "\n".join(
             [f"- [{'x' if t['status']=='done' else ' '}] {t['title']}" for t in tasks]
