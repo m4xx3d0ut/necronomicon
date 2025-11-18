@@ -298,7 +298,8 @@ async def start_from_markdown(room: str, source_doc: str, content: str) -> None:
         for lbl in target_labels:
             if not lbl:
                 continue
-            ag = get_agent(lbl.lower()) or get_agent_by_label(lbl)
+            ag_row = get_agent(lbl.lower()) or get_agent_by_label(lbl)
+            ag = dict(ag_row) if ag_row else None
             if not ag:
                 # try to create if repo_hint available for this label
                 repo_hint = None
@@ -311,7 +312,8 @@ async def start_from_markdown(room: str, source_doc: str, content: str) -> None:
                 repo_path = _repo_path_for_hint(repo_hint)
                 if repo_path and repo_path in allowed:
                     add_agent(kind="dev", room=lbl.lower(), label=lbl, path=repo_path)
-                    ag = get_agent(lbl.lower())
+                    ag_row = get_agent(lbl.lower())
+                    ag = dict(ag_row) if ag_row else None
             if not ag or not ag.get("path") or str(ag.get("path")) not in allowed:
                 missing.append(lbl)
         if missing:
