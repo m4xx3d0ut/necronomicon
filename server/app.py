@@ -822,12 +822,16 @@ async def _mirror_turn_to_pm(
 
     prefix = f"[{label}] " if label else ""
 
+    last_agent_text: str | None = None
+
     try:
         async for evt in broadcast.stream(src_room):
             et = evt.get("type")
             if et in {"reasoning", "agent_message"}:
                 text = evt.get("text", "")
                 if text:
+                    if et == "agent_message":
+                        last_agent_text = text
                     await _publish_event("pm", {"type": et, "text": f"{prefix}{text}"})
             elif et == "error":
                 msg = evt.get("text")
@@ -849,7 +853,7 @@ async def _mirror_turn_to_pm(
             elif et == "done":
                 if task_id is not None:
                     last = _last_msg(src_room)
-                    msg_text = last["message"] if last else None  # type: ignore[index]
+                    msg_text = last_agent_text or (last["message"] if last else None)  # type: ignore[index]
                     ok = False
                     if isinstance(msg_text, str):
                         patt = rf"\[task:{task_id}\].*(done|completed|ok)"
