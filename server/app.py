@@ -347,6 +347,33 @@ SLASH_COMMANDS: list[dict[str, str]] = [
             "workspace or a target path."
         ),
     },
+    {
+        "command": "/profile",
+        "usage": "/profile <name>",
+        "description": "Set a Codex config profile for this room.",
+    },
+    {
+        "command": "/plan",
+        "usage": "/plan <on|off>",
+        "description": "Toggle including the plan tool in Codex.",
+    },
+    {
+        "command": "/full-auto",
+        "usage": "/full-auto <on|off>",
+        "description": "Enable/disable Codex CLI --full-auto convenience mode.",
+    },
+    {
+        "command": "/danger",
+        "usage": "/danger <on|off|confirm>",
+        "description": (
+            "Dangerous: bypass approvals & sandbox (requires /danger confirm)."
+        ),
+    },
+    {
+        "command": "/config",
+        "usage": "/config <k=v ...> | /config --clear",
+        "description": "Set additional -c overrides passed to Codex CLI.",
+    },
 ]
 
 
@@ -407,12 +434,14 @@ def _merge_message_with_context(
     if not context_payload:
         return message, None
     files: Any
+    images: Any = None
     if isinstance(context_payload, dict):
         files = context_payload.get("files")
+        images = context_payload.get("images")
     else:
         files = context_payload
     if not isinstance(files, list):
-        return message, None
+        files = []
     merged: list[tuple[str, str]] = []
     meta_files: list[dict[str, Any]] = []
     for entry in files:
@@ -438,14 +467,32 @@ def _merge_message_with_context(
                 "truncated": truncated,
             }
         )
-    if not merged:
+    meta_images: list[dict[str, Any]] = []
+    if isinstance(images, list):
+        for entry in images:
+            if not isinstance(entry, dict):
+                continue
+            raw_path = (entry.get("path") or "").strip()
+            if not raw_path:
+                continue
+            display = (entry.get("display") or raw_path).strip() or raw_path
+            meta_images.append({"path": raw_path, "display": display})
+
+    if not merged and not meta_images:
         return message, None
     ctx_lines = [f">>> {path}\n{body}".rstrip() for path, body in merged]
     base = message.strip()
     combined = (
-        f"{base}\n\n" + "\n\n".join(ctx_lines) if base else "\n\n".join(ctx_lines)
+        (f"{base}\n\n" + "\n\n".join(ctx_lines) if base else "\n\n".join(ctx_lines))
+        if merged
+        else message
     )
-    return combined, {"files": meta_files, "original": message}
+    meta: dict[str, Any] = {"original": message}
+    if meta_files:
+        meta["files"] = meta_files
+    if meta_images:
+        meta["images"] = meta_images
+    return combined, meta
 
 
 def _prepare_timeline(rows: Iterable[Any]) -> list[dict[str, Any]]:
@@ -928,6 +975,17 @@ async def _maybe_handle_local_codex_command(
             else "codex_thread_id"
         )
         thread_id = _get_setting(room, thread_key) or "—"
+        # additional local-only settings
+        profile = _get_setting(room, "codex_profile")
+        include_plan = _parse_optional_bool(_get_setting(room, "codex_include_plan"))
+        full_auto = _parse_optional_bool(_get_setting(room, "codex_full_auto"))
+        danger = _parse_optional_bool(_get_setting(room, "codex_danger_bypass"))
+        try:
+            cfg_raw = _get_setting(room, "codex_config_overrides") or "[]"
+            cfg_list = json.loads(cfg_raw)
+            cfg_count = len(cfg_list) if isinstance(cfg_list, list) else 0
+        except Exception:
+            cfg_count = 0
         lines = [
             "codex status:",
             f"- Provider: {provider_value}",
@@ -939,11 +997,188 @@ async def _maybe_handle_local_codex_command(
         ]
         if workspace:
             lines.append(f"- Workspace: {workspace}")
+        if profile:
+            lines.append(f"- Profile: {profile}")
+        if include_plan is not None:
+            lines.append(f"- Plan Tool: {'on' if include_plan else 'off'}")
+        if full_auto is not None:
+            lines.append(f"- Full-auto: {'on' if full_auto else 'off'}")
+        if danger is not None:
+            lines.append(f"- Danger bypass: {'on' if danger else 'off'}")
+        if cfg_count:
+            lines.append(f"- Config overrides: {cfg_count}")
         await _publish_event(
             room,
             {
                 "type": "log",
                 "text": "\n".join(lines),
+            },
+        )
+        return True
+
+    if command == "profile":
+        if not argument:
+            from .db import get_setting as _get
+
+            cur = _get(room, "codex_profile") or "—"
+            await _publish_event(
+                room,
+                {
+                    "type": "log",
+                    "text": f"codex profile: {cur}. Use `/profile <name>`.",
+                },
+            )
+            return True
+        _set_setting(room, "codex_profile", argument.strip())
+        await _publish_event(
+            room,
+            {"type": "log", "text": f"codex profile set to {argument.strip()}."},
+        )
+        return True
+
+    if command == "plan":
+        desired = _parse_optional_bool(argument)
+        if desired is None:
+            cur = _parse_optional_bool(_get_setting(room, "codex_include_plan"))
+            label = "on" if cur else "off"
+            await _publish_event(
+                room,
+                {
+                    "type": "log",
+                    "text": f"plan tool is {label}. Use `/plan on|off`.",
+                },
+            )
+            return True
+        _set_setting(room, "codex_include_plan", "1" if desired else "0")
+        await _publish_event(
+            room,
+            {
+                "type": "log",
+                "text": f"plan tool {'enabled' if desired else 'disabled'}.",
+            },
+        )
+        return True
+
+    if command in {"full-auto", "fullauto"}:
+        desired = _parse_optional_bool(argument)
+        if desired is None:
+            cur = _parse_optional_bool(_get_setting(room, "codex_full_auto"))
+            label = "on" if cur else "off"
+            await _publish_event(
+                room,
+                {
+                    "type": "log",
+                    "text": f"full-auto is {label}. Use `/full-auto on|off`.",
+                },
+            )
+            return True
+        _set_setting(room, "codex_full_auto", "1" if desired else "0")
+        await _publish_event(
+            room,
+            {
+                "type": "log",
+                "text": f"full-auto {'enabled' if desired else 'disabled'}.",
+            },
+        )
+        return True
+
+    if command == "danger":
+        arg = argument.strip().lower()
+        if arg in {"", "status"}:
+            cur = _parse_optional_bool(_get_setting(room, "codex_danger_bypass"))
+            label = "on" if cur else "off"
+            await _publish_event(
+                room,
+                {
+                    "type": "log",
+                    "text": (
+                        f"danger bypass is {label}. Use `/danger on`, then "
+                        "`/danger confirm` to enable. Use `/danger off` to "
+                        "disable."
+                    ),
+                },
+            )
+            return True
+        if arg == "on":
+            _set_setting(room, "codex_danger_pending", "1")
+            await _publish_event(
+                room,
+                {
+                    "type": "log",
+                    "text": ("Danger mode requested. Run `/danger confirm` to enable."),
+                },
+            )
+            return True
+        if arg == "confirm":
+            pending = _get_setting(room, "codex_danger_pending") == "1"
+            if not pending:
+                await _publish_event(
+                    room,
+                    {
+                        "type": "log",
+                        "text": "No pending danger request. Run `/danger on` first.",
+                    },
+                )
+                return True
+            _set_setting(room, "codex_danger_bypass", "1")
+            _set_setting(room, "codex_danger_pending", "0")
+            await _publish_event(
+                room,
+                {"type": "log", "text": "Danger bypass enabled for this room."},
+            )
+            return True
+        if arg == "off":
+            _set_setting(room, "codex_danger_bypass", "0")
+            _set_setting(room, "codex_danger_pending", "0")
+            await _publish_event(
+                room, {"type": "log", "text": "Danger bypass disabled."}
+            )
+            return True
+        await _publish_event(
+            room,
+            {
+                "type": "log",
+                "text": "Usage: /danger <on|off|confirm>",
+            },
+        )
+        return True
+
+    if command == "config":
+        arg = argument.strip()
+        if not arg:
+            raw = _get_setting(room, "codex_config_overrides") or "[]"
+            await _publish_event(
+                room,
+                {"type": "log", "text": f"config overrides: {raw}"},
+            )
+            return True
+        if arg in {"--clear", "clear"}:
+            _set_setting(room, "codex_config_overrides", "[]")
+            await _publish_event(
+                room,
+                {"type": "log", "text": "config overrides cleared."},
+            )
+            return True
+        items = [t for t in arg.split() if "=" in t]
+        if not items:
+            await _publish_event(
+                room,
+                {
+                    "type": "log",
+                    "text": ("Usage: /config k=v [k=v ...] or /config --clear"),
+                },
+            )
+            return True
+        try:
+            data = json.dumps(items, ensure_ascii=False)
+        except Exception:
+            data = "[]"
+        _set_setting(room, "codex_config_overrides", data)
+        await _publish_event(
+            room,
+            {
+                "type": "log",
+                "text": f"config overrides set ({len(items)} entries).",
             },
         )
         return True
@@ -1147,18 +1382,27 @@ async def _enqueue_message(
 
         agent = _get_agent(room)
         agent_path = _resolve_agent_path(agent["path"]) if agent else None
-        codex_model = _get_setting(room, "codex_model") if use_codex_api else None
-        codex_approval = (
-            _get_setting(room, "codex_approval_policy") if use_codex_api else None
+        # Room-scoped settings (apply to both codex-api and codex-local where relevant)
+        codex_model = _get_setting(room, "codex_model")
+        codex_approval = _get_setting(room, "codex_approval_policy")
+        codex_sandbox = _get_setting(room, "codex_sandbox_mode")
+        codex_network = _parse_optional_bool(_get_setting(room, "codex_network_access"))
+        # Extended local options
+        codex_profile = _get_setting(room, "codex_profile")
+        codex_include_plan_tool = _parse_optional_bool(
+            _get_setting(room, "codex_include_plan")
         )
-        codex_sandbox = (
-            _get_setting(room, "codex_sandbox_mode") if use_codex_api else None
+        codex_full_auto = _parse_optional_bool(_get_setting(room, "codex_full_auto"))
+        codex_danger_bypass = _parse_optional_bool(
+            _get_setting(room, "codex_danger_bypass")
         )
-        codex_network = (
-            _parse_optional_bool(_get_setting(room, "codex_network_access"))
-            if use_codex_api
-            else None
-        )
+        try:
+            cfg_raw = _get_setting(room, "codex_config_overrides") or "[]"
+            codex_config = json.loads(cfg_raw) if cfg_raw else None
+            if not isinstance(codex_config, list):
+                codex_config = None
+        except Exception:
+            codex_config = None
         codex_prompt = cleaned[1:].strip() if cleaned.startswith("/") else cleaned
         if not codex_prompt:
             codex_prompt = cleaned
@@ -1180,6 +1424,19 @@ async def _enqueue_message(
         async def _run_codex() -> None:
             nonlocal thread_id
             try:
+                # Collect image attachments from the message context (UI/FILES)
+                images_list: list[str] | None = None
+                try:
+                    if context and isinstance(context, dict):
+                        imgs = context.get("images")
+                        if isinstance(imgs, list):
+                            images_list = [
+                                str(it.get("path")).strip()
+                                for it in imgs
+                                if isinstance(it, dict) and str(it.get("path")).strip()
+                            ] or None
+                except Exception:
+                    images_list = None
                 async for evt in client.stream_chat(
                     room=room,
                     message=codex_prompt,
@@ -1189,6 +1446,12 @@ async def _enqueue_message(
                     approval_policy=codex_approval,
                     model=codex_model,
                     network_access_enabled=codex_network,
+                    profile=codex_profile,
+                    include_plan_tool=codex_include_plan_tool,
+                    full_auto=codex_full_auto,
+                    danger_bypass=codex_danger_bypass,
+                    config=codex_config,
+                    images=images_list,
                 ):
                     etype = evt.get("type")
                     if etype == "thread":
@@ -2146,6 +2409,8 @@ async def ui_set_provider(request: Request) -> HTMLResponse:
     from .db import set_setting as _set_setting
 
     _set_setting(room, "provider", _normalize_provider(provider_raw))
+    # Reset dangerous bypass when switching providers
+    _set_setting(room, "codex_danger_bypass", "0")
     return _render_pane(request, room)
 
 

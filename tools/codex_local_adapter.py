@@ -24,7 +24,7 @@ import base64
 import json
 import os
 from pathlib import Path
-from typing import AsyncIterator, Dict, Optional
+from typing import AsyncIterator, Dict, List, Optional
 
 from fastapi import FastAPI, HTTPException
 from fastapi.responses import StreamingResponse
@@ -59,10 +59,53 @@ def _sanitize_workspace(raw: Optional[str]) -> Path:
     return p
 
 
-def _build_args(message: str, thread_id: Optional[str]) -> list[str]:
+def _build_args(
+    message: str,
+    thread_id: Optional[str],
+    *,
+    model: Optional[str] = None,
+    approval_policy: Optional[str] = None,
+    sandbox_mode: Optional[str] = None,
+    profile: Optional[str] = None,
+    include_plan_tool: Optional[bool] = None,
+    full_auto: Optional[bool] = None,
+    danger_bypass: Optional[bool] = None,
+    config: Optional[List[str]] = None,
+    images: Optional[List[str]] = None,
+) -> list[str]:
     args = ["exec", "--json"]
     if CODEX_FLAGS:
         args.extend(CODEX_FLAGS.split())
+    if model:
+        args.extend(["-m", model])
+    if sandbox_mode:
+        args.extend(["-s", sandbox_mode])
+    if approval_policy:
+        args.extend(["-a", approval_policy])
+    if profile:
+        args.extend(["-p", profile])
+    if include_plan_tool:
+        args.append("--include-plan-tool")
+    if full_auto:
+        args.append("--full-auto")
+    if danger_bypass:
+        args.append("--dangerously-bypass-approvals-and-sandbox")
+    if config:
+        for kv in config:
+            if isinstance(kv, str) and kv:
+                args.extend(["-c", kv])
+    if images:
+        for img in images:
+            try:
+                p = Path(str(img)).expanduser()
+                if not p.is_absolute():
+                    p = (REPO_ROOT / p).resolve()
+                # Constrain to REPO_ROOT to prevent leaking arbitrary files
+                if not str(p).startswith(str(REPO_ROOT)):
+                    continue
+                args.extend(["-i", str(p)])
+            except Exception:
+                continue
     if thread_id:
         args.extend(["resume", thread_id, message])
     else:
@@ -212,9 +255,43 @@ def _map_event(evt: Dict, state: Dict) -> Optional[Dict]:
 
 
 async def _run_codex(
-    message: str, workspace: Path, thread_id: Optional[str]
+    message: str,
+    workspace: Path,
+    thread_id: Optional[str],
+    *,
+    model: Optional[str] = None,
+    approval_policy: Optional[str] = None,
+    sandbox_mode: Optional[str] = None,
+    profile: Optional[str] = None,
+    include_plan_tool: Optional[bool] = None,
+    full_auto: Optional[bool] = None,
+    danger_bypass: Optional[bool] = None,
+    config: Optional[List[str]] = None,
+    images: Optional[List[str]] = None,
 ) -> AsyncIterator[bytes]:
-    args = _build_args(message, thread_id)
+    args = _build_args(
+        message,
+        thread_id,
+        model=model,
+        approval_policy=approval_policy,
+        sandbox_mode=sandbox_mode,
+        profile=profile,
+        include_plan_tool=include_plan_tool,
+        full_auto=full_auto,
+        danger_bypass=danger_bypass,
+        config=config,
+        images=images,
+    )
+    # If workspace is not a Git repo, add the helper flag unless already present
+    try:
+        if not (workspace / ".git").exists():
+            if (
+                "--skip-git-repo-check" not in args
+                and "--skip-git-repo-check" not in CODEX_FLAGS
+            ):
+                args.append("--skip-git-repo-check")
+    except Exception:
+        pass
     env = os.environ.copy()
     proc = await asyncio.create_subprocess_exec(
         CODEX_BIN,
@@ -299,8 +376,47 @@ async def codex_local_stream(body: Dict):
         raise HTTPException(status_code=422, detail="message required")
     workspace = _sanitize_workspace((body or {}).get("workspace"))
     thread_id = (body or {}).get("threadId") or None
+    model = (body or {}).get("model") or None
+    approval = (body or {}).get("approvalPolicy") or None
+    sandbox = (body or {}).get("sandboxMode") or None
+    profile = (body or {}).get("profile") or None
+    include_plan_tool = (
+        bool((body or {}).get("includePlanTool"))
+        if "includePlanTool" in (body or {})
+        else None
+    )
+    full_auto = (
+        bool((body or {}).get("fullAuto")) if "fullAuto" in (body or {}) else None
+    )
+    danger_bypass = (
+        bool((body or {}).get("dangerBypass"))
+        if "dangerBypass" in (body or {})
+        else None
+    )
+    config = (body or {}).get("config") or None
+    if config is not None and not isinstance(config, list):
+        raise HTTPException(status_code=422, detail="config must be a list of k=v")
+    images = (body or {}).get("images") or None
+    if images is not None:
+        if not isinstance(images, list) or not all(isinstance(x, str) for x in images):
+            raise HTTPException(
+                status_code=422, detail="images must be a list of paths"
+            )
     return StreamingResponse(
-        _run_codex(message, workspace, thread_id),
+        _run_codex(
+            message,
+            workspace,
+            thread_id,
+            model=model,
+            approval_policy=approval,
+            sandbox_mode=sandbox,
+            profile=profile,
+            include_plan_tool=include_plan_tool,
+            full_auto=full_auto,
+            danger_bypass=danger_bypass,
+            config=config,
+            images=images,
+        ),
         media_type="text/event-stream",
         headers={"Cache-Control": "no-cache", "Connection": "keep-alive"},
     )
@@ -313,8 +429,55 @@ async def codex_local_run(body: Dict):
         raise HTTPException(status_code=422, detail="message required")
     workspace = _sanitize_workspace((body or {}).get("workspace"))
     thread_id = (body or {}).get("threadId") or None
+    model = (body or {}).get("model") or None
+    approval = (body or {}).get("approvalPolicy") or None
+    sandbox = (body or {}).get("sandboxMode") or None
+    profile = (body or {}).get("profile") or None
+    include_plan_tool = (
+        bool((body or {}).get("includePlanTool"))
+        if "includePlanTool" in (body or {})
+        else None
+    )
+    full_auto = (
+        bool((body or {}).get("fullAuto")) if "fullAuto" in (body or {}) else None
+    )
+    danger_bypass = (
+        bool((body or {}).get("dangerBypass"))
+        if "dangerBypass" in (body or {})
+        else None
+    )
+    config = (body or {}).get("config") or None
+    if config is not None and not isinstance(config, list):
+        raise HTTPException(status_code=422, detail="config must be a list of k=v")
+    images = (body or {}).get("images") or None
+    if images is not None:
+        if not isinstance(images, list) or not all(isinstance(x, str) for x in images):
+            raise HTTPException(
+                status_code=422, detail="images must be a list of paths"
+            )
 
-    args = _build_args(message, thread_id)
+    args = _build_args(
+        message,
+        thread_id,
+        model=model,
+        approval_policy=approval,
+        sandbox_mode=sandbox,
+        profile=profile,
+        include_plan_tool=include_plan_tool,
+        full_auto=full_auto,
+        danger_bypass=danger_bypass,
+        config=config,
+        images=images,
+    )
+    try:
+        if not (workspace / ".git").exists():
+            if (
+                "--skip-git-repo-check" not in args
+                and "--skip-git-repo-check" not in CODEX_FLAGS
+            ):
+                args.append("--skip-git-repo-check")
+    except Exception:
+        pass
     env = os.environ.copy()
     proc = await asyncio.create_subprocess_exec(
         CODEX_BIN,

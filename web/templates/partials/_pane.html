@@ -76,18 +76,23 @@
         {% if item['kind']=='msg' %}
           {% set ctx = item['context'] %}
           {% set has_files = ctx and ctx.files %}
+          {% set has_images = ctx and ctx.images %}
           {% set files = ctx.files if has_files else [] %}
-          {% set display_text = ctx.original if has_files and ctx.original is not none else item['text'] %}
+          {% set images = ctx.images if has_images else [] %}
+          {% set display_text = ctx.original if (has_files or has_images) and ctx.original is not none else item['text'] %}
           <div class="msg {% if item['role']=='you' %}from-user{% elif pane_kind=='dev' %}from-dev{% else %}from-pm{% endif %}">
             {% if display_text %}
               <div class="msg-text">{{ display_text | e }}</div>
             {% endif %}
-            {% if files %}
+            {% if files or images %}
               <div class="msg-context">
                 <span class="context-label">Context</span>
                 <div class="context-pill-wrap">
                   {% for file in files %}
                     <span class="context-pill" title="{{ file.path }}">{{ file.display or file.path }}</span>
+                  {% endfor %}
+                  {% for img in images %}
+                    <span class="context-pill" title="{{ img.path }}">🖼 {{ img.display or img.path }}</span>
                   {% endfor %}
                 </div>
               </div>

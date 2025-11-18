@@ -1385,7 +1385,7 @@ window.newDevAgent = async function (path) {
   });
 })();
 
-const __composerContext = new Map(); // room -> { files: [ {path, display, content, bytes, truncated} ] }
+const __composerContext = new Map(); // room -> { files: [...], images: [...] }
 
 function getActiveComposerRoom(kind) {
   const target = (kind || 'dev').toLowerCase() === 'pm' ? 'pm' : 'dev';
@@ -1409,26 +1409,48 @@ function syncComposerContext(room) {
   const wrap = document.querySelector(`[data-context-room="${room}"]`);
   const pills = document.querySelector(`[data-context-pills="${room}"]`);
   if (!input || !wrap || !pills) return;
-  if (!state || !state.files || !state.files.length) {
+  const hasFiles = state && Array.isArray(state.files) && state.files.length > 0;
+  const hasImages = state && Array.isArray(state.images) && state.images.length > 0;
+  if (!hasFiles && !hasImages) {
     input.value = '';
     wrap.hidden = true;
     pills.innerHTML = '';
     return;
   }
-  input.value = JSON.stringify({ files: state.files });
+  const payload = {};
+  if (hasFiles) payload.files = state.files;
+  if (hasImages) payload.images = state.images;
+  input.value = JSON.stringify(payload);
   wrap.hidden = false;
   pills.innerHTML = '';
-  state.files.forEach((file) => {
-    const btn = document.createElement('button');
-    btn.type = 'button';
-    btn.className = 'context-pill';
-    btn.setAttribute('data-context-room', room);
-    btn.setAttribute('data-context-path', file.path);
-    const label = file.display || file.path;
-    btn.title = file.truncated ? `${label} (truncated)` : label;
-    btn.innerHTML = `<span class="context-pill-label">${escapeHtml(label)}</span><span class="context-pill-dismiss">×</span>`;
-    pills.appendChild(btn);
-  });
+  if (hasFiles) {
+    state.files.forEach((file) => {
+      const btn = document.createElement('button');
+      btn.type = 'button';
+      btn.className = 'context-pill';
+      btn.setAttribute('data-context-room', room);
+      btn.setAttribute('data-context-path', file.path);
+      btn.setAttribute('data-context-kind', 'file');
+      const label = file.display || file.path;
+      btn.title = file.truncated ? `${label} (truncated)` : label;
+      btn.innerHTML = `<span class="context-pill-label">${escapeHtml(label)}</span><span class="context-pill-dismiss">×</span>`;
+      pills.appendChild(btn);
+    });
+  }
+  if (hasImages) {
+    state.images.forEach((img) => {
+      const btn = document.createElement('button');
+      btn.type = 'button';
+      btn.className = 'context-pill';
+      btn.setAttribute('data-context-room', room);
+      btn.setAttribute('data-context-path', img.path);
+      btn.setAttribute('data-context-kind', 'image');
+      const label = img.display || img.path;
+      btn.title = label;
+      btn.innerHTML = `<span class="context-pill-label">🖼 ${escapeHtml(label)}</span><span class="context-pill-dismiss">×</span>`;
+      pills.appendChild(btn);
+    });
+  }
 }
 
 function addComposerContext(room, payload) {
@@ -1450,12 +1472,18 @@ function addComposerContext(room, payload) {
   syncComposerContext(room);
 }
 
-function removeComposerContext(room, path) {
+function removeComposerContext(room, path, kind = 'file') {
   if (!room || !path) return;
   const state = __composerContext.get(room);
-  if (!state || !state.files) return;
-  state.files = state.files.filter((entry) => entry.path !== path);
-  if (!state.files.length) {
+  if (!state) return;
+  if (kind === 'image') {
+    state.images = (state.images || []).filter((entry) => entry.path !== path);
+  } else {
+    state.files = (state.files || []).filter((entry) => entry.path !== path);
+  }
+  const remainingFiles = state.files && state.files.length;
+  const remainingImages = state.images && state.images.length;
+  if (!remainingFiles && !remainingImages) {
     __composerContext.delete(room);
   } else {
     __composerContext.set(room, state);
@@ -1474,6 +1502,28 @@ function clearComposerContext(room) {
   if (pills) pills.innerHTML = '';
 }
 
+function isImagePath(path) {
+  const p = (path || '').toLowerCase();
+  return /\.(png|jpe?g|gif|webp|bmp|svg|avif)$/i.test(p);
+}
+
+function attachImageContext(kind, relPath) {
+  const targetRoom = getActiveComposerRoom(kind);
+  if (!targetRoom) {
+    showToast(kind === 'pm' ? 'Open the PM pane first.' : 'Add or focus a DEV agent first.');
+    return;
+  }
+  const path = (relPath || '').trim();
+  if (!path) return;
+  const img = { path, display: path };
+  const state = __composerContext.get(targetRoom) || { files: [], images: [] };
+  state.images = state.images || [];
+  if (!state.images.find((e) => e.path === path)) state.images.push(img);
+  __composerContext.set(targetRoom, state);
+  syncComposerContext(targetRoom);
+  showToast(`Attached image ${path} to ${targetRoom}`);
+}
+
 window.attachFileContext = async function(kind, relPath) {
   const targetRoom = getActiveComposerRoom(kind);
   if (!targetRoom) {
@@ -1482,6 +1532,10 @@ window.attachFileContext = async function(kind, relPath) {
   }
   const path = (relPath || '').trim();
   if (!path) return;
+  if (isImagePath(path)) {
+    attachImageContext(kind, path);
+    return;
+  }
   try {
     const resp = await fetch(`/ui/snippet?path=${encodeURIComponent(path)}`);
     if (!resp.ok) {
@@ -1508,7 +1562,8 @@ document.addEventListener('click', (event) => {
   if (pill && pill.hasAttribute('data-context-path')) {
     const room = pill.getAttribute('data-context-room');
     const path = pill.getAttribute('data-context-path');
-    removeComposerContext(room, path);
+    const kind = pill.getAttribute('data-context-kind') || 'file';
+    removeComposerContext(room, path, kind);
   }
 });
 

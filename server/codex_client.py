@@ -30,6 +30,13 @@ class CodexClient:
         approval_policy: str | None = None,
         model: str | None = None,
         network_access_enabled: bool | None = None,
+        # Extended local options (ignored by Codex API adapter)
+        profile: str | None = None,
+        include_plan_tool: bool | None = None,
+        full_auto: bool | None = None,
+        danger_bypass: bool | None = None,
+        config: list[str] | None = None,
+        images: list[str] | None = None,
     ) -> AsyncIterator[dict]:
         payload: dict[str, object] = {
             "room": room,
@@ -87,12 +94,37 @@ class CodexLocalClient:
         approval_policy: str | None = None,
         model: str | None = None,
         network_access_enabled: bool | None = None,
+        profile: str | None = None,
+        include_plan_tool: bool | None = None,
+        full_auto: bool | None = None,
+        danger_bypass: bool | None = None,
+        config: list[str] | None = None,
+        images: list[str] | None = None,
     ) -> AsyncIterator[dict]:
         payload: dict[str, object] = {"message": message}
         if thread_id:
             payload["threadId"] = thread_id
         if workspace:
             payload["workspace"] = workspace
+        if sandbox_mode:
+            payload["sandboxMode"] = sandbox_mode
+        if approval_policy:
+            payload["approvalPolicy"] = approval_policy
+        if model:
+            payload["model"] = model
+        # Local-only extended options
+        if profile:
+            payload["profile"] = profile
+        if include_plan_tool is not None:
+            payload["includePlanTool"] = include_plan_tool
+        if full_auto is not None:
+            payload["fullAuto"] = full_auto
+        if danger_bypass is not None:
+            payload["dangerBypass"] = danger_bypass
+        if config:
+            payload["config"] = config
+        if images:
+            payload["images"] = images
         async with self._client.stream(
             "POST", "/codex-local/stream", json=payload
         ) as resp:
@@ -128,6 +160,12 @@ class CodexClientType:
         approval_policy: str | None = None,
         model: str | None = None,
         network_access_enabled: bool | None = None,
+        profile: str | None = None,
+        include_plan_tool: bool | None = None,
+        full_auto: bool | None = None,
+        danger_bypass: bool | None = None,
+        config: list[str] | None = None,
+        images: list[str] | None = None,
     ) -> AsyncIterator[dict]:  # pragma: no cover - interface
         raise NotImplementedError
 
