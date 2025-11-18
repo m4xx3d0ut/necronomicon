@@ -41,6 +41,10 @@
               <option value=".">Current Repo</option>
             {% endif %}
           </select>
+          <label style="display:flex; align-items:center; gap:4px; font-size:11px; color:var(--color-muted);">
+            <input type="checkbox" name="show_hidden" value="1" onchange="this.form.requestSubmit()" />
+            Show hidden
+          </label>
           <button class="icon-btn" type="submit" id="files-browse-btn">Browse</button>
         </form>
         <div id="files-list" class="file-browser">

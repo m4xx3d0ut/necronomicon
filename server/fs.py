@@ -339,7 +339,9 @@ def safe_path(rel: str) -> Path:
     raise ValueError("path escapes allowed roots")
 
 
-def list_tree(rel: str = ".", max_entries: int = 200) -> List[Tuple[str, bool]]:
+def list_tree(
+    rel: str = ".", max_entries: int = 200, show_hidden: bool = False
+) -> List[Tuple[str, bool]]:
     base = safe_path(rel)
     items: List[Tuple[str, bool]] = []
     try:
@@ -348,7 +350,7 @@ def list_tree(rel: str = ".", max_entries: int = 200) -> List[Tuple[str, bool]]:
         return items
     display_root = rel or "."
     for child in children:
-        if child.name.startswith("."):
+        if (not show_hidden) and child.name.startswith("."):
             continue
         if len(items) >= max_entries:
             break

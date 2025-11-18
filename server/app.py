@@ -1763,15 +1763,7 @@ async def _enqueue_message(
                         )
                     elif etype == "usage":
                         usage = evt.get("usage")
-                        await _publish_event(
-                            room,
-                            {
-                                "type": "log",
-                                "text": f"usage: {usage}"
-                                if usage
-                                else "turn completed",
-                            },
-                        )
+                        logger.info("%s usage: %s", room, usage)
                     elif etype == "done":
                         await _publish_event(room, {"type": "done"})
             except httpx.HTTPStatusError as exc:  # pragma: no cover
@@ -2320,8 +2312,16 @@ app.add_route("/ui/pane/{room}", ui_pane, methods=["GET"])
 
 async def ui_tree(request: Request) -> HTMLResponse:
     rel = request.query_params.get("rel", ".")
-    items = list_tree(rel)
-    return TEMPLATES.TemplateResponse(request, "_file_tree.html", {"items": items})
+    show_hidden = (request.query_params.get("show_hidden") or "").lower() in {
+        "1",
+        "true",
+        "on",
+        "yes",
+    }
+    items = list_tree(rel, show_hidden=show_hidden)
+    return TEMPLATES.TemplateResponse(
+        request, "_file_tree.html", {"items": items, "show_hidden": show_hidden}
+    )
 
 
 async def ui_snippet(request: Request) -> JSONResponse:

@@ -11,7 +11,10 @@
       <div style="height:100%; background: var(--color-primary); width: {{ (100*done/total)|int if total>0 else 0 }}%;"></div>
     </div>
   </div>
-  <div class="messages" style="height:auto;">
+  <div class="messages" style="height:auto; max-height:60vh; overflow-y:auto; scrollbar-width:none;">
+    <style>
+      .messages::-webkit-scrollbar { width: 0; height: 0; }
+    </style>
     <form hx-get="/ui/tasks/pm" hx-target="#tasks-pm" hx-swap="innerHTML" style="display:flex; gap:8px; align-items:center;">
       <label style="font-size:12px; color:var(--color-muted);">Filter</label>
       <select name="filter" class="icon-btn" onchange="this.form.requestSubmit()">
