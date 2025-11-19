@@ -24,12 +24,31 @@ import base64
 import contextlib
 import json
 import os
+import uuid
 from datetime import datetime, timezone
 from pathlib import Path
 from typing import AsyncIterator, Dict, List, Optional
 
 from fastapi import FastAPI, HTTPException
 from fastapi.responses import StreamingResponse
+from pydantic import BaseModel
+
+
+class StreamRequest(BaseModel):
+    message: str
+    workspace: Optional[str] = None
+    threadId: Optional[str] = None
+    requestId: Optional[str] = None
+    model: Optional[str] = None
+    approvalPolicy: Optional[str] = None
+    sandboxMode: Optional[str] = None
+    profile: Optional[str] = None
+    includePlanTool: Optional[bool] = None
+    fullAuto: Optional[bool] = None
+    dangerBypass: Optional[bool] = None
+    config: Optional[str | List[str]] = None
+    configList: Optional[List[str]] = None
+    images: Optional[List[str]] = None
 
 
 def _bool_env(name: str, default: bool = False) -> bool:
@@ -46,6 +65,41 @@ CODEX_BIN = (os.getenv("CODEX_BIN") or "codex").strip() or "codex"
 CODEX_FLAGS = (os.getenv("CODEX_FLAGS") or "").strip()
 DEBUG_RAW = _bool_env("CODEX_LOCAL_DEBUG_RAW", False)
 ADAPTER_LOG = os.getenv("CODEX_LOCAL_LOG_FILE") or None
+
+
+def _adapter_retry_config() -> tuple[int, float, float]:
+    try:
+        attempts = max(1, int(os.getenv("CODEX_LOCAL_MAX_RETRIES", "3")))
+    except Exception:
+        attempts = 3
+    try:
+        base_delay = max(0.1, float(os.getenv("CODEX_LOCAL_RETRY_BASE_DELAY", "1")))
+    except Exception:
+        base_delay = 1.0
+    try:
+        max_delay = max(
+            base_delay, float(os.getenv("CODEX_LOCAL_RETRY_MAX_DELAY", "8"))
+        )
+    except Exception:
+        max_delay = max(2.0, base_delay)
+    return attempts, base_delay, max_delay
+
+
+_RETRYABLE_LOCAL_ERRORS = (
+    "all connection attempts failed",
+    "failed to send tool call event",
+    "sending into a closed channel",
+    "connection refused",
+    "connect timed out",
+)
+
+
+def _is_retryable_local_error(text: str | None) -> bool:
+    if not text:
+        return False
+    low = text.strip().lower()
+    return any(token in low for token in _RETRYABLE_LOCAL_ERRORS)
+
 
 app = FastAPI(title="Codex Local Adapter", version="0.1.0")
 
@@ -72,9 +126,14 @@ def _sanitize_workspace(raw: Optional[str]) -> Path:
     p = Path(raw).expanduser()
     if not p.is_absolute():
         p = (REPO_ROOT / p).resolve()
-    if not str(p).startswith(str(REPO_ROOT)):
-        raise HTTPException(status_code=400, detail="workspace escapes REPO_ROOT")
-    p.mkdir(parents=True, exist_ok=True)
+    else:
+        p = p.resolve()
+    # Allow absolute paths outside REPO_ROOT for local multi-repo workflows;
+    # still enforce that the directory exists or can be created.
+    try:
+        p.mkdir(parents=True, exist_ok=True)
+    except Exception:
+        raise HTTPException(status_code=400, detail="workspace not writable")
     return p
 
 
@@ -278,6 +337,7 @@ async def _run_codex(
     workspace: Path,
     thread_id: Optional[str],
     *,
+    request_id: Optional[str] = None,
     model: Optional[str] = None,
     approval_policy: Optional[str] = None,
     sandbox_mode: Optional[str] = None,
@@ -288,62 +348,62 @@ async def _run_codex(
     config: Optional[List[str]] = None,
     images: Optional[List[str]] = None,
 ) -> AsyncIterator[bytes]:
-    args = _build_args(
-        message,
-        thread_id,
-        model=model,
-        approval_policy=approval_policy,
-        sandbox_mode=sandbox_mode,
-        profile=profile,
-        include_plan_tool=include_plan_tool,
-        full_auto=full_auto,
-        danger_bypass=danger_bypass,
-        config=config,
-        images=images,
-    )
-    _log_adapter(
-        {
-            "stage": "request",
-            "workspace": str(workspace),
-            "thread_id": thread_id,
-            "message": message,
-            "args": args,
-        }
-    )
-    # If workspace is not a Git repo, add the helper flag unless already present
-    try:
-        if not (workspace / ".git").exists():
-            if (
-                "--skip-git-repo-check" not in args
-                and "--skip-git-repo-check" not in CODEX_FLAGS
-            ):
-                args.append("--skip-git-repo-check")
-    except Exception:
-        pass
-    env = os.environ.copy()
-    proc = await asyncio.create_subprocess_exec(
-        CODEX_BIN,
-        *args,
-        cwd=str(workspace),
-        stdout=asyncio.subprocess.PIPE,
-        stderr=asyncio.subprocess.PIPE,
-        env=env,
-    )
+    attempts, base_delay, max_delay = _adapter_retry_config()
+    delay = base_delay
+    attempt = 0
+    req_id = request_id or str(uuid.uuid4())
+    while attempt < attempts:
+        attempt += 1
+        args = _build_args(
+            message,
+            thread_id,
+            model=model,
+            approval_policy=approval_policy,
+            sandbox_mode=sandbox_mode,
+            profile=profile,
+            include_plan_tool=include_plan_tool,
+            full_auto=full_auto,
+            danger_bypass=danger_bypass,
+            config=config,
+            images=images,
+        )
+        _log_adapter(
+            {
+                "stage": "request",
+                "workspace": str(workspace),
+                "thread_id": thread_id,
+                "message": message,
+                "args": args,
+            }
+        )
+        try:
+            if not (workspace / ".git").exists():
+                if (
+                    "--skip-git-repo-check" not in args
+                    and "--skip-git-repo-check" not in CODEX_FLAGS
+                ):
+                    args.append("--skip-git-repo-check")
+        except Exception:
+            pass
+        env = os.environ.copy()
+        proc = await asyncio.create_subprocess_exec(
+            CODEX_BIN,
+            *args,
+            cwd=str(workspace),
+            stdout=asyncio.subprocess.PIPE,
+            stderr=asyncio.subprocess.PIPE,
+            env=env,
+        )
 
-    state: Dict = {"thread_id": thread_id, "last_agent": ""}
-    if thread_id:
-        RUNNING[str(thread_id)] = proc
+        state: Dict = {"thread_id": thread_id, "last_agent": ""}
+        RUNNING[str(req_id)] = proc
+        if thread_id:
+            RUNNING[str(thread_id)] = proc
 
-    async def consume_stderr():
-        assert proc.stderr
-        async for line in proc.stderr:
-            text = line.decode().rstrip()
-            if text:
-                yield json.dumps({"type": "error", "text": text}).encode() + b"\n"
+        produced_any = False
+        retry_reason: Optional[str] = None
 
-    async def generate():
         assert proc.stdout
-        # Stream stdout JSONL
         async for raw in proc.stdout:
             line = raw.decode().rstrip("\n")
             if not line:
@@ -352,6 +412,13 @@ async def _run_codex(
             evt = _event_from_json_line(line)
             mapped = _map_event(evt or {}, state) if evt else None
             if mapped:
+                if (
+                    mapped.get("type") == "error"
+                    and not produced_any
+                    and _is_retryable_local_error(str(mapped.get("text")))
+                ):
+                    retry_reason = str(mapped.get("text")) or "codex connection failed"
+                    break
                 _log_adapter({"stage": "event", "event": mapped})
                 payload = "data: " + json.dumps(mapped, separators=(",", ":")) + "\n\n"
                 yield payload.encode()
@@ -360,16 +427,49 @@ async def _run_codex(
                     if tid:
                         state["thread_id"] = tid
                         RUNNING[str(tid)] = proc
+                if mapped.get("type") not in {"log"} or mapped.get("text"):
+                    produced_any = True
             else:
                 if DEBUG_RAW:
                     payload = {"type": "log", "text": line}
                     yield (
                         "data: " + json.dumps(payload, separators=(",", ":")) + "\n\n"
                     ).encode()
+                    produced_any = True
                 else:
                     print("[codex-local raw]", line)
 
-        # Drain stderr at end (best-effort)
+        if retry_reason:
+            if state.get("thread_id"):
+                RUNNING.pop(str(state.get("thread_id")), None)
+            RUNNING.pop(str(req_id), None)
+            with contextlib.suppress(ProcessLookupError):
+                proc.kill()
+            await proc.wait()
+            if attempt >= attempts:
+                err_payload = {
+                    "type": "error",
+                    "text": retry_reason,
+                }
+                yield (
+                    "data: " + json.dumps(err_payload, separators=(",", ":")) + "\n\n"
+                ).encode()
+                break
+            log_payload = {
+                "type": "log",
+                "text": (
+                    f"{retry_reason}; retrying in {delay:.1f}s "
+                    f"({attempt}/{attempts})"
+                ),
+            }
+            yield (
+                "data: " + json.dumps(log_payload, separators=(",", ":")) + "\n\n"
+            ).encode()
+            await asyncio.sleep(delay)
+            delay = min(delay * 2, max_delay)
+            continue
+
+        # Drain stderr best-effort
         assert proc.stderr
         async for raw in proc.stderr:
             text = raw.decode().rstrip()
@@ -385,17 +485,16 @@ async def _run_codex(
 
         code = await proc.wait()
         tid = state.get("thread_id")
-        if tid and RUNNING.get(str(tid)) is proc:
+        if tid:
             RUNNING.pop(str(tid), None)
+        RUNNING.pop(str(req_id), None)
         payload = {
             "type": "done",
             "threadId": state.get("thread_id"),
             "exitCode": code,
         }
         yield ("data: " + json.dumps(payload, separators=(",", ":")) + "\n\n").encode()
-
-    async for chunk in generate():
-        yield chunk
+        break
 
 
 @app.get("/health")
@@ -409,50 +508,30 @@ async def codex_version():
 
 
 @app.post("/codex-local/stream")
-async def codex_local_stream(body: Dict):
-    message = (body or {}).get("message")
-    if not message or not isinstance(message, str):
-        raise HTTPException(status_code=422, detail="message required")
-    workspace = _sanitize_workspace((body or {}).get("workspace"))
-    thread_id = (body or {}).get("threadId") or None
-    model = (body or {}).get("model") or None
-    approval = (body or {}).get("approvalPolicy") or None
-    sandbox = (body or {}).get("sandboxMode") or None
-    profile = (body or {}).get("profile") or None
-    include_plan_tool = (
-        bool((body or {}).get("includePlanTool"))
-        if "includePlanTool" in (body or {})
-        else None
-    )
-    full_auto = (
-        bool((body or {}).get("fullAuto")) if "fullAuto" in (body or {}) else None
-    )
-    danger_bypass = (
-        bool((body or {}).get("dangerBypass"))
-        if "dangerBypass" in (body or {})
-        else None
-    )
-    config = (body or {}).get("config") or None
+async def codex_local_stream(body: StreamRequest):
+    config = body.configList or body.config
     if config is not None and not isinstance(config, list):
-        raise HTTPException(status_code=422, detail="config must be a list of k=v")
-    images = (body or {}).get("images") or None
+        config = [str(config)]
+    images = body.images
     if images is not None:
         if not isinstance(images, list) or not all(isinstance(x, str) for x in images):
             raise HTTPException(
                 status_code=422, detail="images must be a list of paths"
             )
+    workspace = _sanitize_workspace(body.workspace)
     return StreamingResponse(
         _run_codex(
-            message,
+            body.message,
             workspace,
-            thread_id,
-            model=model,
-            approval_policy=approval,
-            sandbox_mode=sandbox,
-            profile=profile,
-            include_plan_tool=include_plan_tool,
-            full_auto=full_auto,
-            danger_bypass=danger_bypass,
+            body.threadId,
+            request_id=body.requestId,
+            model=body.model,
+            approval_policy=body.approvalPolicy,
+            sandbox_mode=body.sandboxMode,
+            profile=body.profile,
+            include_plan_tool=body.includePlanTool,
+            full_auto=body.fullAuto,
+            danger_bypass=body.dangerBypass,
             config=config,
             images=images,
         ),
@@ -462,49 +541,29 @@ async def codex_local_stream(body: Dict):
 
 
 @app.post("/codex-local/run")
-async def codex_local_run(body: Dict):
-    message = (body or {}).get("message")
-    if not message or not isinstance(message, str):
-        raise HTTPException(status_code=422, detail="message required")
-    workspace = _sanitize_workspace((body or {}).get("workspace"))
-    thread_id = (body or {}).get("threadId") or None
-    model = (body or {}).get("model") or None
-    approval = (body or {}).get("approvalPolicy") or None
-    sandbox = (body or {}).get("sandboxMode") or None
-    profile = (body or {}).get("profile") or None
-    include_plan_tool = (
-        bool((body or {}).get("includePlanTool"))
-        if "includePlanTool" in (body or {})
-        else None
-    )
-    full_auto = (
-        bool((body or {}).get("fullAuto")) if "fullAuto" in (body or {}) else None
-    )
-    danger_bypass = (
-        bool((body or {}).get("dangerBypass"))
-        if "dangerBypass" in (body or {})
-        else None
-    )
-    config = (body or {}).get("config") or None
+async def codex_local_run(body: StreamRequest):
+    config = body.configList or body.config
     if config is not None and not isinstance(config, list):
-        raise HTTPException(status_code=422, detail="config must be a list of k=v")
-    images = (body or {}).get("images") or None
+        config = [str(config)]
+    images = body.images
     if images is not None:
         if not isinstance(images, list) or not all(isinstance(x, str) for x in images):
             raise HTTPException(
                 status_code=422, detail="images must be a list of paths"
             )
 
+    workspace = _sanitize_workspace(body.workspace)
+    thread_id = body.threadId
     args = _build_args(
-        message,
+        body.message,
         thread_id,
-        model=model,
-        approval_policy=approval,
-        sandbox_mode=sandbox,
-        profile=profile,
-        include_plan_tool=include_plan_tool,
-        full_auto=full_auto,
-        danger_bypass=danger_bypass,
+        model=body.model,
+        approval_policy=body.approvalPolicy,
+        sandbox_mode=body.sandboxMode,
+        profile=body.profile,
+        include_plan_tool=body.includePlanTool,
+        full_auto=body.fullAuto,
+        danger_bypass=body.dangerBypass,
         config=config,
         images=images,
     )
@@ -562,20 +621,26 @@ async def codex_local_run(body: Dict):
 @app.post("/codex-local/cancel")
 async def codex_local_cancel(body: Dict):
     thread_id = (body or {}).get("threadId")
-    if not thread_id or not isinstance(thread_id, str):
-        raise HTTPException(status_code=422, detail="threadId required")
-    proc = RUNNING.get(thread_id)
+    request_id = (body or {}).get("requestId")
+    key = None
+    if isinstance(thread_id, str) and thread_id.strip():
+        key = thread_id.strip()
+    elif isinstance(request_id, str) and request_id.strip():
+        key = request_id.strip()
+    if not key:
+        raise HTTPException(status_code=422, detail="threadId or requestId required")
+    proc = RUNNING.get(key)
     if not proc:
         return {"cancelled": False, "reason": "not found"}
     try:
         proc.terminate()
         await asyncio.wait_for(proc.wait(), timeout=1)
-        RUNNING.pop(thread_id, None)
+        RUNNING.pop(key, None)
         return {"cancelled": True}
     except Exception:
         with contextlib.suppress(Exception):
             proc.kill()
-        RUNNING.pop(thread_id, None)
+        RUNNING.pop(key, None)
         return {"cancelled": False, "reason": "kill sent"}
 
 

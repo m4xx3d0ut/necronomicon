@@ -73,7 +73,9 @@ class CodexClient:
                     except json.JSONDecodeError:
                         yield {"type": "log", "text": raw}
 
-    async def cancel_thread(self, thread_id: str | None = None) -> None:
+    async def cancel_thread(
+        self, thread_id: str | None = None, request_id: str | None = None
+    ) -> None:
         if not thread_id:
             return
         with contextlib.suppress(Exception):
@@ -109,6 +111,7 @@ class CodexLocalClient:
         danger_bypass: bool | None = None,
         config: list[str] | None = None,
         images: list[str] | None = None,
+        request_id: str | None = None,
     ) -> AsyncIterator[dict]:
         payload: dict[str, object] = {"message": message}
         if thread_id:
@@ -134,6 +137,8 @@ class CodexLocalClient:
             payload["config"] = config
         if images:
             payload["images"] = images
+        if request_id:
+            payload["requestId"] = request_id
         async with self._client.stream(
             "POST", "/codex-local/stream", json=payload
         ) as resp:
@@ -156,11 +161,18 @@ class CodexLocalClient:
                 except json.JSONDecodeError:
                     yield {"type": "log", "text": raw}
 
-    async def cancel_thread(self, thread_id: str | None = None) -> None:
-        if not thread_id:
+    async def cancel_thread(
+        self, thread_id: str | None = None, request_id: str | None = None
+    ) -> None:
+        if not thread_id and not request_id:
             return
+        payload = {}
+        if thread_id:
+            payload["threadId"] = thread_id
+        if request_id:
+            payload["requestId"] = request_id
         with contextlib.suppress(Exception):
-            await self._client.post("/codex-local/cancel", json={"threadId": thread_id})
+            await self._client.post("/codex-local/cancel", json=payload)
 
 
 class CodexClientType:
@@ -181,6 +193,7 @@ class CodexClientType:
         danger_bypass: bool | None = None,
         config: list[str] | None = None,
         images: list[str] | None = None,
+        request_id: str | None = None,
     ) -> AsyncIterator[dict]:  # pragma: no cover - interface
         raise NotImplementedError
 

@@ -49,10 +49,22 @@
         <input type="hidden" name="path" value="" data-run-spec-path />
         <label class="btn" style="margin:0;">
           Choose file
-          <input type="file" name="file" accept=".md,text/markdown" style="display:none;" />
+          <input
+            type="file"
+            name="file"
+            accept=".md,text/markdown"
+            style="display:none;"
+            data-run-spec-file
+            hx-post="/ui/upload/{{ room }}?preview=1"
+            hx-trigger="change"
+            hx-target="#tasks-{{ room }}-inner"
+            hx-include="[data-run-spec-form][data-room='{{ room }}']"
+            hx-encoding="multipart/form-data"
+            hx-swap="innerHTML"
+          />
         </label>
         <span class="run-spec-selection" data-run-spec-label style="font-size:12px; color:#9aa0a6;">No file selected</span>
-        <button class="btn" type="submit">Run Spec</button>
+        <button class="btn" type="button" data-run-spec-start>Run Spec</button>
       </form>
     </div>
   </details>
@@ -76,6 +88,10 @@
         <div class="cwd-hint">No working directory set — defaulting to repo root.</div>
       {% endif %}
     </div>
+  </details>
+  <details class="collapsible" id="prompts-{{ room }}">
+    <summary>Prompts</summary>
+    <div id="prompts-{{ room }}-inner" hx-get="/ui/prompts/{{ room }}" hx-trigger="revealed" hx-target="this" hx-swap="outerHTML"></div>
   </details>
   {% endif %}
   <div class="messages-shell">

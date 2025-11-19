@@ -187,8 +187,9 @@ def _pm_workspace_path() -> Path | None:
 def ensure_dev_agents_for_paths(paths: list[str | Path]) -> int:
     """Seed DEV agents for the given filesystem paths if missing.
 
-    Each path is mounted into the PM workspace (so DEV runs stay under CODEX_HOME),
-    then a DEV agent is created pointing at that mounted path. Existing agents with
+    Each path is mounted into the PM workspace (so PM context stays under
+    CODEX_HOME), then a DEV agent is created pointing at the *real* repo path.
+    Existing agents with
     the same path are left untouched.
     Returns the number of agents created.
     """
@@ -212,8 +213,8 @@ def ensure_dev_agents_for_paths(paths: list[str | Path]) -> int:
             if not repo_root.exists() or not repo_root.is_dir():
                 continue
             alias = slugify_workspace_name(repo_root.name or "repo")
-            mount_path = link_repo_into_workspace(pm_ws, repo_root, alias)
-            normalized = str(mount_path.expanduser().resolve())
+            link_repo_into_workspace(pm_ws, repo_root, alias)
+            normalized = str(repo_root)
             if normalized in existing:
                 continue
             # Create a dev agent with label derived from folder name

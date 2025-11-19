@@ -8,11 +8,12 @@ import mimetypes
 import os
 import re
 import shlex
+import uuid
 from asyncio.subprocess import PIPE
 from contextlib import asynccontextmanager, suppress
 from datetime import UTC, datetime
 from pathlib import Path
-from typing import Any, AsyncIterator, Iterable, Tuple
+from typing import Any, AsyncIterator, Dict, Iterable, Optional, Tuple
 
 import httpx
 from starlette.applications import Starlette
@@ -264,6 +265,33 @@ SSE_HEADERS = {
 _CODEX_LOGIN_LOCK = asyncio.Lock()
 _FANOUT_RE = re.compile(r"^([A-Z0-9_-]+):\s+(.*)$")
 _CANCEL_FLAGS: dict[str, asyncio.Event] = {}
+_ACTIVE_STREAMS: Dict[str, Dict[str, str]] = {}
+
+
+def _track_active_stream(
+    room: str, *, request_id: str | None = None, thread_id: str | None = None
+) -> None:
+    if not request_id and not thread_id:
+        return
+    state = _ACTIVE_STREAMS.get(room)
+    if state is None:
+        state = {}
+        _ACTIVE_STREAMS[room] = state
+    if request_id:
+        state["request_id"] = request_id
+    if thread_id:
+        state["thread_id"] = thread_id
+
+
+def _active_stream_ids(room: str) -> tuple[Optional[str], Optional[str]]:
+    state = _ACTIVE_STREAMS.get(room)
+    if not state:
+        return None, None
+    return state.get("thread_id"), state.get("request_id")
+
+
+def _clear_active_stream(room: str) -> None:
+    _ACTIVE_STREAMS.pop(room, None)
 
 
 def _cancel_event_for(room: str) -> asyncio.Event:
@@ -283,11 +311,19 @@ async def _cancel_stream_for_room(room: str) -> None:
     use_codex_api = provider == "codex-api"
     thread_key = "codex_thread_id" if use_codex_api else "codex_local_thread_id"
     thread_id = _get_setting(room, thread_key)
-    if not thread_id:
+    request_id = None
+    if not use_codex_api:
+        request_id = _get_setting(room, "codex_local_request_id") or None
+    active_thread, active_request = _active_stream_ids(room)
+    if not thread_id and active_thread:
+        thread_id = active_thread
+    if not request_id and active_request:
+        request_id = active_request
+    if not thread_id and not request_id:
         return
     try:
         client = get_codex_client() if use_codex_api else get_codex_local_client()
-        await client.cancel_thread(thread_id)
+        await client.cancel_thread(thread_id, request_id=request_id)
     except Exception:
         pass
 
@@ -312,6 +348,57 @@ def _default_codex_network_access() -> bool:
     if raw is None:
         return False
     return raw.strip().lower() in {"1", "true", "on", "yes"}
+
+
+def _codex_retry_config() -> tuple[int, float, float]:
+    try:
+        attempts = max(1, int(os.getenv("CODEX_STREAM_MAX_RETRIES", "3")))
+    except Exception:
+        attempts = 3
+    try:
+        base_delay = max(0.1, float(os.getenv("CODEX_STREAM_RETRY_BASE_DELAY", "1")))
+    except Exception:
+        base_delay = 1.0
+    try:
+        max_delay = max(
+            base_delay, float(os.getenv("CODEX_STREAM_RETRY_MAX_DELAY", "8"))
+        )
+    except Exception:
+        max_delay = max(2.0, base_delay)
+    return attempts, base_delay, max_delay
+
+
+_RETRYABLE_CODEX_ERRORS = (
+    "all connection attempts failed",
+    "failed to send tool call event",
+    "sending into a closed channel",
+    "connection refused",
+    "connect timed out",
+)
+
+
+def _is_retryable_codex_error(text: str | None) -> bool:
+    if not text:
+        return False
+    low = text.strip().lower()
+    return any(token in low for token in _RETRYABLE_CODEX_ERRORS)
+
+
+def _describe_httpx_error(exc: Exception) -> str:
+    if isinstance(exc, httpx.HTTPStatusError):
+        detail = None
+        try:
+            data = exc.response.json()
+            if isinstance(data, dict):
+                detail = data.get("error") or data.get("detail")
+        except Exception:
+            detail = None
+        if not detail:
+            detail = (exc.response.text or "").strip()
+        return detail or f"codex adapter HTTP {exc.response.status_code}"
+    if isinstance(exc, httpx.RequestError):
+        return f"codex adapter request failed: {exc}"
+    return f"codex error: {exc}"
 
 
 def _auto_close_done_enabled() -> bool:
@@ -966,7 +1053,6 @@ async def _mirror_turn_to_pm(
     marks the task (if provided) and invokes on_done callback.
     """
     from .db import last_message as _last_msg
-    from .db import set_task_output as _set_out
     from .db import set_task_status as _set_status
 
     prefix = f"[{label}] " if label else ""
@@ -982,7 +1068,7 @@ async def _mirror_turn_to_pm(
                     if et == "agent_message":
                         last_agent_text = text
                     await _publish_event("pm", {"type": et, "text": f"{prefix}{text}"})
-                # If the agent message already contains a done token, synthesize a done event
+                # If the agent message already contains a done token, synthesize a done
                 if et == "agent_message" and isinstance(text, str):
                     low = text.lower()
                     if "[task:" in low and "done" in low:
@@ -1831,6 +1917,21 @@ async def _enqueue_message(
     from .db import get_setting as _get_setting
 
     pname = _normalize_provider(_get_setting(room, "provider"))
+    pm_blocked = _get_setting(room, "pm_block_agent")
+    if room == "pm" and role in {"user", "you"} and pm_blocked == "1":
+        from .db import set_setting as _set_setting
+
+        _set_setting(room, "pm_block_agent", "0")
+        pm_blocked = "0"
+    if room == "pm" and role == "pm-agent" and pm_blocked == "1":
+        await _publish_event(
+            room,
+            {
+                "type": "log",
+                "text": "pm generation suppressed (cancel all active)",
+            },
+        )
+        return
     cleaned = message.strip()
     sys_prompt, user_prefix = _prompts_for_room(room)
     use_codex_api = pname == "codex-api"
@@ -1895,122 +1996,201 @@ async def _enqueue_message(
             return
 
         thread_key = "codex_thread_id" if use_codex_api else "codex_local_thread_id"
+        request_key = "codex_local_request_id" if use_codex_local else None
         thread_id = _get_setting(room, thread_key)
+        if thread_id:
+            _track_active_stream(room, thread_id=thread_id)
 
         async def _run_codex() -> None:
             nonlocal thread_id
+            attempts, base_delay, max_delay = _codex_retry_config()
+            delay = base_delay
+            # Collect image attachments from the message context (UI/FILES)
+            images_list: list[str] | None = None
             try:
-                # Collect image attachments from the message context (UI/FILES)
-                images_list: list[str] | None = None
-                try:
-                    if context and isinstance(context, dict):
-                        imgs = context.get("images")
-                        if isinstance(imgs, list):
-                            images_list = [
-                                str(it.get("path")).strip()
-                                for it in imgs
-                                if isinstance(it, dict) and str(it.get("path")).strip()
-                            ] or None
-                except Exception:
-                    images_list = None
-                cancel_ev = _cancel_event_for(room)
-                cancel_ev.clear()
-                if role == "pm-agent":
-                    patched_message = _apply_prompts(
-                        sys_prompt, user_prefix, codex_prompt
-                    )
-                else:
-                    patched_message = codex_prompt
-                async for evt in client.stream_chat(
-                    room=room,
-                    message=patched_message,
-                    thread_id=thread_id,
-                    workspace=agent_path,
-                    sandbox_mode=codex_sandbox,
-                    approval_policy=codex_approval,
-                    model=codex_model,
-                    network_access_enabled=codex_network,
-                    profile=codex_profile,
-                    include_plan_tool=codex_include_plan_tool,
-                    full_auto=codex_full_auto,
-                    danger_bypass=codex_danger_bypass,
-                    config=codex_config,
-                    images=images_list,
-                ):
+                if context and isinstance(context, dict):
+                    imgs = context.get("images")
+                    if isinstance(imgs, list):
+                        images_list = [
+                            str(it.get("path")).strip()
+                            for it in imgs
+                            if isinstance(it, dict) and str(it.get("path")).strip()
+                        ] or None
+            except Exception:
+                images_list = None
+            cancel_ev = _cancel_event_for(room)
+
+            if role == "pm-agent":
+                patched_message = _apply_prompts(sys_prompt, user_prefix, codex_prompt)
+            else:
+                patched_message = codex_prompt
+
+            attempt = 0
+            request_id = None
+            if request_key:
+                request_id = str(uuid.uuid4())
+                _set_setting(room, request_key, request_id)
+                _track_active_stream(room, request_id=request_id, thread_id=thread_id)
+            else:
+                _track_active_stream(room, thread_id=thread_id)
+            try:
+                while attempt < attempts:
+                    attempt += 1
+                    cancel_ev.clear()
+                    had_useful_event = False
+                    retry_reason: str | None = None
+                    try:
+                        async for evt in client.stream_chat(
+                            room=room,
+                            message=patched_message,
+                            thread_id=thread_id,
+                            workspace=agent_path,
+                            sandbox_mode=codex_sandbox,
+                            approval_policy=codex_approval,
+                            model=codex_model,
+                            network_access_enabled=codex_network,
+                            profile=codex_profile,
+                            include_plan_tool=codex_include_plan_tool,
+                            full_auto=codex_full_auto,
+                            danger_bypass=codex_danger_bypass,
+                            config=codex_config,
+                            images=images_list,
+                            request_id=request_id,
+                        ):
+                            if cancel_ev.is_set():
+                                break
+                            etype = evt.get("type")
+                            if etype == "thread":
+                                had_useful_event = True
+                                new_thread = evt.get("threadId")
+                                if new_thread and new_thread != thread_id:
+                                    thread_id = new_thread
+                                    _set_setting(room, thread_key, new_thread)
+                                    _track_active_stream(room, thread_id=new_thread)
+                            elif etype == "token":
+                                had_useful_event = True
+                                await _publish_event(
+                                    room, {"type": "token", "text": evt.get("text", "")}
+                                )
+                            elif etype == "reasoning":
+                                had_useful_event = True
+                                await _publish_event(
+                                    room,
+                                    {
+                                        "type": "reasoning",
+                                        "text": evt.get("text", ""),
+                                        "itemId": evt.get("itemId"),
+                                        "status": evt.get("status"),
+                                    },
+                                )
+                            elif etype == "agent_message":
+                                had_useful_event = True
+                                await _publish_event(
+                                    room,
+                                    {
+                                        "type": "agent_message",
+                                        "text": evt.get("text", ""),
+                                        "itemId": evt.get("itemId"),
+                                        "status": evt.get("status"),
+                                    },
+                                )
+                            elif etype == "command_execution":
+                                had_useful_event = True
+                                await _publish_event(
+                                    room,
+                                    {
+                                        "type": "command_execution",
+                                        "command": evt.get("command"),
+                                        "output": evt.get("output"),
+                                        "status": evt.get("status"),
+                                        "itemId": evt.get("itemId"),
+                                    },
+                                )
+                            elif etype == "log":
+                                await _publish_event(
+                                    room, {"type": "log", "text": evt.get("text", "")}
+                                )
+                            elif etype == "error":
+                                err_text = str(evt.get("text") or "codex error")
+                                if not had_useful_event and _is_retryable_codex_error(
+                                    err_text
+                                ):
+                                    retry_reason = err_text
+                                    break
+                                await _publish_event(
+                                    room,
+                                    {"type": "error", "text": err_text},
+                                )
+                            elif etype == "usage":
+                                usage = evt.get("usage")
+                                logger.info("%s usage: %s", room, usage)
+                            elif etype == "done":
+                                had_useful_event = True
+                                await _publish_event(room, {"type": "done"})
+                        if cancel_ev.is_set():
+                            break
+                        if (
+                            retry_reason
+                            and attempt < attempts
+                            and not cancel_ev.is_set()
+                        ):
+                            await _publish_event(
+                                room,
+                                {
+                                    "type": "log",
+                                    "text": (
+                                        "codex connection error; "
+                                        f"retrying in {delay:.1f}s "
+                                        f"({attempt}/{attempts})"
+                                    ),
+                                },
+                            )
+                            await asyncio.sleep(delay)
+                            delay = min(delay * 2, max_delay)
+                            continue
+                        if retry_reason:
+                            await _publish_event(
+                                room,
+                                {
+                                    "type": "error",
+                                    "text": retry_reason,
+                                },
+                            )
+                        break
+                    except (httpx.RequestError, httpx.HTTPStatusError) as exc:
+                        err_text = _describe_httpx_error(exc)
+                        if attempt >= attempts or cancel_ev.is_set():
+                            await _publish_event(
+                                room, {"type": "error", "text": err_text}
+                            )
+                            break
+                        await _publish_event(
+                            room,
+                            {
+                                "type": "log",
+                                "text": (
+                                    f"codex connection error; retrying in {delay:.1f}s "
+                                    f"({attempt}/{attempts})"
+                                ),
+                            },
+                        )
+                        await asyncio.sleep(delay)
+                        delay = min(delay * 2, max_delay)
+                        continue
+                    except Exception as e:  # pragma: no cover
+                        await _publish_event(
+                            room,
+                            {"type": "error", "text": f"codex: {e}"},
+                        )
+                        break
+                    else:
+                        break
                     if cancel_ev.is_set():
                         break
-                    etype = evt.get("type")
-                    if etype == "thread":
-                        new_thread = evt.get("threadId")
-                        if new_thread and new_thread != thread_id:
-                            thread_id = new_thread
-                            _set_setting(room, thread_key, new_thread)
-                    elif etype == "token":
-                        await _publish_event(
-                            room, {"type": "token", "text": evt.get("text", "")}
-                        )
-                    elif etype == "reasoning":
-                        await _publish_event(
-                            room,
-                            {
-                                "type": "reasoning",
-                                "text": evt.get("text", ""),
-                                "itemId": evt.get("itemId"),
-                                "status": evt.get("status"),
-                            },
-                        )
-                    elif etype == "agent_message":
-                        await _publish_event(
-                            room,
-                            {
-                                "type": "agent_message",
-                                "text": evt.get("text", ""),
-                                "itemId": evt.get("itemId"),
-                                "status": evt.get("status"),
-                            },
-                        )
-                    elif etype == "command_execution":
-                        await _publish_event(
-                            room,
-                            {
-                                "type": "command_execution",
-                                "command": evt.get("command"),
-                                "output": evt.get("output"),
-                                "status": evt.get("status"),
-                                "itemId": evt.get("itemId"),
-                            },
-                        )
-                    elif etype == "log":
-                        await _publish_event(
-                            room, {"type": "log", "text": evt.get("text", "")}
-                        )
-                    elif etype == "error":
-                        await _publish_event(
-                            room,
-                            {"type": "error", "text": evt.get("text", "codex error")},
-                        )
-                    elif etype == "usage":
-                        usage = evt.get("usage")
-                        logger.info("%s usage: %s", room, usage)
-                    elif etype == "done":
-                        await _publish_event(room, {"type": "done"})
-            except httpx.HTTPStatusError as exc:  # pragma: no cover
-                detail = None
-                try:
-                    data = exc.response.json()
-                    if isinstance(data, dict):
-                        detail = data.get("error") or data.get("detail")
-                except Exception:
-                    detail = None
-                if not detail:
-                    detail = exc.response.text.strip()
-                msg = detail or f"codex adapter HTTP {exc.response.status_code}"
-                await _publish_event(room, {"type": "error", "text": msg})
-            except Exception as e:  # pragma: no cover
-                await _publish_event(
-                    room,
-                    {"type": "error", "text": f"codex: {e}"},
-                )
+            finally:
+                if request_key:
+                    _set_setting(room, request_key, "")
+                _clear_active_stream(room)
 
         asyncio.create_task(_run_codex())
     else:
@@ -2763,10 +2943,16 @@ app.add_route("/preview", preview_stream, methods=["GET"])
 
 
 async def ui_upload(request: Request) -> HTMLResponse:
-    _ = request.path_params.get("room", "pm")
+    room = request.path_params.get("room", "pm")
     form = await request.form()
     file = form.get("file")
     selected_path = (form.get("path") or "").strip()
+    preview_only = (request.query_params.get("preview") or "0").lower() in {
+        "1",
+        "true",
+        "yes",
+        "on",
+    }
     text = ""
     if file:
         data = await file.read()  # type: ignore[attr-defined]
@@ -2790,22 +2976,62 @@ async def ui_upload(request: Request) -> HTMLResponse:
     from .pm_orchestrator import start_from_markdown as _start
     from .run_spec_parser import RunSpecError
 
+    if preview_only:
+        from .db import clear_tasks as _clear_tasks
+
+        _clear_tasks(room)
+
     created_agents: list[dict[str, str]] = []
     try:
-        created_agents = await _start("pm", str(path), text)
+        created_agents = await _start(room, str(path), text, activate=not preview_only)
     except RunSpecError as exc:
-        await _publish_event("pm", {"type": "error", "text": str(exc)})
+        await _publish_event(room, {"type": "error", "text": str(exc)})
         return HTMLResponse(str(exc), status_code=400)
-    # dispatch first task automatically
-    await pm_dispatch_ready(_enqueue_message, "pm", on_dispatch=_on_task_dispatch)
-    await _publish_event(
-        "pm", {"type": "log", "text": f"orchestrator: started from {name}"}
-    )
-    # Return tasks partial
-    resp = await ui_tasks(request)
+    triggers: dict[str, object] = {}
     if created_agents:
-        trigger_payload = {"source": "run_spec", "created": created_agents}
-        resp.headers["HX-Trigger"] = json.dumps({"agents-refresh": trigger_payload})
+        triggers["agents-refresh"] = {"source": "run_spec", "created": created_agents}
+    if preview_only:
+        await _publish_event(
+            room,
+            {
+                "type": "log",
+                "text": f"orchestrator: loaded {name} for review",
+            },
+        )
+        resp = await ui_tasks(request)
+        triggers["run-spec-previewed"] = {"room": room}
+        if triggers:
+            resp.headers["HX-Trigger"] = json.dumps(triggers)
+        return resp
+    # dispatch first task automatically
+    await pm_dispatch_ready(_enqueue_message, room, on_dispatch=_on_task_dispatch)
+    await _publish_event(
+        room, {"type": "log", "text": f"orchestrator: started from {name}"}
+    )
+    resp = await ui_tasks(request)
+    triggers["run-spec-started"] = {"room": room}
+    if triggers:
+        resp.headers["HX-Trigger"] = json.dumps(triggers)
+    return resp
+
+
+async def ui_run_spec_start(request: Request) -> HTMLResponse:
+    room = request.path_params.get("room", "pm")
+    from .db import pending_count as _pending
+    from .db import set_setting as _set_setting
+
+    if _pending(room) <= 0:
+        return HTMLResponse(
+            "No pending tasks. Upload a Run Spec first.", status_code=400
+        )
+    _set_setting("pm", "pm_block_agent", "0")
+    await pm_dispatch_ready(_enqueue_message, room, on_dispatch=_on_task_dispatch)
+    await _publish_event(
+        room,
+        {"type": "log", "text": "orchestrator: manually started Run Spec"},
+    )
+    resp = await ui_tasks(request)
+    resp.headers["HX-Trigger"] = json.dumps({"run-spec-started": {"room": room}})
     return resp
 
 
@@ -2827,6 +3053,21 @@ async def ui_tasks(request: Request) -> HTMLResponse:
         "tasks.html",
         {"tasks": tasks, "room": room, "total": total, "done": done},
     )
+
+
+async def ui_task_dispatch_one(request: Request) -> HTMLResponse:
+    room = request.path_params.get("room", "pm")
+    form = await request.form()
+    try:
+        task_id = int(form.get("task_id", "0"))
+    except Exception:
+        task_id = 0
+    if task_id <= 0:
+        return HTMLResponse("", status_code=400)
+    from .pm_orchestrator import dispatch_task_by_id as _dispatch_task
+
+    await _dispatch_task(_enqueue_message, room, task_id, on_dispatch=_on_task_dispatch)
+    return await ui_tasks(request)
 
 
 async def ui_prompts_get(request: Request) -> HTMLResponse:
@@ -2994,7 +3235,9 @@ async def ui_set_provider(request: Request) -> HTMLResponse:
 
 app.add_route("/ui/provider/{room}", ui_set_provider, methods=["POST"])
 app.add_route("/ui/upload/{room}", ui_upload, methods=["POST"])
+app.add_route("/ui/run_spec/start/{room}", ui_run_spec_start, methods=["POST"])
 app.add_route("/ui/tasks/{room}", ui_tasks, methods=["GET"])
+app.add_route("/ui/task/dispatch_one/{room}", ui_task_dispatch_one, methods=["POST"])
 app.add_route("/ui/prompts/{room}", ui_prompts_get, methods=["GET"])
 app.add_route("/ui/prompts/{room}", ui_prompts_save, methods=["POST"])
 app.add_route("/ui/stop/{room}", ui_stop, methods=["POST"])
@@ -3024,24 +3267,34 @@ async def ui_task_cancel_all(request: Request) -> HTMLResponse:
     from .db import set_setting as _set_setting
     from .db import set_task_status as _set_status
 
-    tasks = _list("pm")
-    active_rooms = {
-        (t["target_room"] or "dev")
-        for t in tasks
-        if t["status"] == "in_progress" and (t["target_room"] or "dev") != "pm"
+    tasks = [dict(t) for t in _list("pm")]
+    # Cancel streams for all rooms involved in this run (including pm), not just
+    # the ones currently marked in_progress. This avoids dangling dev/pm turns
+    # that keep codex-local threads alive after UI "Cancel all".
+    involved_rooms = {
+        (t.get("target_room") or "dev") for t in tasks if t.get("target_room")
     }
-    if active_rooms:
-        await asyncio.gather(
-            *(_cancel_stream_for_room(r) for r in sorted(active_rooms))
-        )
+    involved_rooms.add("pm")
+    ordered_rooms = sorted(involved_rooms)
+    await asyncio.gather(*(_cancel_stream_for_room(r) for r in ordered_rooms))
     for t in tasks:
         if t["status"] != "done":
             _set_status(t["id"], "failed")
     _set_setting("pm", "pm_active", "0")
+    _set_setting("pm", "pm_block_agent", "1")
     _set_setting("pm", "pm_active_task", "")
     await _publish_event(
         "pm", {"type": "log", "text": "orchestrator: cancelled all tasks"}
     )
+    cancel_text = "orchestrator: cancel requested"
+    pm_stop_text = "stop requested (cancel all)"
+    for room in ordered_rooms:
+        if room != "pm":
+            await _publish_event(room, {"type": "log", "text": cancel_text})
+            await _publish_event(room, {"type": "done"})
+        else:
+            await _publish_event("pm", {"type": "log", "text": pm_stop_text})
+            await _publish_event("pm", {"type": "done"})
     return HTMLResponse("", status_code=204)
 
 
@@ -3055,6 +3308,7 @@ async def ui_task_resume(request: Request) -> HTMLResponse:
         if t["status"] in {"failed", "in_progress"}:
             _set_status(t["id"], "retry")
     _set_setting("pm", "pm_active", "1")
+    _set_setting("pm", "pm_block_agent", "0")
     _set_setting("pm", "pm_active_task", "")
     await pm_dispatch_ready(_enqueue_message, "pm", on_dispatch=_on_task_dispatch)
     await _publish_event("pm", {"type": "log", "text": "orchestrator: resumed"})

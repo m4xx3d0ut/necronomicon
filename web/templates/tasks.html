@@ -52,6 +52,12 @@
           </details>
           {% endif %}
           <div style="display:flex; gap:6px;">
+            {% if t['status'] in ['todo','retry'] %}
+            <form hx-post="/ui/task/dispatch_one/{{ room }}" hx-target="#tasks-{{ room }}-inner" hx-swap="innerHTML">
+              <input type="hidden" name="task_id" value="{{ t['id'] }}" />
+              <button class="icon-btn" type="submit">Dispatch</button>
+            </form>
+            {% endif %}
             <form hx-post="/ui/task/status" hx-swap="none" hx-on:htmx:afterRequest="showToast('Marked done')">
               <input type="hidden" name="task_id" value="{{ t['id'] }}" />
               <input type="hidden" name="action" value="done" />

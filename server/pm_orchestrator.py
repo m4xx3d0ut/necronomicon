@@ -4,6 +4,7 @@ import json
 import os
 import re
 import subprocess
+import uuid
 from pathlib import Path
 from typing import Any, Callable, List, Optional
 
@@ -20,6 +21,7 @@ from .db import (
     list_tasks,
     set_setting,
     set_task_status,
+    update_agent_path,
 )
 from .fs import get_repo_choices
 from .run_spec_parser import RunSpecError, parse_run_spec
@@ -42,6 +44,14 @@ def _resolve_agent_for_label(label: str) -> Optional[dict]:
     data = dict(row)
     if (data.get("kind") or "").lower() != "dev":
         return None
+    raw_path = data.get("path")
+    normalized = _canonical_repo_path(raw_path)
+    if normalized and normalized != raw_path:
+        try:
+            update_agent_path(data["room"], normalized)
+            data["path"] = normalized
+        except Exception:
+            pass
     return data
 
 
@@ -55,11 +65,24 @@ def _repo_path_for_hint(hint: str) -> Optional[str]:
         label = (c.get("label") or "").strip().lower()
         value = (c.get("value") or "").strip()
         if hint.strip().lower() == label or hint.strip() == value:
-            return value
+            try:
+                return str(Path(value).expanduser().resolve())
+            except Exception:
+                return value
     return None
 
 
+def _canonical_repo_path(path: str | None) -> str | None:
+    if not path:
+        return None
+    try:
+        return str(Path(path).expanduser().resolve())
+    except Exception:
+        return path
+
+
 def _mount_repo_for_pm(repo_path: str) -> str:
+    repo_path = _canonical_repo_path(repo_path) or repo_path
     _ensure_repo_exists(repo_path)
     pm_ws = Path(ensure_pm_workspace("pm", "PM Agent")).expanduser().resolve()
     mount = link_repo_into_workspace(pm_ws, repo_path, alias=Path(repo_path).name)
@@ -144,16 +167,27 @@ async def _extract_with_codex(
     Returns a list of normalized tasks or None on failure so caller can fallback.
     """
     client = _get_pm_codex_client(provider)
+    request_id: Optional[str] = None
+    tracker = None
+    clearer = None
+    if provider == "codex-local":
+        from .app import _clear_active_stream, _track_active_stream  # lazy import
+
+        tracker = _track_active_stream
+        clearer = _clear_active_stream
+        request_id = uuid.uuid4().hex
+        tracker(room, request_id=request_id)
     prompt = (
         "You are a project manager. Extract a concise ordered list of atomic dev "
         "tasks from the provided Markdown. Return JSON with an array under key "
         "'tasks', each having 'title' and 'detail'. Return ONLY JSON.\n\n" + md
     )
     buf: List[str] = []
+    stream_kwargs = {"room": room, "message": prompt, "include_plan_tool": True}
+    if request_id:
+        stream_kwargs["request_id"] = request_id
     try:
-        async for evt in client.stream_chat(
-            room=room, message=prompt, include_plan_tool=True
-        ):
+        async for evt in client.stream_chat(**stream_kwargs):
             et = evt.get("type")
             if et == "agent_message" and isinstance(evt.get("text"), str):
                 buf.append(evt.get("text"))
@@ -187,6 +221,9 @@ async def _extract_with_codex(
         return out or None
     except Exception:
         return None
+    finally:
+        if clearer:
+            clearer(room)
 
 
 async def extract_tasks_from_markdown(
@@ -206,15 +243,16 @@ async def extract_tasks_from_markdown(
                     target_path = None
                 else:
                     agent = _resolve_agent_for_label(block.label)
-                    repo_path = _repo_path_for_hint(block.repo_hint or block.label)
-                    mounted = None
+                    repo_path = _canonical_repo_path(
+                        _repo_path_for_hint(block.repo_hint or block.label)
+                    )
                     if not agent and repo_path:
-                        mounted = _mount_repo_for_pm(repo_path)
+                        _mount_repo_for_pm(repo_path)
                         add_agent(
                             kind="dev",
                             room=str(block.label).lower(),
                             label=block.label,
-                            path=mounted,
+                            path=repo_path,
                         )
                         agent = _resolve_agent_for_label(block.label)
                     if not agent:
@@ -224,7 +262,7 @@ async def extract_tasks_from_markdown(
                     target_room = (agent.get("room") if agent else None) or str(
                         block.label
                     ).lower()
-                    target_path = (agent.get("path") if agent else None) or mounted
+                    target_path = (agent.get("path") if agent else None) or repo_path
                     if not target_path:
                         raise RunSpecError(
                             f"Unknown agent label '{block.label}'. Map it first."
@@ -314,14 +352,20 @@ async def extract_tasks_from_markdown(
 
 
 async def start_from_markdown(
-    room: str, source_doc: str, content: str
+    room: str,
+    source_doc: str,
+    content: str,
+    *,
+    activate: bool = True,
 ) -> list[dict[str, str]]:
     # Snapshot agents before in case Run Spec seeding adds new DEV agents
     try:
         from .db import list_agents as _list_agents  # lazy import
 
         before_rows = _list_agents(include_archived=True)
-        before_dev = {r["room"] for r in before_rows if (r["kind"] or "").lower() == "dev"}
+        before_dev = {
+            r["room"] for r in before_rows if (r["kind"] or "").lower() == "dev"
+        }
     except Exception:
         before_dev = set()
     created_agents: list[dict[str, str]] = []
@@ -345,15 +389,20 @@ async def start_from_markdown(
                     break
             if not repo_hint:
                 repo_hint = lbl.lower()
-            repo_path = _repo_path_for_hint(repo_hint)
+            repo_path = _canonical_repo_path(_repo_path_for_hint(repo_hint))
             if not repo_path:
                 missing.append(lbl)
                 continue
             _ensure_repo_exists(repo_path)
-            mounted = _mount_repo_for_pm(repo_path)
+            _mount_repo_for_pm(repo_path)
             ag_row = get_agent(lbl.lower()) or get_agent_by_label(lbl)
             if not ag_row:
-                add_agent(kind="dev", room=lbl.lower(), label=lbl, path=mounted)
+                add_agent(
+                    kind="dev",
+                    room=lbl.lower(),
+                    label=lbl,
+                    path=repo_path,
+                )
         if missing:
             raise RunSpecError(
                 "Run Spec references agents not seeded in config repos: "
@@ -368,14 +417,19 @@ async def start_from_markdown(
         _ensure_agent_docs(target_rooms, tasks)
     else:
         add_tasks(room, source_doc, tasks)
-    set_setting(room, "pm_active", "1")
     set_setting(room, "pm_source", source_doc)
     set_setting(room, "pm_run_schema", schema)
+    if activate:
+        set_setting(room, "pm_active", "1")
+        set_setting(room, "pm_block_agent", "0")
+    else:
+        set_setting(room, "pm_active", "0")
+    set_setting(room, "pm_active_task", "")
 
     # If new DEV agents were created as part of Run Spec processing, notify UI
     try:
-        from .db import list_agents as _list_agents  # re-import to avoid early binding
         from .app import _publish_event as _publish  # lazy to avoid circulars
+        from .db import list_agents as _list_agents  # re-import to avoid early binding
 
         after_rows = _list_agents(include_archived=True)
         created = [
@@ -509,6 +563,7 @@ async def dispatch_task_by_id(
         return
     row_dict = dict(row)
     set_task_status(task_id, "in_progress")
+    set_setting(room, "pm_active", "1")
     set_setting(room, "pm_active_task", str(task_id))
     target_room = row_dict.get("target_room") or "dev"
     await enqueue_message(

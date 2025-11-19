@@ -627,6 +627,26 @@ function closeRoomStream(room) {
   clearCommandSessions(room);
 }
 
+function refreshTasks(room = 'pm') {
+  if (!window.htmx) return;
+  const el = document.getElementById(`tasks-${room}-inner`);
+  if (!el) return;
+  htmx.ajax('GET', `/ui/tasks/${room}`, { target: el, swap: 'innerHTML' });
+}
+
+function setRunSpecPreviewState(room, ready) {
+  if (!room) return;
+  const form = document.querySelector(`[data-run-spec-form][data-room="${room}"]`);
+  if (!form) return;
+  if (ready) {
+    form.dataset.previewReady = '1';
+  } else {
+    delete form.dataset.previewReady;
+    const input = form.querySelector('[data-run-spec-file]');
+    if (input) input.value = '';
+  }
+}
+
 function refreshAgentsList(includeArchived) {
   if (!window.htmx) return;
   const suffix = includeArchived ? '?include_archived=1' : '';
@@ -754,6 +774,9 @@ function handleStreamPayload(room, payload) {
       __roomBubbles.delete(room);
       clearAgentReply(room);
       clearCommandSessions(room);
+      try {
+        if (room === 'pm' || room.startsWith('pm')) refreshTasks(room);
+      } catch {}
       break;
     default:
       break;
@@ -1808,15 +1831,77 @@ document.addEventListener('click', (event) => {
     startPreviewStream(path);
   };
 
-  window.selectRunSpecPath = (path) => {
-    const form = document.querySelector('[data-run-spec-form][data-room="pm"]');
-    if (!form) return;
-    const input = form.querySelector('[data-run-spec-path]');
-    const label = form.querySelector('[data-run-spec-label]');
-    if (input) input.value = path || '';
-    if (label) label.textContent = path ? `Spec: ${path}` : 'No file selected';
-    showToast(path ? `Run Spec set to ${path}` : 'Cleared Run Spec path');
-  };
+window.selectRunSpecPath = (path) => {
+  const form = document.querySelector('[data-run-spec-form][data-room="pm"]');
+  if (!form) return;
+  const room = form.dataset.room || 'pm';
+  const input = form.querySelector('[data-run-spec-path]');
+  const label = form.querySelector('[data-run-spec-label]');
+  if (input) input.value = path || '';
+  if (label) label.textContent = path ? `Spec: ${path}` : 'No file selected';
+  showToast(path ? `Run Spec set to ${path}` : 'Cleared Run Spec path');
+  if (path && window.htmx) {
+    const values = {};
+    const fd = new FormData(form);
+    fd.forEach((value, key) => {
+      if (value instanceof File) return;
+      values[key] = value;
+    });
+    htmx.ajax('POST', `/ui/upload/${room}?preview=1`, {
+      target: `#tasks-${room}-inner`,
+      swap: 'innerHTML',
+      values,
+    });
+  }
+};
+
+document.body.addEventListener('run-spec-previewed', (event) => {
+  try {
+    const room = event.detail && event.detail.room;
+    setRunSpecPreviewState(room, true);
+    showToast('Run Spec loaded for review');
+  } catch {}
+});
+
+document.body.addEventListener('run-spec-started', (event) => {
+  try {
+    const room = event.detail && event.detail.room;
+    setRunSpecPreviewState(room, false);
+    showToast('Run Spec started');
+  } catch {}
+});
+
+document.addEventListener('click', (event) => {
+  const btn = event.target.closest('[data-run-spec-start]');
+  if (!btn) return;
+  const form = btn.closest('[data-run-spec-form]');
+  if (!form) return;
+  const room = form.dataset.room || 'pm';
+  if (form.dataset.previewReady === '1' && window.htmx) {
+    event.preventDefault();
+    htmx.ajax('POST', `/ui/run_spec/start/${room}`, {
+      target: `#tasks-${room}-inner`,
+      swap: 'innerHTML',
+    });
+    return;
+  }
+  if (typeof form.requestSubmit === 'function') {
+    form.requestSubmit();
+  } else {
+    form.submit();
+  }
+});
+
+document.addEventListener('change', (event) => {
+  const input = event.target.closest('[data-run-spec-file]');
+  if (!input) return;
+  const form = input.closest('[data-run-spec-form]');
+  if (!form) return;
+  const label = form.querySelector('[data-run-spec-label]');
+  if (!label) return;
+  const file = input.files && input.files[0];
+  label.textContent = file ? `Spec: ${file.name}` : 'No file selected';
+});
 
   if (closeBtn) closeBtn.addEventListener('click', closeOverlay);
   overlay.addEventListener('click', (event) => {

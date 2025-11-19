@@ -50,7 +50,11 @@
 ---
 # PM: INTEG TEST
 ## Wire Node SDK to FastAPI middleware
-- Copy/point Node SDK build output into FastAPI project (e.g., `fastapi_app/app/clients/sdk`).
-- Run FastAPI app locally and exercise SDK sample against middleware; verify auth
-  stub sets `request.state.user` and logging middleware records the call.
-- Report results and paste log excerpts; note follow-ups if failures occur.
+- Treat Node SDK build output as the `src` folder (no npm install). Copy it into
+  the FastAPI project at `fastapi_app/app/clients/sdk`.
+- Start FastAPI locally (`python -m uvicorn fastapi_app.app.main:app --reload`)
+  and call `/health` through the copied SDK using a local fetch/http client.
+- Verify the auth stub sets `request.state.user` from `Authorization: Bearer X`
+  and the logging middleware emits the request line.
+- Report results with log snippets and include `[task:8] done` plus one-line
+  summary when finished.

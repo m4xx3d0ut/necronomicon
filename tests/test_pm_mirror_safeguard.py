@@ -7,8 +7,8 @@ import pytest
 async def test_mirror_marks_done_on_ack_token(monkeypatch):
     # Arrange: single in-progress task targeting dev1
     from server import db as dbmod
-    from server.broker import broadcast
     from server.app import _mirror_turn_to_pm
+    from server.broker import broadcast
 
     # Create one task and mark in_progress with target_room=dev1
     dbmod.add_tasks_with_meta(
@@ -53,8 +53,8 @@ async def test_mirror_marks_done_on_ack_token(monkeypatch):
 async def test_mirror_marks_single_in_progress_on_done_event(monkeypatch):
     # Arrange: single in-progress task for dev0, no ack token
     from server import db as dbmod
-    from server.broker import broadcast
     from server.app import _mirror_turn_to_pm
+    from server.broker import broadcast
 
     dbmod.clear_tasks("pm")
     dbmod.add_tasks_with_meta(

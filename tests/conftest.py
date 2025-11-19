@@ -7,12 +7,11 @@ from pathlib import Path
 
 import pytest
 
-from server import db as dbmod
-
-# Ensure repo root is importable even if virtualenv isn't activated.
 ROOT = Path(__file__).resolve().parent.parent
 if str(ROOT) not in sys.path:
     sys.path.insert(0, str(ROOT))
+
+from server import db as dbmod  # noqa: E402
 
 TEST_DB_DIR = Path(tempfile.mkdtemp(prefix="codex-test-db-"))
 TEST_DB_PATH = TEST_DB_DIR / "test.db"
