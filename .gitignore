@@ -6,6 +6,7 @@ __pycache__/
 .pre-commit-cache/
 web/mockups/
 var/snapshots/
+var/
 dist/
 node_modules/
 .DS_Store

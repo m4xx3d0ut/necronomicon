@@ -94,7 +94,10 @@ def _parse_block_tasks(
             continue
         m = _HEADING_RE.match(line)
         if not m:
-            current.setdefault("detail", []).append(line)
+            # Ignore preamble text before the first task heading so we don't
+            # emit a bogus "Untitled" task.
+            if current.get("title"):
+                current.setdefault("detail", []).append(line)
             continue
         level = len(m.group(1))
         text = m.group(2).strip()

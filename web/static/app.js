@@ -627,10 +627,30 @@ function closeRoomStream(room) {
   clearCommandSessions(room);
 }
 
+function refreshAgentsList(includeArchived) {
+  if (!window.htmx) return;
+  const suffix = includeArchived ? '?include_archived=1' : '';
+  htmx.ajax('GET', `/ui/agents${suffix}`, { target: '#agents-list', swap: 'innerHTML' });
+}
+
 function handleStreamPayload(room, payload) {
   const target = document.getElementById(`msgs-${room}`);
   if (!target) return;
   switch (payload.type) {
+    case 'agents_changed': {
+      try {
+        const includeArchived = Boolean(document.getElementById('toggle-archived')?.checked);
+        refreshAgentsList(includeArchived);
+        // Keep Files dropdown current in case new projects are visible
+        try { refreshFilesDropdown(); } catch {}
+        const created = (payload && payload.data && Array.isArray(payload.data.created)) ? payload.data.created : [];
+        if (created.length) {
+          const names = created.map((c) => c.room || c.label || 'dev').join(', ');
+          showToast(`Added ${created.length} DEV agent${created.length > 1 ? 's' : ''}: ${names}`);
+        }
+      } catch {}
+      break;
+    }
     case 'token':
       setRoomStatus(room, 'running');
       appendOrGrowBubble(target, room, payload.text);
@@ -1788,6 +1808,16 @@ document.addEventListener('click', (event) => {
     startPreviewStream(path);
   };
 
+  window.selectRunSpecPath = (path) => {
+    const form = document.querySelector('[data-run-spec-form][data-room="pm"]');
+    if (!form) return;
+    const input = form.querySelector('[data-run-spec-path]');
+    const label = form.querySelector('[data-run-spec-label]');
+    if (input) input.value = path || '';
+    if (label) label.textContent = path ? `Spec: ${path}` : 'No file selected';
+    showToast(path ? `Run Spec set to ${path}` : 'Cleared Run Spec path');
+  };
+
   if (closeBtn) closeBtn.addEventListener('click', closeOverlay);
   overlay.addEventListener('click', (event) => {
     if (event.target === overlay) closeOverlay();
@@ -2743,11 +2773,23 @@ function initMentionMenus() {
 }
 
 if (document.readyState === 'loading') {
-  document.addEventListener('DOMContentLoaded', initMentionMenus);
+document.addEventListener('DOMContentLoaded', initMentionMenus);
 } else {
   initMentionMenus();
 }
 document.body.addEventListener('htmx:afterSwap', initMentionMenus);
+
+document.body.addEventListener('agents-refresh', (event) => {
+  const includeArchived = Boolean(document.getElementById('toggle-archived')?.checked);
+  refreshAgentsList(includeArchived);
+  try { refreshFilesDropdown(); } catch {}
+  const detail = (event && event.detail) || {};
+  const created = Array.isArray(detail.created) ? detail.created : [];
+  if (created.length) {
+    const names = created.map((c) => c.room || c.label || 'dev').join(', ');
+    showToast(`Added ${created.length} DEV agent${created.length > 1 ? 's' : ''}: ${names}`);
+  }
+});
 
 // First-run overlay controller
 window.addEventListener('DOMContentLoaded', () => {

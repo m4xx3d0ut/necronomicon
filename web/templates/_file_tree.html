@@ -23,6 +23,9 @@
             <button class="icon-btn" type="button" onclick="window.attachFileContext && window.attachFileContext('pm', '{{ path|e }}')">Send to PM</button>
             <button class="icon-btn" type="button" onclick="window.attachFileContext && window.attachFileContext('dev', '{{ path|e }}')">Send to DEV</button>
             <button class="icon-btn" type="button" onclick="window.newDevAgent && window.newDevAgent('{{ path|e }}')">New DEV agent in repo</button>
+            {% if path.lower().endswith('.md') %}
+            <button class="icon-btn" type="button" onclick="window.selectRunSpecPath && window.selectRunSpecPath('{{ path|e }}')">Send to Run Spec</button>
+            {% endif %}
           </div>
         </div>
       {% endif %}

@@ -3,6 +3,7 @@ from __future__ import annotations
 import json
 import os
 import re
+import subprocess
 from pathlib import Path
 from typing import Any, Callable, List, Optional
 
@@ -59,9 +60,22 @@ def _repo_path_for_hint(hint: str) -> Optional[str]:
 
 
 def _mount_repo_for_pm(repo_path: str) -> str:
+    _ensure_repo_exists(repo_path)
     pm_ws = Path(ensure_pm_workspace("pm", "PM Agent")).expanduser().resolve()
     mount = link_repo_into_workspace(pm_ws, repo_path, alias=Path(repo_path).name)
     return str(mount)
+
+
+def _ensure_repo_exists(path_str: str) -> None:
+    p = Path(path_str).expanduser().resolve()
+    if not p.exists():
+        p.mkdir(parents=True, exist_ok=True)
+    # initialize git if needed
+    if not (p / ".git").exists():
+        try:
+            subprocess.run(["git", "init", "-b", "main"], cwd=str(p), check=True)
+        except Exception:
+            subprocess.run(["git", "init"], cwd=str(p), check=False)
 
 
 def _ensure_agent_docs(target_rooms: list[str], tasks: list[dict]) -> None:
@@ -299,12 +313,23 @@ async def extract_tasks_from_markdown(
         return ([{"title": "Implement spec", "detail": md[:200]}]), "legacy"
 
 
-async def start_from_markdown(room: str, source_doc: str, content: str) -> None:
+async def start_from_markdown(
+    room: str, source_doc: str, content: str
+) -> list[dict[str, str]]:
+    # Snapshot agents before in case Run Spec seeding adds new DEV agents
+    try:
+        from .db import list_agents as _list_agents  # lazy import
+
+        before_rows = _list_agents(include_archived=True)
+        before_dev = {r["room"] for r in before_rows if (r["kind"] or "").lower() == "dev"}
+    except Exception:
+        before_dev = set()
+    created_agents: list[dict[str, str]] = []
+
     # create tasks and set orchestrator active
     tasks, schema = await extract_tasks_from_markdown(content, room)
     if tasks and schema == SCHEMA_MULTI:
-        # Validate that referenced dev agents have seeded repos from config
-        allowed = {c["value"] for c in get_repo_choices()}
+        # Validate that referenced dev agents have known repo hints
         target_labels = {t.get("agent_label") for t in tasks if t.get("agent_label")}
         missing: list[str] = []
         for lbl in target_labels:
@@ -312,25 +337,23 @@ async def start_from_markdown(room: str, source_doc: str, content: str) -> None:
                 continue
             if lbl.strip().lower() == "pm":
                 continue
-            ag_row = get_agent(lbl.lower()) or get_agent_by_label(lbl)
-            ag = dict(ag_row) if ag_row else None
-            if not ag:
-                # try to create if repo_hint available for this label
-                repo_hint = None
-                for t in tasks:
-                    if t.get("agent_label") == lbl and t.get("target_path"):
-                        repo_hint = Path(t.get("target_path")).name
-                        break
-                if not repo_hint:
-                    repo_hint = lbl.lower()
-                repo_path = _repo_path_for_hint(repo_hint)
-                if repo_path and repo_path in allowed:
-                    mounted = _mount_repo_for_pm(repo_path)
-                    add_agent(kind="dev", room=lbl.lower(), label=lbl, path=mounted)
-                    ag_row = get_agent(lbl.lower())
-                    ag = dict(ag_row) if ag_row else None
-            if not ag or not ag.get("path") or str(ag.get("path")) not in allowed:
+            # resolve repo by hint or label
+            repo_hint = None
+            for t in tasks:
+                if t.get("agent_label") == lbl and t.get("target_path"):
+                    repo_hint = Path(t.get("target_path")).name
+                    break
+            if not repo_hint:
+                repo_hint = lbl.lower()
+            repo_path = _repo_path_for_hint(repo_hint)
+            if not repo_path:
                 missing.append(lbl)
+                continue
+            _ensure_repo_exists(repo_path)
+            mounted = _mount_repo_for_pm(repo_path)
+            ag_row = get_agent(lbl.lower()) or get_agent_by_label(lbl)
+            if not ag_row:
+                add_agent(kind="dev", room=lbl.lower(), label=lbl, path=mounted)
         if missing:
             raise RunSpecError(
                 "Run Spec references agents not seeded in config repos: "
@@ -348,6 +371,37 @@ async def start_from_markdown(room: str, source_doc: str, content: str) -> None:
     set_setting(room, "pm_active", "1")
     set_setting(room, "pm_source", source_doc)
     set_setting(room, "pm_run_schema", schema)
+
+    # If new DEV agents were created as part of Run Spec processing, notify UI
+    try:
+        from .db import list_agents as _list_agents  # re-import to avoid early binding
+        from .app import _publish_event as _publish  # lazy to avoid circulars
+
+        after_rows = _list_agents(include_archived=True)
+        created = [
+            {
+                "room": r["room"],
+                "label": r["label"],
+                "path": r["path"],
+            }
+            for r in after_rows
+            if (r["kind"] or "").lower() == "dev" and r["room"] not in before_dev
+        ]
+        if created:
+            created_agents = created
+            await _publish(
+                "pm",
+                {
+                    "type": "agents_changed",
+                    "data": {"source": "run_spec", "created": created},
+                    "text": "Agents updated from Run Spec.",
+                },
+            )
+    except Exception:
+        # Non-fatal: UI can still be refreshed manually
+        pass
+
+    return created_agents
 
 
 async def dispatch_ready_tasks(

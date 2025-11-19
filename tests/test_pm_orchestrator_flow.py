@@ -1,6 +1,7 @@
 import json
 import os
 import uuid
+from pathlib import Path
 
 import pytest
 
@@ -190,3 +191,55 @@ async def test_webhook_notify_posts(monkeypatch):
     await _webhook_notify({"hello": "world"})
     assert recorded["url"].endswith("/hook")
     assert recorded["payload"]["hello"] == "world"
+
+
+def test_mount_repo_creates_missing_repo(monkeypatch, tmp_path):
+    monkeypatch.setenv("PM_WORKDIRS", str(tmp_path / "pmw"))
+    repo_dir = tmp_path / "missing-repo"
+    assert not repo_dir.exists()
+
+    from server.pm_orchestrator import _mount_repo_for_pm
+
+    mounted = Path(_mount_repo_for_pm(str(repo_dir)))
+
+    assert repo_dir.exists()
+    assert (repo_dir / ".git").exists()
+    assert mounted.exists()
+    assert mounted.resolve() == repo_dir.resolve()
+
+
+@pytest.mark.anyio("asyncio")
+async def test_cancel_stream_for_room(monkeypatch, tmp_path):
+    from server import app as appmod
+    from server import db as dbmod
+
+    dbmod.init_db()
+    dbmod.clear_tasks("pm")
+    appmod._CANCEL_FLAGS.clear()
+
+    dbmod.add_agent(
+        kind="dev",
+        room="devx",
+        label="DEVX",
+        path=str(tmp_path),
+    )
+    dbmod.set_setting("devx", "provider", "codex-local")
+    dbmod.set_setting("devx", "codex_local_thread_id", "thread-abc")
+
+    calls: list[str] = []
+
+    class DummyClient:
+        async def cancel_thread(self, thread_id):
+            calls.append(thread_id)
+
+    monkeypatch.setattr(
+        "server.app.get_codex_local_client", lambda: DummyClient()
+    )
+
+    ev = appmod._cancel_event_for("devx")
+    assert not ev.is_set()
+
+    await appmod._cancel_stream_for_room("devx")
+
+    assert ev.is_set()
+    assert calls == ["thread-abc"]

@@ -21,6 +21,7 @@ async def test_provider_selected_in_html(monkeypatch):
 async def test_adapter_badge_down(monkeypatch):
     # Point to an unreachable URL for version check
     monkeypatch.setenv("CODEX_ADAPTER_URL", "http://127.0.0.1:59999")
+    monkeypatch.setenv("CODEX_LOCAL_URL", "http://127.0.0.1:59999")
     import importlib
 
     import server.app as appmod

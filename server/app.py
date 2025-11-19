@@ -62,8 +62,25 @@ from .workspaces import (
     slugify_workspace_name,
 )
 
-TRANSCRIPTS_DIR = Path("agents/transcripts")
-TRANSCRIPTS_DIR.mkdir(parents=True, exist_ok=True)
+LOG_TRANSCRIPTS = os.getenv("LOG_TRANSCRIPTS", "0").strip().lower() in {
+    "1",
+    "true",
+    "on",
+    "yes",
+}
+TRANSCRIPTS_DIR = Path(os.getenv("TRANSCRIPTS_DIR", "agents/transcripts"))
+if LOG_TRANSCRIPTS:
+    TRANSCRIPTS_DIR.mkdir(parents=True, exist_ok=True)
+
+LOG_EVENTS = os.getenv("LOG_EVENTS", "0").strip().lower() in {
+    "1",
+    "true",
+    "on",
+    "yes",
+}
+EVENTS_DIR = Path(os.getenv("EVENTS_DIR", "agents/events"))
+if LOG_EVENTS:
+    EVENTS_DIR.mkdir(parents=True, exist_ok=True)
 init_db()
 ensure_default_agents()
 ensure_dev_paths(os.getenv("DEFAULT_DEV_CWD", "."))
@@ -255,6 +272,24 @@ def _cancel_event_for(room: str) -> asyncio.Event:
         ev = asyncio.Event()
         _CANCEL_FLAGS[room] = ev
     return ev
+
+
+async def _cancel_stream_for_room(room: str) -> None:
+    cancel_ev = _cancel_event_for(room)
+    cancel_ev.set()
+    from .db import get_setting as _get_setting
+
+    provider = _normalize_provider(_get_setting(room, "provider"))
+    use_codex_api = provider == "codex-api"
+    thread_key = "codex_thread_id" if use_codex_api else "codex_local_thread_id"
+    thread_id = _get_setting(room, thread_key)
+    if not thread_id:
+        return
+    try:
+        client = get_codex_client() if use_codex_api else get_codex_local_client()
+        await client.cancel_thread(thread_id)
+    except Exception:
+        pass
 
 
 def _default_codex_model() -> str:
@@ -817,7 +852,104 @@ async def _publish_event(room: str, evt: dict) -> None:
                 skip_storage = True
         if not skip_storage:
             add_event(room, etype, text_for_storage)
+    if LOG_EVENTS:
+        try:
+            path = EVENTS_DIR / f"{room}.jsonl"
+            path.parent.mkdir(parents=True, exist_ok=True)
+            rec = {
+                "ts": datetime.now(UTC).isoformat(),
+                "room": room,
+                "event": payload,
+            }
+            with path.open("a", encoding="utf-8") as f:
+                f.write(json.dumps(rec, ensure_ascii=False) + "\n")
+        except Exception:
+            pass
     await broadcast.publish(room, payload)
+
+
+async def _safely_mark_done(
+    src_room: str, task_id: int | None, msg_text: str | None
+) -> int | None:
+    """Best-effort: mark the active task for a src room as done.
+
+    - Prefer the explicit ``task_id`` when provided.
+    - Else, if exactly one in-progress task targets ``src_room``, mark that.
+    - Else, when ``AUTO_CLOSE_ON_DONE`` is enabled, mark the oldest
+      in‑progress task for ``src_room``.
+    Returns the task id that was marked done, or ``None`` on failure.
+    """
+    try:
+        from .db import list_tasks as _list_tasks
+        from .db import set_task_output as _set_out
+        from .db import set_task_status as _set_status
+
+        chosen: int | None = task_id if isinstance(task_id, int) else None
+        if chosen is None:
+            try:
+                in_prog = [
+                    t
+                    for t in _list_tasks("pm")
+                    if t["status"] == "in_progress"
+                    and ((t["target_room"] or "dev")) == src_room
+                ]
+            except Exception:
+                in_prog = []
+            if len(in_prog) == 1:
+                try:
+                    chosen = int(in_prog[0]["id"])
+                except Exception:
+                    chosen = None
+        if chosen is not None:
+            try:
+                _set_status(int(chosen), "done")
+                if isinstance(msg_text, str):
+                    try:
+                        _set_out(int(chosen), msg_text)
+                    except Exception:
+                        pass
+                return int(chosen)
+            except Exception:
+                # fall through to optional auto-close
+                pass
+        # Optional: auto-close oldest in-progress for this room
+        if _auto_close_done_enabled():
+            try:
+                in_prog = [
+                    t
+                    for t in _list_tasks("pm")
+                    if t["status"] == "in_progress"
+                    and ((t["target_room"] or "dev")) == src_room
+                ]
+                if in_prog:
+                    oldest = int(in_prog[0]["id"])
+                    _set_status(oldest, "done")
+                    if isinstance(msg_text, str):
+                        try:
+                            _set_out(oldest, msg_text)
+                        except Exception:
+                            pass
+                    # Visibility: record explicit fallback close in PM log
+                    try:
+                        await _publish_event(
+                            "pm",
+                            {
+                                "type": "log",
+                                "text": (
+                                    f"orchestrator: auto-closed task {oldest} for "
+                                    f"{src_room} (fallback)"
+                                ),
+                            },
+                        )
+                    except Exception:
+                        pass
+                    return oldest
+            except Exception:
+                pass
+    except Exception:
+        # Non-fatal: mirror flow should still conclude
+        pass
+    return None
 
 
 async def _mirror_turn_to_pm(
@@ -850,6 +982,24 @@ async def _mirror_turn_to_pm(
                     if et == "agent_message":
                         last_agent_text = text
                     await _publish_event("pm", {"type": et, "text": f"{prefix}{text}"})
+                # If the agent message already contains a done token, synthesize a done event
+                if et == "agent_message" and isinstance(text, str):
+                    low = text.lower()
+                    if "[task:" in low and "done" in low:
+                        # Belt-and-suspenders: mark completion immediately using
+                        # the ack in the agent message, without waiting for a
+                        # separate 'done' event from the provider.
+                        resolved = await _safely_mark_done(src_room, task_id, text)
+                        await _publish_event(
+                            "pm", {"type": "log", "text": f"{prefix}done".strip()}
+                        )
+                        await _publish_event("pm", {"type": "done"})
+                        if on_done:
+                            try:
+                                await on_done(resolved)
+                            except Exception:
+                                pass
+                        return
             elif et == "error":
                 msg = evt.get("text")
                 await _publish_event(
@@ -868,92 +1018,65 @@ async def _mirror_turn_to_pm(
                         pass
                 return
             elif et == "done":
-                if task_id is not None:
-                    last = _last_msg(src_room)
-                    msg_text = last_agent_text or (last["message"] if last else None)  # type: ignore[index]
-                    ok = False
-                    if isinstance(msg_text, str):
-                        patt = rf"\[task:{task_id}\].*(done|completed|ok)"
-                        ok = re.search(patt, msg_text, re.I) is not None
-                    # Soft-accept if only one task is in progress for this room
-                    if not ok and isinstance(task_id, int):
-                        try:
-                            from .db import list_tasks as _list_tasks
+                inferred_id = task_id
+                last = _last_msg(src_room)
+                msg_text = last_agent_text or (last["message"] if last else None)  # type: ignore[index]
 
-                            in_prog = [
-                                t
-                                for t in _list_tasks("pm")
-                                if t["status"] == "in_progress"
-                                and (t.get("target_room") or "dev") == src_room
-                            ]
-                            if len(in_prog) <= 1:
-                                ok = True
-                            elif _auto_close_done_enabled() and in_prog:
-                                # Close the oldest in-progress task for this agent
-                                oldest = in_prog[0]
-                                _set_status(int(oldest["id"]), "done")
-                                ok = True
-                        except Exception:
-                            ok = False
-                    if ok:
+                # Require an explicit ack token whenever we know the task id.
+                token_ok = False
+                # Prefer a token from this turn's agent_message; if none,
+                # fall back to the latest stored message text for the room.
+                token_source = None
+                if isinstance(last_agent_text, str):
+                    token_source = last_agent_text
+                elif isinstance(msg_text, str):
+                    token_source = msg_text
+                if inferred_id is not None and isinstance(token_source, str):
+                    patt = rf"\[task:{inferred_id}\].*(done|completed|ok)"
+                    token_ok = re.search(patt, token_source, re.I) is not None
+
+                if inferred_id is not None and not token_ok:
+                    try:
+                        _set_status(
+                            int(inferred_id), "retry", err="missing [task:N] done token"
+                        )
+                    except Exception:
+                        pass
+                    await _publish_event(
+                        "pm",
+                        {
+                            "type": "log",
+                            "text": (
+                                f"{prefix}ignored done (missing [task:{inferred_id}] "
+                                "token); asked DEV to confirm"
+                            ).strip(),
+                        },
+                    )
+                    await _enqueue_message(
+                        src_room,
+                        (
+                            f"[task:{inferred_id}] Please confirm completion and "
+                            f"include '[task:{inferred_id}] done' plus a one-line "
+                            "summary."
+                        ),
+                        role="pm-agent",
+                    )
+                    if on_done:
                         try:
-                            _set_status(int(task_id), "done")
-                            if last:
-                                _set_out(int(task_id), msg_text)  # type: ignore[arg-type]
+                            await on_done(inferred_id)
                         except Exception:
                             pass
-                        await _publish_event(
-                            "pm",
-                            {"type": "log", "text": f"{prefix}done".strip()},
-                        )
-                        await _publish_event("pm", {"type": "done"})
-                        if on_done:
-                            try:
-                                await on_done(task_id)
-                            except Exception:
-                                pass
-                        return
-                    else:
-                        # Missing explicit done token; nudge DEV and keep task open
-                        try:
-                            _set_status(
-                                int(task_id), "retry", err="missing [task:N] done token"
-                            )
-                        except Exception:
-                            pass
-                        await _publish_event(
-                            "pm",
-                            {
-                                "type": "log",
-                                "text": (
-                                    f"{prefix}ignored done (missing [task:{task_id}] "
-                                    "token); asked DEV to confirm"
-                                ).strip(),
-                            },
-                        )
-                        await _enqueue_message(
-                            src_room,
-                            (
-                                f"[task:{task_id}] Please confirm completion and "
-                                f"include '[task:{task_id}] done' plus a one-line "
-                                "summary."
-                            ),
-                            role="pm-agent",
-                        )
-                        # Attempt to redispatch tasks (may re-queue this task)
-                        if on_done:
-                            try:
-                                await on_done(task_id)
-                            except Exception:
-                                pass
-                        return
+                    return
+
+                # Attempt to mark completion robustly and emit PM events.
+                resolved = await _safely_mark_done(src_room, inferred_id, msg_text)
                 await _publish_event(
                     "pm", {"type": "log", "text": f"{prefix}done".strip()}
                 )
                 await _publish_event("pm", {"type": "done"})
                 if on_done:
                     try:
-                        await on_done(task_id)
+                        await on_done(resolved)
                     except Exception:
                         pass
                 return
@@ -1792,7 +1915,12 @@ async def _enqueue_message(
                     images_list = None
                 cancel_ev = _cancel_event_for(room)
                 cancel_ev.clear()
-                patched_message = _apply_prompts(sys_prompt, user_prefix, codex_prompt)
+                if role == "pm-agent":
+                    patched_message = _apply_prompts(
+                        sys_prompt, user_prefix, codex_prompt
+                    )
+                else:
+                    patched_message = codex_prompt
                 async for evt in client.stream_chat(
                     room=room,
                     message=patched_message,
@@ -2019,6 +2147,19 @@ middlewares = [
 
 @asynccontextmanager
 async def lifespan(app: Starlette):
+    # Emit a one-line startup log indicating which DB we are using.
+    try:
+        from .db import DB_PATH as _DB_PATH
+
+        await _publish_event(
+            "pm",
+            {
+                "type": "log",
+                "text": f"startup: using database at {_DB_PATH}",
+            },
+        )
+    except Exception:
+        pass
     task = asyncio.create_task(_pm_watch_loop())
     try:
         yield
@@ -2301,15 +2442,20 @@ async def ui_index(request: Request) -> HTMLResponse:
         if not raw_path and kind == "dev":
             raw_path = "."
         paths[r] = raw_path
-    # adapter status (fast, best-effort). Consider both codex-api and codex-local
+    # adapter status (fast, best-effort). Prefer API base, but allow local
+    # fallback even when CODEX_ADAPTER_URL is set so the badge stays green when
+    # codex-local is healthy.
     adapter_status = {"up": False, "version": None}
     try:
         import httpx  # type: ignore
 
         api_base = os.getenv("CODEX_ADAPTER_URL", "http://localhost:8787").rstrip("/")
         local_base = os.getenv("CODEX_LOCAL_URL", "http://localhost:8790").rstrip("/")
+        bases = [api_base]
+        if local_base not in bases:
+            bases.append(local_base)
         with httpx.Client(timeout=0.3) as c:
-            for base in (api_base, local_base):
+            for base in bases:
                 try:
                     r = c.get(f"{base}/codex/version")
                 except Exception:
@@ -2409,18 +2555,7 @@ async def ui_pane(request: Request) -> HTMLResponse:
 
 async def ui_stop(request: Request) -> HTMLResponse:
     room = request.path_params.get("room", "pm")
-    cancel_ev = _cancel_event_for(room)
-    cancel_ev.set()
-    from .db import get_setting as _get_setting
-
-    use_codex_api = (_get_setting(room, "provider") or "codex-local") == "codex-api"
-    thread_key = "codex_thread_id" if use_codex_api else "codex_local_thread_id"
-    thread_id = _get_setting(room, thread_key)
-    try:
-        client = get_codex_client() if use_codex_api else get_codex_local_client()
-        await client.cancel_thread(thread_id)
-    except Exception:
-        pass
+    await _cancel_stream_for_room(room)
     await _publish_event(room, {"type": "log", "text": "stop requested"})
     await _publish_event(room, {"type": "done"})
     return HTMLResponse("", status_code=204)
@@ -2631,22 +2766,33 @@ async def ui_upload(request: Request) -> HTMLResponse:
     _ = request.path_params.get("room", "pm")
     form = await request.form()
     file = form.get("file")
-    if not file:
+    selected_path = (form.get("path") or "").strip()
+    text = ""
+    if file:
+        data = await file.read()  # type: ignore[attr-defined]
+        text = data.decode("utf-8", errors="ignore")
+        name = getattr(file, "filename", "spec.md")  # type: ignore[attr-defined]
+    elif selected_path:
+        try:
+            safe = safe_path(selected_path)
+            text = safe.read_text(encoding="utf-8")
+            name = Path(selected_path).name or "spec.md"
+        except Exception:
+            return HTMLResponse("Invalid spec path", status_code=400)
+    else:
         return HTMLResponse("", status_code=400)
-    data = await file.read()  # type: ignore[attr-defined]
-    text = data.decode("utf-8", errors="ignore")
-    # save
+    # save copy to uploads for traceability
     updir = Path("uploads")
     updir.mkdir(exist_ok=True)
-    name = getattr(file, "filename", "spec.md")  # type: ignore[attr-defined]
     path = updir / name
     path.write_text(text, encoding="utf-8")
     # kick off extraction and first dispatch
     from .pm_orchestrator import start_from_markdown as _start
     from .run_spec_parser import RunSpecError
 
+    created_agents: list[dict[str, str]] = []
     try:
-        await _start("pm", str(path), text)
+        created_agents = await _start("pm", str(path), text)
     except RunSpecError as exc:
         await _publish_event("pm", {"type": "error", "text": str(exc)})
         return HTMLResponse(str(exc), status_code=400)
@@ -2656,7 +2802,11 @@ async def ui_upload(request: Request) -> HTMLResponse:
         "pm", {"type": "log", "text": f"orchestrator: started from {name}"}
     )
     # Return tasks partial
-    return await ui_tasks(request)
+    resp = await ui_tasks(request)
+    if created_agents:
+        trigger_payload = {"source": "run_spec", "created": created_agents}
+        resp.headers["HX-Trigger"] = json.dumps({"agents-refresh": trigger_payload})
+    return resp
 
 
 async def ui_tasks(request: Request) -> HTMLResponse:
@@ -2875,6 +3025,15 @@ async def ui_task_cancel_all(request: Request) -> HTMLResponse:
     from .db import set_task_status as _set_status
 
     tasks = _list("pm")
+    active_rooms = {
+        (t["target_room"] or "dev")
+        for t in tasks
+        if t["status"] == "in_progress" and (t["target_room"] or "dev") != "pm"
+    }
+    if active_rooms:
+        await asyncio.gather(
+            *(_cancel_stream_for_room(r) for r in sorted(active_rooms))
+        )
     for t in tasks:
         if t["status"] != "done":
             _set_status(t["id"], "failed")
@@ -3234,8 +3393,11 @@ async def ui_admin(request: Request) -> HTMLResponse:
 
         api_base = os.getenv("CODEX_ADAPTER_URL", "http://localhost:8787").rstrip("/")
         local_base = os.getenv("CODEX_LOCAL_URL", "http://localhost:8790").rstrip("/")
+        bases = [api_base]
+        if local_base not in bases:
+            bases.append(local_base)
         with httpx.Client(timeout=0.3) as c:
-            for base in (api_base, local_base):
+            for base in bases:
                 try:
                     r = c.get(f"{base}/codex/version")
                 except Exception:

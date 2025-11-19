@@ -1,9 +1,9 @@
 # DEV0: FastAPI middleware (repo=fastapi-mw)
-> Repo may be empty or contain stray files; if files exist, ignore them and
-> create/overwrite the scaffold. Do not ask for guidance. Keep code under
-> `fastapi_app/` and ensure tests run offline.
 
 ## Scaffold clean FastAPI service
+- Repo may be empty or contain stray files; if files exist, review them then
+  update/create/overwrite or use as is if feature complete. Do not ask for guidance.
+- Keep code under `fastapi_app/` and ensure tests run offline.
 - Create package `fastapi_app/app/main.py` with FastAPI app and `GET /health`
   returning `{ "status": "ok" }`.
 - Add `if __name__ == "__main__": uvicorn.run(..., host="0.0.0.0", port=8000, reload=True)`.
@@ -27,11 +27,11 @@
 
 ---
 # DEV1: Node client SDK (repo=node-sdk)
-> Repo may have stray files; ignore/overwrite as needed. Assume no npm install
-> available. Create files with pinned versions but do not fetch packages. Use
-> built-in fetch.
 
 ## Scaffold clean Node project
+- Repo may have stray files; ignore/overwrite as needed. Assume no npm install
+  available. Create files with pinned versions but do not fetch packages. Use
+  built-in fetch.
 - `package.json` (type: module) with scripts: `lint`, `fmt`, `test`, `build`
   (copy `src` to `dist`). Add devDeps versions (eslint, prettier, vitest) and
   note install required later in README.

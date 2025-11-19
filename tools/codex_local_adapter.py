@@ -24,6 +24,7 @@ import base64
 import contextlib
 import json
 import os
+from datetime import datetime, timezone
 from pathlib import Path
 from typing import AsyncIterator, Dict, List, Optional
 
@@ -44,11 +45,25 @@ DEFAULT_WORKSPACE = Path(os.getenv("CODEX_LOCAL_WORKSPACE", REPO_ROOT)).resolve(
 CODEX_BIN = (os.getenv("CODEX_BIN") or "codex").strip() or "codex"
 CODEX_FLAGS = (os.getenv("CODEX_FLAGS") or "").strip()
 DEBUG_RAW = _bool_env("CODEX_LOCAL_DEBUG_RAW", False)
+ADAPTER_LOG = os.getenv("CODEX_LOCAL_LOG_FILE") or None
 
 app = FastAPI(title="Codex Local Adapter", version="0.1.0")
 
 # Track running codex exec procs by thread id so we can cancel them
 RUNNING: Dict[str, asyncio.subprocess.Process] = {}
+
+
+def _log_adapter(payload: dict) -> None:
+    if not ADAPTER_LOG:
+        return
+    try:
+        path = Path(ADAPTER_LOG)
+        path.parent.mkdir(parents=True, exist_ok=True)
+        rec = {"ts": datetime.now(timezone.utc).isoformat(), **payload}
+        with path.open("a", encoding="utf-8") as f:
+            f.write(json.dumps(rec, ensure_ascii=False) + "\n")
+    except Exception:
+        pass
 
 
 def _sanitize_workspace(raw: Optional[str]) -> Path:
@@ -286,6 +301,15 @@ async def _run_codex(
         config=config,
         images=images,
     )
+    _log_adapter(
+        {
+            "stage": "request",
+            "workspace": str(workspace),
+            "thread_id": thread_id,
+            "message": message,
+            "args": args,
+        }
+    )
     # If workspace is not a Git repo, add the helper flag unless already present
     try:
         if not (workspace / ".git").exists():
@@ -328,6 +352,7 @@ async def _run_codex(
             evt = _event_from_json_line(line)
             mapped = _map_event(evt or {}, state) if evt else None
             if mapped:
+                _log_adapter({"stage": "event", "event": mapped})
                 payload = "data: " + json.dumps(mapped, separators=(",", ":")) + "\n\n"
                 yield payload.encode()
                 if mapped.get("type") == "thread":

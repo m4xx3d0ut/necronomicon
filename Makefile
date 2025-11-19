@@ -51,8 +51,10 @@ codex-ada:
 codex-ada-local-direct:
 	REPO_ROOT="$(CURDIR)" "$(PYTHON)" tools/codex_local_adapter.py
 
+TESTARGS?=
+
 test:
-	$(PYTEST) -q --cov=server --cov-report=term-missing
+	$(PYTEST) -q --cov=server --cov-report=term-missing $(TESTARGS)
 
 fmt:
 	$(VENV)/bin/black .
