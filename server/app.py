@@ -648,6 +648,7 @@ _SANDBOX_USAGE = "|".join(CODEX_SANDBOX_CHOICES)
 
 _CODEX_ALLOWED_LOOKUP = {m.lower(): m for m in CODEX_ALLOWED_MODELS}
 _MCP_PREFLIGHT_OK = False
+_MCP_PREFLIGHT_ERR: str | None = None
 
 
 def _default_full_auto(provider: str | None) -> bool:
@@ -662,7 +663,7 @@ def _task_registry_mcp_preflight() -> bool:
     failed. Cached success to avoid repeated subprocess launches.
     """
 
-    global _MCP_PREFLIGHT_OK
+    global _MCP_PREFLIGHT_OK, _MCP_PREFLIGHT_ERR
     if _MCP_PREFLIGHT_OK:
         return True
     python_bin = Path(sys.executable).resolve()
@@ -672,11 +673,19 @@ def _task_registry_mcp_preflight() -> bool:
         "--health",
     ]
     env = os.environ.copy()
-    env.setdefault("TASK_REGISTRY_API_BASE", os.getenv("TASK_REGISTRY_API_BASE", "http://localhost:8800"))
+    env.setdefault(
+        "TASK_REGISTRY_API_BASE",
+        os.getenv("TASK_REGISTRY_API_BASE", "http://localhost:8800"),
+    )
+    repo_root = Path(os.getenv("REPO_ROOT", os.getcwd())).resolve()
+    existing_py = env.get("PYTHONPATH")
+    env["PYTHONPATH"] = f"{repo_root}{os.pathsep}{existing_py}" if existing_py else str(
+        repo_root
+    )
     try:
         proc = subprocess.run(
             cmd,
-            cwd=str(Path(os.getenv("REPO_ROOT", os.getcwd())).resolve()),
+            cwd=str(repo_root),
             env=env,
             stdout=subprocess.PIPE,
             stderr=subprocess.PIPE,
@@ -685,9 +694,12 @@ def _task_registry_mcp_preflight() -> bool:
         )
         if proc.returncode == 0:
             _MCP_PREFLIGHT_OK = True
+            _MCP_PREFLIGHT_ERR = None
             return True
+        _MCP_PREFLIGHT_ERR = (proc.stdout or "").strip() or (proc.stderr or "").strip()
         return False
-    except Exception:
+    except Exception as exc:
+        _MCP_PREFLIGHT_ERR = str(exc)
         return False
 
 
@@ -2534,7 +2546,8 @@ async def _enqueue_message(
                         "task_registry MCP server is not available. "
                         "Run `python tools/task_registry_mcp_server.py --health` "
                         "and retry."
-                    ),
+                    )
+                    + (f" (last error: {_MCP_PREFLIGHT_ERR})" if _MCP_PREFLIGHT_ERR else ""),
                 },
             )
             await _publish_event(room, {"type": "done"})
