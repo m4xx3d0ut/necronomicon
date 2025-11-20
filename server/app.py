@@ -668,11 +668,8 @@ def _task_registry_mcp_preflight() -> bool:
     if _MCP_PREFLIGHT_OK:
         return True
     python_bin = Path(sys.executable).resolve()
-    cmd = [
-        str(python_bin),
-        "tools/task_registry_mcp_server.py",
-        "--health",
-    ]
+    mcp_script = repo_root / "tools" / "task_registry_mcp_server.py"
+    cmd = [str(python_bin), str(mcp_script), "--health"]
     env = os.environ.copy()
     env.setdefault(
         "TASK_REGISTRY_API_BASE",
@@ -705,7 +702,7 @@ def _task_registry_mcp_preflight() -> bool:
             stdout=subprocess.PIPE,
             stderr=subprocess.PIPE,
             text=True,
-            timeout=10,
+            timeout=20,
         )
         if proc.returncode == 0:
             _MCP_PREFLIGHT_OK = True
