@@ -8,6 +8,7 @@ import mimetypes
 import os
 import re
 import shlex
+import subprocess
 import sys
 import uuid
 from asyncio.subprocess import PIPE
