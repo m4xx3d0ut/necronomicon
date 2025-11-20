@@ -11,6 +11,7 @@ BACKEND_HOST?=0.0.0.0
 .PHONY: setup dev dev-backend dev-backend-noreload dev-codex codex-ada test fmt lint smoke-codex smoke-codex-local hooks build clean kill reset-db
 .PHONY: smoke-codex-mcp
 .PHONY: smoke-codex-local-done
+.PHONY: task-log smoke-tasks
 
 setup:
 	$(PY) -m venv $(VENV)
@@ -52,6 +53,7 @@ codex-ada-local-direct:
 	REPO_ROOT="$(CURDIR)" "$(PYTHON)" tools/codex_local_adapter.py
 
 TESTARGS?=
+TASKARGS?=
 
 test:
 	$(PYTEST) -q --cov=server --cov-report=term-missing $(TESTARGS)
@@ -72,7 +74,9 @@ smoke-codex-local:
 	CODEX_LOCAL_URL=$${CODEX_LOCAL_URL:-http://localhost:8790}; \
 	MESSAGE=$${CODEX_SMOKE_MESSAGE:-status}; \
 	WORKSPACE=$${CODEX_SMOKE_WORKSPACE:-.}; \
-	$(PYTHON) tools/smoke_codex_local.py --url "$$CODEX_LOCAL_URL" --workspace "$$WORKSPACE" --message "$$MESSAGE"
+	MODE=$${CODEX_SMOKE_MODE:-mcp-health}; \
+	BACKEND_URL=$${CODEX_SMOKE_BACKEND_URL:-http://localhost:8800}; \
+	$(PYTHON) tools/smoke_codex_local.py --mode "$$MODE" --backend-url "$$BACKEND_URL" --url "$$CODEX_LOCAL_URL" --workspace "$$WORKSPACE" --message "$$MESSAGE"
 
 smoke-codex-local-done:
 	@echo "Starting codex-local done-token smoke (adapter must be running on :8790)"; \
@@ -80,6 +84,12 @@ smoke-codex-local-done:
 
 smoke-codex-mcp:
 	FEATURE_CODEX_MCP=1 $(PYTHON) tools/codex_mcp_smoke.py --message "$${CODEX_MCP_SMOKE_MESSAGE:-test test test, short response please}" --room "$${CODEX_MCP_SMOKE_ROOM:-mcp_smoke}" --cwd "$${CODEX_MCP_SMOKE_CWD:-}"
+
+task-log:
+	TASK_REGISTRY_DB_PATH=$${TASK_REGISTRY_DB_PATH:-var/task_registry.db} $(PYTHON) tools/print_task_history.py $(TASKARGS)
+
+smoke-tasks:
+	TASK_REGISTRY_DB_PATH=$${TASK_REGISTRY_DB_PATH:-var/task_registry.db} $(PYTHON) tools/smoke_tasks.py
 
 hooks:
 	$(PRECOMMIT) run --all-files
@@ -99,8 +109,12 @@ reset-db:
 	rm -f agents/transcripts/*.jsonl
 	@if [ "$${PM_WORKDIRS_PRUNE_ON_RESET:-1}" != "0" ]; then \
 		target="$${PM_WORKDIRS:-local_pm_workdirs}"; \
-		if [ -n "$$target" ]; then rm -rf "$$target"; fi; \
-		echo "PM workdirs cleared ($$target)"; \
+		if [ -d "$$target" ]; then \
+			find "$$target" -mindepth 1 -maxdepth 1 -type d -exec rm -rf {} +; \
+			echo "PM workdir subfolders cleared ($$target)"; \
+		else \
+			echo "PM workdir path not found ($$target)"; \
+		fi; \
 	else \
 		echo "PM workdirs preserved (PM_WORKDIRS_PRUNE_ON_RESET=0)"; \
 	fi

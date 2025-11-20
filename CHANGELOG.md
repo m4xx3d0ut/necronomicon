@@ -8,6 +8,9 @@ This project adheres to Keep a Changelog and (roughly) Semantic Versioning.
 - Provider adapters (OpenAI/Gemini/VLLM) + room-level selection
 - MCP connections (per‑agent/shared)
 - UI polish: syntax highlight, nicer timestamps, banners
+- Structured task registry (SQLite) with `/api/task_registry/*` endpoints, HTMX panel, and CLI helpers (`make task-log`, `make smoke-tasks`).
+- Task registry MCP server (`tools/task_registry_mcp_server.py`) plus config wiring so Codex can invoke `pm.assign_task`, `dev.task_update`, and `pm.confirm_task` as native MCP tools.
+- PM/DEV prompts and orchestrator now use the structured task tools (`pm.assign_task`, `dev.task_update`, `pm.confirm_task`) with compatibility shims for legacy `[task:N] done` tokens.
 
 ### Removed
 - `/ui/mockups` static route and header link; legacy mockup assets are no longer shipped in the repo.

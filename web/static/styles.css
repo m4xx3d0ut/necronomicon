@@ -427,6 +427,35 @@ body {
 .from-pm { background:#2a1c2e; color:#ffd7f0; border-color:#281a2b; }
 .timestamp { font-size:11px; color: var(--color-muted); margin-top:4px; }
 .task-failed { border-color:#7f1d1d; background:#2a1113; }
+.task-card { border:1px solid var(--color-outline); border-radius:8px; padding:12px; margin-bottom:12px; background:var(--color-bg-soft); box-shadow:0 6px 18px rgba(0,0,0,.25); }
+.task-card-header { display:flex; justify-content:space-between; align-items:center; margin-bottom:6px; gap:8px; }
+.task-card-title { margin-left:6px; color:var(--color-muted); font-size:12px; text-transform:uppercase; letter-spacing:.6px; }
+.task-badge { font-size:11px; text-transform:uppercase; border-radius:999px; padding:2px 8px; border:1px solid var(--color-outline); background:rgba(255,255,255,.05); letter-spacing:.6px; }
+.task-badge.state-in_progress { border-color:#38bdf8; color:#38bdf8; }
+.task-badge.state-blocked { border-color:#f97316; color:#f97316; }
+.task-badge.state-ready_for_review { border-color:#fcd34d; color:#fcd34d; }
+.task-badge.state-done { border-color:#4ade80; color:#4ade80; }
+.task-badge.state-failed { border-color:#f87171; color:#f87171; }
+.task-badge.state-pending { border-color:#c4b5fd; color:#c4b5fd; }
+.task-card-body { color:var(--color-fg); font-size:14px; }
+.task-card-body dl { display:flex; gap:16px; flex-wrap:wrap; margin:8px 0 0; }
+.task-card-body dt { font-size:11px; text-transform:uppercase; color:var(--color-muted); letter-spacing:.6px; }
+.task-card-body dd { margin:0; font-weight:600; }
+.task-summary { margin:0; font-weight:600; }
+.task-history summary { cursor:pointer; font-size:13px; color:var(--color-muted); }
+.task-history ul { list-style:none; padding:0; margin:8px 0 0; display:flex; flex-direction:column; gap:8px; }
+.task-history li { background:rgba(255,255,255,.03); border:1px solid var(--color-outline); border-radius:6px; padding:8px; }
+.task-history-status { font-size:11px; text-transform:uppercase; letter-spacing:.6px; margin-right:6px; }
+.task-history-status.state-in_progress { color:#38bdf8; }
+.task-history-status.state-blocked { color:#f97316; }
+.task-history-status.state-ready_for_review { color:#fcd34d; }
+.task-history-status.state-done { color:#4ade80; }
+.task-history-status.state-failed { color:#f87171; }
+.task-history-status.state-pending { color:#c4b5fd; }
+.task-history-summary { font-weight:600; }
+.task-history-meta { display:block; font-size:11px; color:var(--color-muted); }
+.task-history pre { background:rgba(0,0,0,.35); border-radius:4px; padding:6px; white-space:pre-wrap; }
+.task-registry-feed { max-height:60vh; overflow-y:auto; }
 .input-bar { display:flex; align-items:center; gap:8px; padding:10px; border-top:1px solid var(--color-outline); background:#161616; }
 .input { flex:1; background:#0f0f0f; color:var(--color-on-surface); border:1px solid var(--color-outline); border-radius:10px; padding:10px 12px; }
 .composer-body { flex:1; display:flex; flex-direction:column; gap:6px; }

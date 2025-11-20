@@ -24,6 +24,8 @@ import base64
 import contextlib
 import json
 import os
+import re
+import subprocess
 import uuid
 from datetime import datetime, timezone
 from pathlib import Path
@@ -65,6 +67,34 @@ CODEX_BIN = (os.getenv("CODEX_BIN") or "codex").strip() or "codex"
 CODEX_FLAGS = (os.getenv("CODEX_FLAGS") or "").strip()
 DEBUG_RAW = _bool_env("CODEX_LOCAL_DEBUG_RAW", False)
 ADAPTER_LOG = os.getenv("CODEX_LOCAL_LOG_FILE") or None
+_CODEX_VERSION: Optional[tuple[int, int, int]] = None
+
+
+def _detect_codex_version() -> Optional[tuple[int, int, int]]:
+    raw = None
+    try:
+        res = subprocess.run(
+            [CODEX_BIN, "--version"],
+            check=False,
+            capture_output=True,
+            text=True,
+        )
+        raw = (res.stdout or res.stderr or "").strip()
+        m = re.search(r"(\\d+)\\.(\\d+)\\.(\\d+)", raw)
+        if m:
+            return tuple(int(m.group(i)) for i in range(1, 4))
+    except Exception:
+        return None
+    return None
+
+
+_CODEX_VERSION = _detect_codex_version()
+_INCLUDE_PLAN_SUPPORTED = True
+try:
+    if _CODEX_VERSION and _CODEX_VERSION >= (0, 60, 0):
+        _INCLUDE_PLAN_SUPPORTED = False
+except Exception:
+    _INCLUDE_PLAN_SUPPORTED = True
 
 
 def _adapter_retry_config() -> tuple[int, float, float]:
@@ -162,7 +192,7 @@ def _build_args(
         args.extend(["-a", approval_policy])
     if profile:
         args.extend(["-p", profile])
-    if include_plan_tool:
+    if include_plan_tool and _INCLUDE_PLAN_SUPPORTED:
         args.append("--include-plan-tool")
     if full_auto:
         args.append("--full-auto")

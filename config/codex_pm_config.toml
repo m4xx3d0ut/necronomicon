@@ -37,3 +37,10 @@ network_access = true
 trust_level = "trusted"
 network_access = true
 sandbox_mode = "danger-full-access"
+
+# MCP server that exposes pm.assign_task / dev.task_update / pm.confirm_task tools.
+[mcp_servers.task_registry]
+command = "{{PYTHON_BIN}}"
+args = ["tools/task_registry_mcp_server.py"]
+cwd = "{{REPO_ROOT}}"
+env = { TASK_REGISTRY_API_BASE = "http://localhost:8800" }

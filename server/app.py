@@ -8,6 +8,7 @@ import mimetypes
 import os
 import re
 import shlex
+import sys
 import uuid
 from asyncio.subprocess import PIPE
 from contextlib import asynccontextmanager, suppress
@@ -17,6 +18,7 @@ from typing import Any, AsyncIterator, Dict, Iterable, Optional, Tuple
 
 import httpx
 from starlette.applications import Starlette
+from starlette.concurrency import run_in_threadpool
 from starlette.middleware import Middleware
 from starlette.middleware.cors import CORSMiddleware
 from starlette.requests import Request
@@ -26,9 +28,11 @@ from starlette.staticfiles import StaticFiles
 from starlette.templating import Jinja2Templates
 
 from .broker import broadcast
+from .codex_cli import CodexCLIError, codex_mcp_list_entries
 from .codex_client import get_codex_client, get_codex_local_client
 from .codex_mcp import shutdown_codex_mcp_server
 from .db import (
+    _pm_workspace_path,
     add_event,
     add_message,
     clear_history,
@@ -56,6 +60,7 @@ from .pm_orchestrator import dispatch_ready_tasks as pm_dispatch_ready
 from .pm_orchestrator import final_summary as pm_final_summary
 from .pm_orchestrator import next_and_dispatch as pm_next_and_dispatch
 from .providers import get_provider_by_name
+from .task_registry import TaskRegistryError, get_task_registry
 from .workspaces import (
     ensure_pm_workspace,
     get_pm_root,
@@ -106,6 +111,112 @@ if SEED_DEV_FROM_CONFIG:
 
 
 logger = logging.getLogger(__name__)
+TASK_STREAM_ROOM = "_task_registry"
+
+
+def _strip_or_none(value: Any) -> str | None:
+    if value is None:
+        return None
+    text = str(value).strip()
+    return text or None
+
+
+def _int_or_none(value: Any) -> int | None:
+    if value is None:
+        return None
+    try:
+        text = str(value).strip()
+        if not text:
+            return None
+        return int(text)
+    except (ValueError, TypeError):
+        return None
+
+
+def _serialize_task_payload(record, history=None) -> dict[str, Any]:
+    payload = record.to_dict()
+    if history is not None:
+        payload["history"] = [entry.to_dict() for entry in history]
+    return payload
+
+
+def _registry_task_id(value: Any) -> str | None:
+    try:
+        if value is None:
+            return None
+        return f"task:{int(value)}"
+    except Exception:
+        return None
+
+
+def _registry_record_update(
+    task_id: Any,
+    *,
+    status: str,
+    summary: str,
+    details: str | None = None,
+    actor_room: str = "pm",
+    actor_kind: str = "pm",
+    evidence: list[dict[str, Any]] | None = None,
+) -> None:
+    task_ref = _registry_task_id(task_id)
+    if not task_ref:
+        return
+    try:
+        registry = get_task_registry()
+        registry.record_update(
+            task_id=task_ref,
+            status=status,
+            summary=summary or status,
+            details=details,
+            actor_room=actor_room,
+            actor_kind=actor_kind,
+            evidence=evidence,
+        )
+    except TaskRegistryError as exc:
+        logger.debug("registry record_update failed for %s: %s", task_ref, exc)
+
+
+def _registry_confirm_task(
+    task_id: Any,
+    *,
+    decision: str = "accepted",
+    notes: str | None = None,
+    actor_room: str = "pm",
+    actor_kind: str = "pm",
+) -> None:
+    task_ref = _registry_task_id(task_id)
+    if not task_ref:
+        return
+    try:
+        registry = get_task_registry()
+        registry.confirm_task(
+            task_id=task_ref,
+            decision=decision,
+            notes=notes,
+            actor_room=actor_room,
+            actor_kind=actor_kind,
+        )
+    except TaskRegistryError as exc:
+        logger.debug("registry confirm failed for %s: %s", task_ref, exc)
+
+
+def _registry_handle_legacy_done(task_id: Any, message: str | None) -> None:
+    summary = "Legacy [task:N] done token received"
+    details = (message or "").strip() or None
+    _registry_record_update(
+        task_id,
+        status="ready_for_review",
+        summary=summary,
+        details=details,
+        actor_room="dev",
+        actor_kind="dev",
+    )
+    _registry_confirm_task(
+        task_id,
+        decision="accepted",
+        notes="Auto-confirmed from legacy done token",
+    )
 
 
 def _ensure_codex_home() -> None:
@@ -116,6 +227,33 @@ def _ensure_codex_home() -> None:
 
 
 _ensure_codex_home()
+
+
+def _ensure_task_registry_mcp_entry(config_path: Path, repo_root: Path) -> None:
+    """Append the task_registry MCP stanza if it is missing."""
+
+    try:
+        text = config_path.read_text(encoding="utf-8")
+    except Exception:
+        return
+    header = "[mcp_servers.task_registry]"
+    if header in text:
+        return
+    api_base = os.getenv("TASK_REGISTRY_API_BASE", "http://localhost:8800").strip()
+    python_bin = Path(sys.executable).resolve()
+    block = (
+        "\n\n"
+        + header
+        + f'\ncommand = "{python_bin}"\n'
+        + 'args = ["tools/task_registry_mcp_server.py"]\n'
+        + f'cwd = "{repo_root}"\n'
+        + f'env = {{ TASK_REGISTRY_API_BASE = "{api_base}" }}\n'
+    )
+    try:
+        with config_path.open("a", encoding="utf-8") as handle:
+            handle.write(block)
+    except Exception:
+        pass
 
 
 def _ensure_codex_config_and_auth_env() -> None:
@@ -132,6 +270,8 @@ def _ensure_codex_config_and_auth_env() -> None:
     # Seed config.toml from repo template if not present
     dest_cfg = codex_home / "config.toml"
     src_cfg = Path(os.getenv("CODEX_PM_CONFIG_PATH", "config/codex_pm_config.toml"))
+    repo_root = Path(os.getenv("REPO_ROOT", os.getcwd())).resolve()
+    python_bin = Path(sys.executable).resolve()
     try:
         force = (os.getenv("CODEX_PM_CONFIG_FORCE") or "0").strip().lower() in {
             "1",
@@ -140,10 +280,15 @@ def _ensure_codex_config_and_auth_env() -> None:
             "yes",
         }
         if src_cfg.exists() and (force or not dest_cfg.exists()):
-            dest_cfg.write_text(src_cfg.read_text(encoding="utf-8"), encoding="utf-8")
+            text = src_cfg.read_text(encoding="utf-8")
+            processed = text.replace("{{REPO_ROOT}}", str(repo_root)).replace(
+                "{{PYTHON_BIN}}", str(python_bin)
+            )
+            dest_cfg.write_text(processed, encoding="utf-8")
     except Exception:
         # best-effort; startup should not fail if copy fails
         pass
+    _ensure_task_registry_mcp_entry(dest_cfg, repo_root)
 
     # Align auth.json path with CODEX_HOME unless already pinned by env
     os.environ.setdefault("CODEX_AUTH_JSON", str(codex_home / "auth.json"))
@@ -412,16 +557,21 @@ def _auto_close_done_enabled() -> bool:
 
 DEV_SYSTEM_PROMPT = (
     "You are a focused DEV agent working directly in the repo. Apply commands and "
-    "code changes concisely and safely. When you finish a task, ALWAYS include the "
-    "explicit token '[task:N] done' plus a one-line summary. Do not ask what to do "
-    "when the spec already states the work; proceed unless blocked by errors."
+    "code changes concisely and safely. Report progress via the MCP tool "
+    "`dev.task_update` with {task_id, status, summary, details?, evidence?}. Use "
+    "status 'in_progress' for heartbeats, 'blocked' when waiting on PM, and "
+    "'ready_for_review' once the patch + tests are done. Legacy '[task:N] done' "
+    "tokens are fallback-only if the tool is unavailable."
 )
 DEV_USER_PREFIX = "DEV: "
 
 PM_SYSTEM_PROMPT = (
     "You are the PM orchestrator. Interpret Run Spec blocks, keep tasks moving, "
-    "and avoid stalling. Expect DEV replies to include '[task:N] done'; if missing, "
-    "prompt once then advance with best effort. Keep instructions concise."
+    "and avoid stalling. ALWAYS register work via the MCP tool `pm.assign_task` so "
+    "each task has an owner. Expect DEV status via `dev.task_update`; if missing, "
+    "prompt once then synthesize an update yourself using the same tool so the "
+    "registry stays accurate. Use `pm.confirm_task` after reviewing DEV output. "
+    "Keep instructions concise."
 )
 PM_USER_PREFIX = "PM: "
 
@@ -515,6 +665,38 @@ def _normalize_provider(value: str | None) -> str:
     return normalized
 
 
+async def _codex_mcp_list_summary() -> str:
+    try:
+        entries = await codex_mcp_list_entries()
+    except CodexCLIError as exc:
+        return str(exc)
+    if not entries:
+        return "No MCP servers configured."
+    data = entries
+    lines: list[str] = []
+    for entry in data:
+        if not isinstance(entry, dict):
+            continue
+        name = entry.get("name") or entry.get("id") or "<unnamed>"
+        enabled = entry.get("enabled", True)
+        status = "enabled" if enabled else "disabled"
+        summary = (
+            entry.get("summary")
+            or entry.get("command")
+            or entry.get("url")
+            or entry.get("cwd")
+            or ""
+        )
+        if summary:
+            lines.append(f"- {name}: {status} — {summary}")
+        else:
+            lines.append(f"- {name}: {status}")
+    if not lines:
+        return "No MCP servers configured."
+    header = "MCP servers:\n"
+    return header + "\n".join(lines)
+
+
 SLASH_COMMANDS: list[dict[str, Any]] = [
     {
         "command": "/status",
@@ -602,6 +784,14 @@ SLASH_COMMANDS: list[dict[str, Any]] = [
         "command": "/config",
         "usage": "/config <k=v ...> | /config --clear",
         "description": "Set additional -c overrides passed to Codex CLI.",
+    },
+    {
+        "command": "/mcp",
+        "usage": "/mcp list",
+        "description": (
+            "Run `codex mcp list` so you can confirm task registry tools are "
+            "registered."
+        ),
     },
 ]
 
@@ -809,6 +999,297 @@ async def sse_events(request: Request) -> StreamingResponse:
     )
 
 
+async def api_task_registry_assign(request: Request) -> JSONResponse:
+    try:
+        payload = await request.json()
+    except Exception:
+        return JSONResponse({"error": "invalid json"}, status_code=400)
+    if not isinstance(payload, dict):
+        return JSONResponse({"error": "invalid json"}, status_code=400)
+    task_id = _strip_or_none(payload.get("task_id"))
+    dev_room = _strip_or_none(payload.get("dev_agent_id"))
+    instructions = str(payload.get("instructions") or "").strip()
+    summary = str(payload.get("summary") or "").strip()
+    if not task_id:
+        return JSONResponse({"error": "task_id required"}, status_code=422)
+    if not dev_room:
+        return JSONResponse({"error": "dev_agent_id required"}, status_code=422)
+    if not instructions:
+        return JSONResponse({"error": "instructions required"}, status_code=422)
+    if not summary:
+        first_line = instructions.splitlines()[0] if instructions else ""
+        summary = first_line[:160] if first_line else instructions[:160]
+    metadata = payload.get("metadata")
+    if metadata is not None and not isinstance(metadata, dict):
+        return JSONResponse({"error": "metadata must be an object"}, status_code=422)
+    try:
+        from .db import get_agent as _get_agent
+
+        agent_row = _get_agent(dev_room)
+    except Exception:
+        agent_row = None
+    if not agent_row:
+        return JSONResponse(
+            {"error": f"Unknown dev agent '{dev_room}'"}, status_code=404
+        )
+    assignee_label = agent_row["label"] if agent_row else None
+    registry = get_task_registry()
+    try:
+        record = registry.assign_task(
+            task_id=task_id,
+            dev_room=dev_room,
+            summary=summary,
+            instructions=instructions,
+            pm_room=_strip_or_none(payload.get("pm_room")) or "pm",
+            assignee_label=assignee_label,
+            title=_strip_or_none(payload.get("title")),
+            detail=_strip_or_none(payload.get("detail")),
+            spec_snippet=_strip_or_none(payload.get("spec_snippet")),
+            source_doc=_strip_or_none(payload.get("source_doc")),
+            ordinal=_int_or_none(payload.get("ordinal")),
+            metadata=metadata,
+        )
+    except TaskRegistryError as exc:
+        return JSONResponse({"error": str(exc)}, status_code=400)
+    history = registry.list_updates(task_id, limit=5)
+    task_payload = _serialize_task_payload(record, history=history)
+    await _publish_task_registry_event("assigned", task_payload)
+    return JSONResponse({"task": task_payload})
+
+
+async def api_task_registry_dev_update(request: Request) -> JSONResponse:
+    try:
+        payload = await request.json()
+    except Exception:
+        return JSONResponse({"error": "invalid json"}, status_code=400)
+    if not isinstance(payload, dict):
+        return JSONResponse({"error": "invalid json"}, status_code=400)
+    task_id = _strip_or_none(payload.get("task_id"))
+    status = _strip_or_none(payload.get("status"))
+    summary = _strip_or_none(payload.get("summary"))
+    if not task_id:
+        return JSONResponse({"error": "task_id required"}, status_code=422)
+    if not status:
+        return JSONResponse({"error": "status required"}, status_code=422)
+    if not summary:
+        return JSONResponse({"error": "summary required"}, status_code=422)
+    details_raw = payload.get("details")
+    details = None
+    if details_raw is not None:
+        details = str(details_raw).strip() or None
+    evidence = payload.get("evidence")
+    if evidence is not None and not isinstance(evidence, list):
+        return JSONResponse({"error": "evidence must be a list"}, status_code=422)
+    actor_room = _strip_or_none(payload.get("actor_room"))
+    if not actor_room:
+        actor_room = _strip_or_none(request.headers.get("X-Agent-Room"))
+    actor_kind = _strip_or_none(payload.get("actor_kind")) or "dev"
+    registry = get_task_registry()
+    try:
+        record = registry.record_update(
+            task_id=task_id,
+            status=status,
+            summary=summary,
+            details=details,
+            actor_room=actor_room or "dev",
+            actor_kind=actor_kind,
+            evidence=evidence,
+        )
+    except TaskRegistryError as exc:
+        return JSONResponse({"error": str(exc)}, status_code=400)
+    history = registry.list_updates(task_id, limit=5)
+    task_payload = _serialize_task_payload(record, history=history)
+    await _publish_task_registry_event("updated", task_payload)
+    return JSONResponse({"task": task_payload})
+
+
+async def api_task_registry_confirm(request: Request) -> JSONResponse:
+    try:
+        payload = await request.json()
+    except Exception:
+        return JSONResponse({"error": "invalid json"}, status_code=400)
+    if not isinstance(payload, dict):
+        return JSONResponse({"error": "invalid json"}, status_code=400)
+    task_id = _strip_or_none(payload.get("task_id"))
+    decision = _strip_or_none(payload.get("decision"))
+    if not task_id:
+        return JSONResponse({"error": "task_id required"}, status_code=422)
+    if not decision:
+        return JSONResponse({"error": "decision required"}, status_code=422)
+    notes_raw = payload.get("notes")
+    notes = None
+    if notes_raw is not None:
+        notes = str(notes_raw).strip() or None
+    registry = get_task_registry()
+    try:
+        record = registry.confirm_task(
+            task_id=task_id,
+            decision=decision,
+            notes=notes,
+            actor_room=_strip_or_none(payload.get("actor_room")) or "pm",
+            actor_kind=_strip_or_none(payload.get("actor_kind")) or "pm",
+        )
+    except TaskRegistryError as exc:
+        return JSONResponse({"error": str(exc)}, status_code=400)
+    history = registry.list_updates(task_id, limit=5)
+    task_payload = _serialize_task_payload(record, history=history)
+    await _publish_task_registry_event("confirmed", task_payload)
+    return JSONResponse({"task": task_payload})
+
+
+async def api_task_registry_list(request: Request) -> JSONResponse:
+    states_raw = request.query_params.get("states")
+    states = None
+    if states_raw:
+        states = [s.strip() for s in states_raw.split(",") if s.strip()]
+    include_history = False
+    per_history = request.query_params.get("history")
+    history_limit = 0
+    if per_history:
+        try:
+            history_limit = max(0, int(per_history))
+            include_history = history_limit > 0
+        except ValueError:
+            history_limit = 0
+            include_history = False
+    limit = _int_or_none(request.query_params.get("limit"))
+    registry = get_task_registry()
+    records = registry.list_tasks(
+        states=states,
+        assignee_room=_strip_or_none(request.query_params.get("assignee")),
+        limit=limit,
+    )
+    history_map: dict[str, Any] = {}
+    if include_history and records:
+        history_map = registry.list_updates_for_tasks(
+            [r.task_id for r in records], per_task_limit=history_limit or 3
+        )
+    tasks_payload = [
+        _serialize_task_payload(rec, history=history_map.get(rec.task_id))
+        for rec in records
+    ]
+    return JSONResponse({"tasks": tasks_payload})
+
+
+async def api_task_registry_mcp_health(request: Request) -> JSONResponse:
+    return JSONResponse({"status": "ok"})
+
+
+async def api_copy_from_dev(request: Request) -> JSONResponse:
+    try:
+        payload = await request.json()
+    except Exception:
+        return JSONResponse({"error": "invalid json"}, status_code=400)
+    if not isinstance(payload, dict):
+        return JSONResponse({"error": "invalid json"}, status_code=400)
+    dev_room = _strip_or_none(payload.get("dev_room")) or "dev"
+    source = _strip_or_none(payload.get("source_path"))
+    dest = _strip_or_none(payload.get("dest_path"))
+    if not source or not dest:
+        return JSONResponse(
+            {"error": "source_path and dest_path required"}, status_code=422
+        )
+    try:
+        from .db import get_agent as _get_agent
+
+        agent_row = _get_agent(dev_room)
+        agent = dict(agent_row) if agent_row else None
+    except Exception:
+        agent = None
+    if not agent or not agent.get("path"):
+        return JSONResponse(
+            {"error": f"Unknown dev agent '{dev_room}'"}, status_code=404
+        )
+    dev_base = Path(agent["path"]).expanduser().resolve()
+    src_path = (dev_base / source).resolve()
+    if not str(src_path).startswith(str(dev_base)):
+        return JSONResponse(
+            {"error": "source_path escapes dev workspace"}, status_code=403
+        )
+
+    pm_workspace = _pm_workspace_path()
+    if not pm_workspace:
+        ws_path = ensure_pm_workspace("pm", "PM Agent")
+        pm_workspace = Path(ws_path).resolve()
+    dest_path = (pm_workspace / dest).resolve()
+    if not str(dest_path).startswith(str(pm_workspace)):
+        return JSONResponse(
+            {"error": "dest_path escapes PM workspace"}, status_code=403
+        )
+
+    overwrite = bool(payload.get("overwrite", True))
+
+    def _copy_sync() -> dict[str, Any]:
+        import shutil
+
+        dest_path.parent.mkdir(parents=True, exist_ok=True)
+        if src_path.is_dir():
+            if dest_path.exists() and not overwrite:
+                raise FileExistsError("destination exists")
+            shutil.copytree(src_path, dest_path, dirs_exist_ok=True)
+            return {
+                "copied": "directory",
+                "source": str(src_path),
+                "destination": str(dest_path),
+            }
+        if dest_path.exists() and dest_path.is_dir():
+            target = dest_path / src_path.name
+        else:
+            target = dest_path
+        target.parent.mkdir(parents=True, exist_ok=True)
+        shutil.copy2(src_path, target)
+        return {
+            "copied": "file",
+            "source": str(src_path),
+            "destination": str(target),
+        }
+
+    try:
+        result = await run_in_threadpool(_copy_sync)
+    except FileExistsError:
+        return JSONResponse(
+            {"error": "destination exists and overwrite is false"}, status_code=409
+        )
+    except Exception as exc:
+        return JSONResponse({"error": str(exc)}, status_code=500)
+    return JSONResponse(result)
+
+
+async def ui_task_registry_panel(request: Request) -> HTMLResponse:
+    registry = get_task_registry()
+    limit = _int_or_none(request.query_params.get("limit")) or 25
+    states = None
+    state_filter = _strip_or_none(request.query_params.get("state"))
+    if state_filter:
+        states = [state_filter]
+    assignee = _strip_or_none(request.query_params.get("assignee"))
+    per_history = _int_or_none(request.query_params.get("history")) or 3
+    records = registry.list_tasks(
+        states=states,
+        assignee_room=assignee,
+        limit=limit,
+        order_by="updated_ts DESC",
+    )
+    history_map = registry.list_updates_for_tasks(
+        [r.task_id for r in records], per_task_limit=per_history
+    )
+    tasks_payload = [
+        _serialize_task_payload(rec, history=history_map.get(rec.task_id))
+        for rec in records
+    ]
+    return TEMPLATES.TemplateResponse(
+        "partials/_task_registry.html",
+        {
+            "request": request,
+            "tasks": tasks_payload,
+            "per_history": per_history,
+            "limit": limit,
+            "state_filter": state_filter,
+            "assignee": assignee,
+        },
+    )
+
+
 def _sse_data(obj: dict) -> str:
     return "data: " + json.dumps(obj, separators=(",", ":")) + "\n\n"
 
@@ -953,6 +1434,19 @@ async def _publish_event(room: str, evt: dict) -> None:
         except Exception:
             pass
     await broadcast.publish(room, payload)
+
+
+async def _publish_task_registry_event(
+    event: str, task_payload: dict[str, Any]
+) -> None:
+    await broadcast.publish(
+        TASK_STREAM_ROOM,
+        {
+            "type": "task_registry",
+            "event": event,
+            "task": task_payload,
+        },
+    )
 
 
 async def _safely_mark_done(
@@ -1329,6 +1823,27 @@ async def _maybe_handle_local_codex_command(
     from .db import set_setting as _set_setting
 
     provider_value = _normalize_provider(provider or _get_setting(room, "provider"))
+
+    if command == "mcp":
+        subcommand = argument.strip().lower() or "list"
+        if subcommand != "list":
+            await _publish_event(
+                room,
+                {
+                    "type": "log",
+                    "text": "Only `/mcp list` is supported right now.",
+                },
+            )
+            return True
+        summary = await _codex_mcp_list_summary()
+        await _publish_event(
+            room,
+            {
+                "type": "log",
+                "text": summary,
+            },
+        )
+        return True
 
     if command == "model":
         if not argument:
@@ -1873,6 +2388,28 @@ async def _enqueue_message(
                     title = first[:80]
                     tid = _add_one("pm", "addressed", title, rest)
                     _set_status(tid, "in_progress")
+                    task_ref = _registry_task_id(tid)
+                    if task_ref:
+                        try:
+                            registry = get_task_registry()
+                            registry.assign_task(
+                                task_id=task_ref,
+                                dev_room=target_room,
+                                summary=title,
+                                instructions=rest,
+                                pm_room="pm",
+                                assignee_label=target_room,
+                                title=title,
+                                detail=rest,
+                                spec_snippet=rest,
+                                source_doc="addressed",
+                            )
+                        except TaskRegistryError as exc:
+                            logger.debug(
+                                "registry assign failed for manual forward %s: %s",
+                                task_ref,
+                                exc,
+                            )
 
                     # Start mirroring first to capture the entire turn
                     asyncio.create_task(_mirror_turn_to_pm(target_room, task_id=tid))
@@ -2313,6 +2850,28 @@ routes = [
     Route("/api/run_spec/preview", run_spec_preview, methods=["POST"]),
     Route("/chat/{room}", chat_send, methods=["POST"]),
     Route("/events/{room}", sse_events, methods=["GET"]),
+    Route(
+        "/api/task_registry/pm.assign_task",
+        api_task_registry_assign,
+        methods=["POST"],
+    ),
+    Route(
+        "/api/task_registry/dev.task_update",
+        api_task_registry_dev_update,
+        methods=["POST"],
+    ),
+    Route(
+        "/api/task_registry/pm.confirm_task",
+        api_task_registry_confirm,
+        methods=["POST"],
+    ),
+    Route("/api/task_registry/tasks", api_task_registry_list, methods=["GET"]),
+    Route(
+        "/api/task_registry/mcp.health",
+        api_task_registry_mcp_health,
+        methods=["POST"],
+    ),
+    Route("/api/task_registry/copy_from_dev", api_copy_from_dev, methods=["POST"]),
 ]
 middlewares = [
     Middleware(
@@ -2424,6 +2983,15 @@ async def _pm_watch_loop():
                         except Exception:
                             task_id = None
                 if task_id:
+                    err_text = _event_payload_to_text(evt) or "codex run failed"
+                    _registry_record_update(
+                        task_id,
+                        status="blocked",
+                        summary="Command run failed; retrying",
+                        details=err_text,
+                        actor_room="pm",
+                        actor_kind="pm",
+                    )
                     count = _inc_retry(task_id)
                     if count <= max_retry:
                         msg = (
@@ -2441,6 +3009,14 @@ async def _pm_watch_loop():
                         from .db import set_task_status as _set_task_status
 
                         _set_task_status(task_id, "failed", err="auto-retries exceeded")
+                        _registry_record_update(
+                            task_id,
+                            status="failed",
+                            summary="Retries exhausted",
+                            details=err_text,
+                            actor_room="pm",
+                            actor_kind="pm",
+                        )
                         msg2 = (
                             f"orchestrator: task {task_id} failed after {count} "
                             "retries"
@@ -2522,6 +3098,7 @@ async def _pm_watch_loop():
                             if row:
                                 _set_status(row[0], "done")
                                 _set_out(row[0], _msg)
+                                _registry_handle_legacy_done(row[0], _msg)
                             await _publish_event(
                                 "pm",
                                 {
@@ -2539,12 +3116,16 @@ async def _pm_watch_loop():
                             # Ask DEV to continue and include the explicit done token
                             hint = _get("pm", "pm_active_task")
                             target = f"[task:{hint}] " if hint else ""
+                            task_ref = f"task:{hint}" if hint else "the active task"
                             await _enqueue_message(
                                 "dev",
                                 (
                                     f"{target}Continue until the task is complete. "
-                                    "When finished, include '[task:N] done' "
-                                    "in your reply."
+                                    "When you're ready for review, call the "
+                                    "dev.task_update tool (POST "
+                                    "/api/task_registry/dev.task_update) "
+                                    f"with task_id '{task_ref}' and status "
+                                    "'ready_for_review'."
                                 ),
                                 role="pm-agent",
                             )
@@ -2561,18 +3142,33 @@ async def _pm_watch_loop():
                     continue
                 if active_id:
                     try:
-                        _set_status(int(active_id), "done")
+                        target_id = int(active_id)
+                        _set_status(target_id, "done")
                         if last:
-                            _set_out(int(active_id), last["message"])  # type: ignore[index]
+                            _set_out(target_id, last["message"])  # type: ignore[index]
                     except Exception:
+                        target_id = None
                         if row:
                             _set_status(row[0], "done")
                             if last:
                                 _set_out(row[0], last["message"])  # type: ignore[index]
+                            target_id = row[0]
+                    else:
+                        if last:
+                            target_id = target_id
+                        else:
+                            target_id = int(active_id)
                 elif row:
                     _set_status(row[0], "done")
                     if last:
                         _set_out(row[0], last["message"])  # type: ignore[index]
+                    target_id = row[0]
+                else:
+                    target_id = None
+                if target_id is not None:
+                    _registry_handle_legacy_done(
+                        target_id, last.get("message") if last else None
+                    )
                 nxt = await pm_next_and_dispatch(
                     _enqueue_message, "pm", on_dispatch=_on_task_dispatch
                 )
@@ -3237,6 +3833,9 @@ app.add_route("/ui/provider/{room}", ui_set_provider, methods=["POST"])
 app.add_route("/ui/upload/{room}", ui_upload, methods=["POST"])
 app.add_route("/ui/run_spec/start/{room}", ui_run_spec_start, methods=["POST"])
 app.add_route("/ui/tasks/{room}", ui_tasks, methods=["GET"])
+
+
+app.add_route("/ui/task_registry", ui_task_registry_panel, methods=["GET"])
 app.add_route("/ui/task/dispatch_one/{room}", ui_task_dispatch_one, methods=["POST"])
 app.add_route("/ui/prompts/{room}", ui_prompts_get, methods=["GET"])
 app.add_route("/ui/prompts/{room}", ui_prompts_save, methods=["POST"])
@@ -3252,6 +3851,28 @@ async def ui_task_status(request: Request) -> HTMLResponse:
     if task_id <= 0 or action not in {"done", "retry", "in_progress", "todo"}:
         return HTMLResponse("", status_code=400)
     _set_status(task_id, action)
+    if action == "done":
+        _registry_confirm_task(
+            task_id,
+            decision="accepted",
+            notes="Marked done via UI",
+        )
+    elif action in {"retry", "in_progress"}:
+        _registry_record_update(
+            task_id,
+            status="in_progress",
+            summary="Reopened via UI",
+            actor_room="pm",
+            actor_kind="pm",
+        )
+    elif action == "todo":
+        _registry_record_update(
+            task_id,
+            status="pending",
+            summary="Reset to todo via UI",
+            actor_room="pm",
+            actor_kind="pm",
+        )
     return HTMLResponse("", status_code=204)
 
 
@@ -3280,6 +3901,13 @@ async def ui_task_cancel_all(request: Request) -> HTMLResponse:
     for t in tasks:
         if t["status"] != "done":
             _set_status(t["id"], "failed")
+            _registry_record_update(
+                t["id"],
+                status="failed",
+                summary="Cancelled via UI",
+                actor_room="pm",
+                actor_kind="pm",
+            )
     _set_setting("pm", "pm_active", "0")
     _set_setting("pm", "pm_block_agent", "1")
     _set_setting("pm", "pm_active_task", "")
@@ -3307,6 +3935,13 @@ async def ui_task_resume(request: Request) -> HTMLResponse:
     for t in tasks:
         if t["status"] in {"failed", "in_progress"}:
             _set_status(t["id"], "retry")
+            _registry_record_update(
+                t["id"],
+                status="in_progress",
+                summary="Resumed via UI",
+                actor_room="pm",
+                actor_kind="pm",
+            )
     _set_setting("pm", "pm_active", "1")
     _set_setting("pm", "pm_block_agent", "0")
     _set_setting("pm", "pm_active_task", "")

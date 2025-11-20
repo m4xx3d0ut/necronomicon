@@ -1,0 +1,125 @@
+import httpx
+
+from server.mcp.task_registry import TaskRegistryAPI, TaskRegistryMCPHandler
+
+
+class DummyAPI(TaskRegistryAPI):
+    def __init__(self) -> None:
+        self.calls: list[tuple[str, dict]] = []
+
+    def assign_task(self, payload):
+        self.calls.append(("assign", payload))
+        return {"task": {"task_id": payload["task_id"], "state": "in_progress"}}
+
+    def dev_update(self, payload):
+        self.calls.append(("update", payload))
+        return {"task": {"task_id": payload["task_id"], "state": payload["status"]}}
+
+    def confirm_task(self, payload):
+        self.calls.append(("confirm", payload))
+        return {"task": {"task_id": payload["task_id"], "state": payload["decision"]}}
+
+    def copy_from_dev(self, payload):  # type: ignore[override]
+        self.calls.append(("copy", payload))
+        return {
+            "copied": "file",
+            "source": payload["source_path"],
+            "destination": payload["dest_path"],
+        }
+
+    def health(self):  # type: ignore[override]
+        self.calls.append(("health", {}))
+        return {"status": "ok"}
+
+
+def test_tool_definitions_include_expected_names():
+    handler = TaskRegistryMCPHandler(DummyAPI())
+    names = {t["name"] for t in handler.tool_definitions()}
+    assert {
+        "pm.assign_task",
+        "dev.task_update",
+        "pm.confirm_task",
+        "task_registry.health",
+    }.issubset(names)
+
+
+def test_call_assign_tool_invokes_api():
+    api = DummyAPI()
+    handler = TaskRegistryMCPHandler(api)
+    result = handler.call_tool(
+        "pm.assign_task",
+        {
+            "task_id": "task:9",
+            "dev_agent_id": "dev",
+            "instructions": "touch file",
+            "summary": "Test",
+        },
+    )
+    assert not result.is_error
+    assert api.calls[0][0] == "assign"
+    assert "task:9" in result.content[0]["text"]
+
+
+def test_dev_update_missing_fields_returns_error():
+    handler = TaskRegistryMCPHandler(DummyAPI())
+    result = handler.call_tool("dev.task_update", {"task_id": "task:3"})
+    assert result.is_error
+    assert "Missing required" in result.content[0]["text"]
+
+
+def test_confirm_tool_success():
+    api = DummyAPI()
+    handler = TaskRegistryMCPHandler(api)
+    result = handler.call_tool(
+        "pm.confirm_task",
+        {"task_id": "task:1", "decision": "accepted", "notes": "Looks good"},
+    )
+    assert not result.is_error
+    assert api.calls[-1][0] == "confirm"
+
+
+def test_copy_tool_calls_api():
+    api = DummyAPI()
+    handler = TaskRegistryMCPHandler(api)
+    result = handler.call_tool(
+        "pm.copy_from_dev",
+        {
+            "dev_room": "dev0",
+            "source_path": "dist",
+            "dest_path": "staging/dist",
+            "overwrite": True,
+        },
+    )
+    assert not result.is_error
+    assert api.calls[-1] == (
+        "copy",
+        {
+            "dev_room": "dev0",
+            "source_path": "dist",
+            "dest_path": "staging/dist",
+            "overwrite": True,
+        },
+    )
+
+
+def test_health_tool_calls_api():
+    api = DummyAPI()
+    handler = TaskRegistryMCPHandler(api)
+    result = handler.call_tool("task_registry.health", {})
+    assert not result.is_error
+    assert api.calls[-1][0] == "health"
+    assert "health" in result.content[0]["text"]
+
+
+def test_http_errors_are_reported(monkeypatch):
+    class FailingAPI(DummyAPI):
+        def dev_update(self, payload):  # type: ignore[override]
+            raise httpx.RequestError("boom", request=None)
+
+    handler = TaskRegistryMCPHandler(FailingAPI())
+    result = handler.call_tool(
+        "dev.task_update",
+        {"task_id": "task:1", "status": "in_progress", "summary": "ping"},
+    )
+    assert result.is_error
+    assert "HTTP error" in result.content[0]["text"]

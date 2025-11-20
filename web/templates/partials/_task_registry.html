@@ -1,0 +1,55 @@
+{% if tasks|length == 0 %}
+  <div class="msg">No structured tasks yet. Assign work via <code>pm.assign_task</code>.</div>
+{% else %}
+  {% for task in tasks %}
+    <div class="task-card">
+      <div class="task-card-header">
+        <div>
+          <strong>{{ task.task_id }}</strong>
+          {% if task.title %}
+            <span class="task-card-title">{{ task.title }}</span>
+          {% endif %}
+        </div>
+        <span class="task-badge state-{{ task.state }}">{{ task.state.replace('_',' ') }}</span>
+      </div>
+      <div class="task-card-body">
+        {% if task.last_update_summary %}
+          <p class="task-summary">{{ task.last_update_summary }}</p>
+        {% elif task.detail %}
+          <p class="task-summary">{{ task.detail }}</p>
+        {% endif %}
+        <dl>
+          <div>
+            <dt>Assignee</dt>
+            <dd>{{ task.assignee_label or task.assignee_room or '—' }}</dd>
+          </div>
+          <div>
+            <dt>Source</dt>
+            <dd>{{ task.source_doc or 'run spec' }}</dd>
+          </div>
+          <div>
+            <dt>Updated</dt>
+            <dd>{{ task.last_update_ts or task.updated_ts }}</dd>
+          </div>
+        </dl>
+      </div>
+      {% if task.history %}
+        <details class="task-history">
+          <summary>Recent updates ({{ task.history|length }})</summary>
+          <ul>
+            {% for entry in task.history %}
+              <li>
+                <span class="task-history-status state-{{ entry.status }}">{{ entry.status.replace('_',' ') }}</span>
+                <span class="task-history-summary">{{ entry.summary }}</span>
+                <span class="task-history-meta">{{ entry.actor_room or entry.actor_kind }} • {{ entry.created_ts }}</span>
+                {% if entry.details %}
+                  <pre>{{ entry.details }}</pre>
+                {% endif %}
+              </li>
+            {% endfor %}
+          </ul>
+        </details>
+      {% endif %}
+    </div>
+  {% endfor %}
+{% endif %}

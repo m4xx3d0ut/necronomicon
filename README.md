@@ -39,10 +39,35 @@ Make Targets
 
 PM Orchestrator (Markdown → Tasks → Dev)
 - In the PM pane, click “Run Spec” to upload a `.md` file. The PM agent extracts atomic tasks (OpenAI if configured; fallback uses headings). New: multi-agent Run Specs support blocks like `# DEV0: FastAPI` / `---` / `# TEST1: Node` with a final `# INTEG TEST` block; tasks route to the matching DEV label and stream back into PM.
-- The first task is dispatched to Dev automatically with a reminder to include `[task:N] done` upon completion.
+- The first task is dispatched to Dev automatically with a reminder to use the structured tool `dev.task_update` (POST `/api/task_registry/dev.task_update`) so the registry reflects every heartbeat and completion.
 - On Dev ‘done’, PM marks the current task done and dispatches the next. On error, PM auto‑retries up to `pm_max_retry`.
 - Use the Tasks panel to filter, Mark Done/Retry/Failed, Reopen, Dispatch next, and Export CSV.
 - View a compact dashboard at `/tasks` (auto‑refreshing).
+
+Structured Task Registry
+- `/tasks` now includes a “Structured Task Timeline” card backed by `server/task_registry.py`. It shows each `task:ID`, assignee, and the last few `dev.task_update` calls so PMs can see blocked/ready-for-review states without parsing prose.
+- PM/DEV MCP tools map directly to HTTP endpoints:
+  - `POST /api/task_registry/pm.assign_task` — payload `{task_id, dev_agent_id, instructions, summary}` seeds/updates a task and moves it to `in_progress`.
+  - `POST /api/task_registry/dev.task_update` — payload `{task_id, status, summary, details?, evidence?}` records heartbeat/blocked/ready-for-review updates.
+  - `POST /api/task_registry/pm.confirm_task` — payload `{task_id, decision: accepted|changes_requested, notes?}` finalizes review.
+  - `POST /api/task_registry/copy_from_dev` — payload `{dev_room, source_path, dest_path, overwrite?}` copies files/dirs from a DEV workspace into the PM workspace (exposed via the `pm.copy_from_dev` MCP tool) so integration tasks can stage assets without hand-written rsync commands.
+- The MCP server wrapper at `tools/task_registry_mcp_server.py` exposes those endpoints as real MCP tools so Codex can invoke them natively. The bundled `config/codex_pm_config.toml` now seeds `~/.codex/config.toml` with:
+
+  ```toml
+  [mcp_servers.task_registry]
+  command = "/usr/bin/python3"  # automatically filled with the backend's interpreter
+  args = ["tools/task_registry_mcp_server.py"]
+  cwd = "{{REPO_ROOT}}"
+  env = { TASK_REGISTRY_API_BASE = "http://localhost:8800" }
+  ```
+
+  `server/app.py` replaces `{{REPO_ROOT}}` with the actual repo path when it copies this template into `$CODEX_HOME/config.toml`, so no manual edits are required. If your backend runs elsewhere, override `TASK_REGISTRY_API_BASE` before launching the MCP server (either by editing the config entry or exporting the env var).
+- Verify the wiring via `codex mcp list` (should show `task_registry`) and `codex mcp get task_registry`. Once the MCP server is enabled, the PM/DEV prompts will mention `pm.assign_task`, `dev.task_update`, and `pm.confirm_task` as first-class tools and Codex will call them directly instead of attempting HTTP requests inside the agent context.
+- In any PM/DEV pane you can run `/mcp list` to execute `codex mcp list` from the backend and stream the current server list into the timeline for quick confirmation.
+- `GET /api/task_registry/tasks?states=ready_for_review&history=5` returns JSON for automation; the HTMX panel polls `/ui/task_registry` every ~12s and exposes filters for state + history depth.
+- CLI helpers:
+  - `make task-log TASKARGS="--state in_progress --history 5"` prints a textual snapshot.
+  - `make smoke-tasks` runs a deterministic assign → blocked → ready_for_review → accepted flow against the SQLite registry.
 
 Run Modes
 - Simulated Apply (default): Patch bubbles stream; Apply button publishes patch/log/done — no filesystem writes.
@@ -67,7 +92,7 @@ PM ↔ Dev
 - In the PM pane, type `/to-dev …` to forward a message to the Dev room, or just address the DEV agent directly from its pane. Optionally set `PM_AGENT_MODE=openai` to rewrite PM text into a developer instruction.
 - Multi-line PM fanout: send one message with lines like `DEV1: /status` and `TEST1: /status`; each line routes to the matching agent and streams back into PM with the label prefix.
 - In the Files sidebar, right-click any file and use “Send to PM/DEV” to attach the snippet to whichever pane is active. Attachments show up as chips next to the composer, can be stacked, and the file contents ride along with your next message without bloating chat history.
- - Strict ack: Dev should include `[task:N] done` when a step is complete (the PM reminder is sent with each dispatch).
+- Structured ack: Dev must POST `/api/task_registry/dev.task_update` with status `ready_for_review` (and summary/evidence) when a task is complete; `[task:N] done` is still parsed as a compatibility fallback.
 
 PM Workspaces
 - Every PM agent gets a dedicated git-initialized workspace under `PM_WORKDIRS` (defaults to `local_pm_workdirs/`). The default PM lives in `local_pm_workdirs/default`; new rooms receive `<room>-<timestamp>` folders so the Codex CLI always runs from their sandbox.

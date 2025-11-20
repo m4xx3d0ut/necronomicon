@@ -19,6 +19,10 @@
     {
       "label": "node-sdk",
       "path": "/home/m4xx3d0ut/git/node-sdk"
+    },
+    {
+      "label": "run-spec-agent-test",
+      "path": "/home/m4xx3d0ut/git/run-spec-agent-test"
     }
   ]
 }

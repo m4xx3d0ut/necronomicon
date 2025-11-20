@@ -15,6 +15,8 @@ import os
 
 import httpx
 
+from server.mcp.task_registry import TaskRegistryAPI
+
 
 async def main() -> None:
     parser = argparse.ArgumentParser()
@@ -25,7 +27,22 @@ async def main() -> None:
     parser.add_argument("--message", default=os.getenv("CODEX_SMOKE_MESSAGE", "status"))
     parser.add_argument("--workspace", default=os.getenv("CODEX_SMOKE_WORKSPACE", "."))
     parser.add_argument("--thread-id", default=os.getenv("CODEX_SMOKE_THREAD_ID", None))
+    parser.add_argument(
+        "--mode",
+        choices=["stream", "mcp-health"],
+        default=os.getenv("CODEX_SMOKE_MODE", "stream"),
+    )
+    parser.add_argument(
+        "--backend-url",
+        default=os.getenv("CODEX_SMOKE_BACKEND_URL", "http://localhost:8800"),
+    )
     args = parser.parse_args()
+
+    if args.mode == "mcp-health":
+        api = TaskRegistryAPI(base_url=args.backend_url)
+        data = api.health()
+        print(f"task_registry.health -> {data.get('status')}")
+        return
 
     payload = {
         "message": args.message,

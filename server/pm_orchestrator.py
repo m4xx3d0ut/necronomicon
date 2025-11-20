@@ -1,6 +1,8 @@
 from __future__ import annotations
 
+import asyncio
 import json
+import logging
 import os
 import re
 import subprocess
@@ -10,6 +12,7 @@ from typing import Any, Callable, List, Optional
 
 import httpx
 
+from .codex_cli import CodexCLIError, codex_mcp_list_entries
 from .db import (
     add_agent,
     add_tasks,
@@ -25,9 +28,79 @@ from .db import (
 )
 from .fs import get_repo_choices
 from .run_spec_parser import RunSpecError, parse_run_spec
+from .task_registry import TaskRegistryError, get_task_registry
 from .workspaces import ensure_pm_workspace, link_repo_into_workspace
 
 SCHEMA_MULTI = "multi-agent-v1"
+logger = logging.getLogger(__name__)
+
+_TASK_REGISTRY_MCP_READY = False
+_TASK_REGISTRY_MCP_WARNED = False
+_TASK_REGISTRY_MCP_LOCK = asyncio.Lock()
+
+
+async def _ensure_task_registry_mcp_ready(
+    enqueue_message,
+    room: str,
+    *,
+    max_attempts: int | None = None,
+    delay_seconds: float | None = None,
+) -> bool:
+    """Verify `codex mcp list` reports the task_registry server before dispatching.
+
+    To avoid spamming Codex, the health probe is guarded by a lock and caches the
+    positive result for the life of the process.
+    """
+
+    global _TASK_REGISTRY_MCP_READY, _TASK_REGISTRY_MCP_WARNED
+    if _TASK_REGISTRY_MCP_READY:
+        return True
+    attempts = max(1, int(max_attempts or int(os.getenv("TASK_REGISTRY_MCP_HEALTH_ATTEMPTS", "5"))))
+    delay = float(delay_seconds or float(os.getenv("TASK_REGISTRY_MCP_HEALTH_DELAY", "1.5")))
+    async with _TASK_REGISTRY_MCP_LOCK:
+        if _TASK_REGISTRY_MCP_READY:
+            return True
+        for attempt in range(1, attempts + 1):
+            try:
+                entries = await codex_mcp_list_entries()
+            except CodexCLIError as exc:
+                message = f"MCP list failed: {exc}"
+                logger.warning(
+                    "task_registry MCP health check failed (%s/%s): %s",
+                    attempt,
+                    attempts,
+                    exc,
+                )
+            else:
+                ready = any(
+                    (
+                        (entry.get("name") or entry.get("id")) == "task_registry"
+                        and entry.get("enabled", True)
+                    )
+                    for entry in entries
+                )
+                if ready:
+                    _TASK_REGISTRY_MCP_READY = True
+                    _TASK_REGISTRY_MCP_WARNED = False
+                    return True
+                message = "task_registry MCP server not advertised yet"
+                logger.info(
+                    "task_registry MCP not yet available (%s/%s)", attempt, attempts
+                )
+            if enqueue_message and not _TASK_REGISTRY_MCP_WARNED:
+                await enqueue_message(
+                    room,
+                    (
+                        "Task registry MCP server isn't ready. Waiting before "
+                        "dispatching Run Spec tasks.\n"
+                        f"Last check: {message}"
+                    ),
+                    role="system",
+                )
+                _TASK_REGISTRY_MCP_WARNED = True
+            if attempt < attempts:
+                await asyncio.sleep(delay)
+        return False
 
 
 def _is_integration_label(label: str | None) -> bool:
@@ -130,6 +203,114 @@ def _ensure_agent_docs(target_rooms: list[str], tasks: list[dict]) -> None:
             plan_path.write_text("\n".join(lines), encoding="utf-8")
         except Exception:
             pass
+
+
+def _registry_task_id(raw: Any) -> Optional[str]:
+    try:
+        if raw is None:
+            return None
+        return f"task:{int(raw)}"
+    except Exception:
+        return None
+
+
+def _parse_depends(raw: Any) -> Optional[list[str]]:
+    if not raw:
+        return None
+    try:
+        if isinstance(raw, str):
+            data = json.loads(raw)
+        else:
+            data = raw
+        if isinstance(data, list):
+            return [str(item) for item in data]
+    except Exception:
+        return None
+    return None
+
+
+def _registry_metadata_from_task(row: dict[str, Any]) -> dict[str, Any]:
+    metadata: dict[str, Any] = {}
+    for key in (
+        "agent_label",
+        "target_room",
+        "target_path",
+        "source_doc",
+        "source_schema",
+    ):
+        value = row.get(key)
+        if value:
+            metadata[key] = value
+    if row.get("block_seq") is not None:
+        metadata["block_seq"] = row.get("block_seq")
+    depends = _parse_depends(row.get("depends_on"))
+    if depends:
+        metadata["depends_on"] = depends
+    return metadata
+
+
+def _registry_seed_room(room: str) -> None:
+    try:
+        registry = get_task_registry()
+    except Exception:
+        return
+    for task in list_tasks(room):
+        task_dict = dict(task)
+        task_id = _registry_task_id(task_dict.get("id"))
+        if not task_id:
+            continue
+        metadata = _registry_metadata_from_task(task_dict)
+        try:
+            registry.create_or_update_task(
+                task_id,
+                title=task_dict.get("title"),
+                detail=task_dict.get("detail"),
+                spec_snippet=task_dict.get("detail"),
+                source_doc=task_dict.get("source_doc"),
+                ordinal=task_dict.get("seq"),
+                created_by=room,
+                metadata=metadata,
+            )
+        except TaskRegistryError as exc:
+            logger.debug("registry upsert failed for %s: %s", task_id, exc)
+
+
+def _registry_assign_task(row: dict[str, Any], room: str) -> None:
+    task_id = _registry_task_id(row.get("id"))
+    if not task_id:
+        return
+    dev_room = row.get("target_room") or "dev"
+    summary = row.get("title") or row.get("detail") or f"Task {row.get('id')}"
+    instructions = row.get("detail") or summary
+    metadata = _registry_metadata_from_task(row)
+    try:
+        registry = get_task_registry()
+        registry.assign_task(
+            task_id=task_id,
+            dev_room=dev_room,
+            summary=summary,
+            instructions=instructions,
+            pm_room=room,
+            assignee_label=row.get("agent_label"),
+            title=row.get("title"),
+            detail=row.get("detail"),
+            spec_snippet=row.get("detail"),
+            source_doc=row.get("source_doc"),
+            ordinal=row.get("seq"),
+            metadata=metadata,
+        )
+    except TaskRegistryError as exc:
+        logger.debug("registry assign failed for %s: %s", task_id, exc)
+
+
+def _structured_status_reminder(task_id: str) -> str:
+    return (
+        "Status updates must use the MCP tool `dev.task_update` (available in your "
+        "tool list) with "
+        f"task_id '{task_id}'. Send status 'in_progress' for heartbeats, "
+        "'blocked' when waiting on PM, and 'ready_for_review' with summary + "
+        "evidence once work is complete. Legacy [task:N] tokens are fallback-only."
+    )
 
 
 def _normalize_provider(value: str | None) -> str:
@@ -417,6 +598,10 @@ async def start_from_markdown(
         _ensure_agent_docs(target_rooms, tasks)
     else:
         add_tasks(room, source_doc, tasks)
+    try:
+        _registry_seed_room(room)
+    except Exception:
+        logger.debug("registry seed skipped for room %s", room)
     set_setting(room, "pm_source", source_doc)
     set_setting(room, "pm_run_schema", schema)
     if activate:
@@ -472,18 +657,25 @@ async def dispatch_ready_tasks(
     schema = get_setting(room, "pm_run_schema") or "legacy"
     dispatched: list[dict] = []
 
+    if schema == SCHEMA_MULTI and pending:
+        ready = await _ensure_task_registry_mcp_ready(enqueue_message, room)
+        if not ready:
+            logger.warning(
+                "Deferring dispatch for room %s until task_registry MCP is ready",
+                room,
+            )
+            return []
     if schema != SCHEMA_MULTI:
         t = pending[0]
         set_task_status(t["id"], "in_progress")
         set_setting(room, "pm_active", "1")
         set_setting(room, "pm_active_task", str(t["id"]))
+        _registry_assign_task(t, room)
+        task_ref = _registry_task_id(t.get("id")) or f"task:{t['id']}"
         await enqueue_message("dev", f"[task:{t['id']}] {t['detail']}", role="pm-agent")
         await enqueue_message(
             "dev",
-            (
-                f"Reminder: when you finish, include '[task:{t['id']}] done' "
-                "and a one-line summary."
-            ),
+            _structured_status_reminder(task_ref),
             role="pm-agent",
         )
         dispatched.append(dict(t))
@@ -512,6 +704,8 @@ async def dispatch_ready_tasks(
         set_task_status(t["id"], "in_progress")
         set_setting(room, "pm_active", "1")
         set_setting(room, "pm_active_task", str(t["id"]))
+        _registry_assign_task(t, room)
+        task_ref = _registry_task_id(t.get("id")) or f"task:{t['id']}"
         if target_room == "pm":
             await enqueue_message(
                 room,
@@ -526,10 +720,7 @@ async def dispatch_ready_tasks(
             )
             await enqueue_message(
                 target_room,
-                (
-                    f"Reminder: when you finish, include '[task:{t['id']}] done' "
-                    "and a one-line summary."
-                ),
+                _structured_status_reminder(task_ref),
                 role="pm-agent",
             )
         dispatched.append(dict(t))
@@ -566,13 +757,15 @@ async def dispatch_task_by_id(
     set_setting(room, "pm_active", "1")
     set_setting(room, "pm_active_task", str(task_id))
     target_room = row_dict.get("target_room") or "dev"
+    _registry_assign_task(row_dict, room)
+    task_ref = _registry_task_id(task_id) or f"task:{task_id}"
     await enqueue_message(
         target_room, f"[task:{task_id}] {row_dict['detail']}", role="pm-agent"
     )
     if target_room != "pm":
         await enqueue_message(
             target_room,
-            f"Reminder: when you finish, include '[task:{task_id}] done'",
+            _structured_status_reminder(task_ref),
             role="pm-agent",
         )
     if on_dispatch:
