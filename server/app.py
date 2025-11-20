@@ -647,10 +647,48 @@ _APPROVAL_USAGE = "|".join(CODEX_APPROVAL_CHOICES)
 _SANDBOX_USAGE = "|".join(CODEX_SANDBOX_CHOICES)
 
 _CODEX_ALLOWED_LOOKUP = {m.lower(): m for m in CODEX_ALLOWED_MODELS}
+_MCP_PREFLIGHT_OK = False
 
 
 def _default_full_auto(provider: str | None) -> bool:
     return (provider or "").strip().lower() == "codex-local"
+
+
+def _task_registry_mcp_preflight() -> bool:
+    """
+    Ensure the task_registry MCP server is runnable before kicking off Codex turns.
+
+    Returns True if a single health probe succeeded for this app lifetime; False if it
+    failed. Cached success to avoid repeated subprocess launches.
+    """
+
+    global _MCP_PREFLIGHT_OK
+    if _MCP_PREFLIGHT_OK:
+        return True
+    python_bin = Path(sys.executable).resolve()
+    cmd = [
+        str(python_bin),
+        "tools/task_registry_mcp_server.py",
+        "--health",
+    ]
+    env = os.environ.copy()
+    env.setdefault("TASK_REGISTRY_API_BASE", os.getenv("TASK_REGISTRY_API_BASE", "http://localhost:8800"))
+    try:
+        proc = subprocess.run(
+            cmd,
+            cwd=str(Path(os.getenv("REPO_ROOT", os.getcwd())).resolve()),
+            env=env,
+            stdout=subprocess.PIPE,
+            stderr=subprocess.PIPE,
+            text=True,
+            timeout=10,
+        )
+        if proc.returncode == 0:
+            _MCP_PREFLIGHT_OK = True
+            return True
+        return False
+    except Exception:
+        return False
 
 
 def _default_plan_tool_enabled() -> bool:
@@ -2487,6 +2525,20 @@ async def _enqueue_message(
     use_codex_api = pname == "codex-api"
     use_codex_local = pname == "codex-local"
     if use_codex_api or use_codex_local:
+        if not _task_registry_mcp_preflight():
+            await _publish_event(
+                room,
+                {
+                    "type": "error",
+                    "text": (
+                        "task_registry MCP server is not available. "
+                        "Run `python tools/task_registry_mcp_server.py --health` "
+                        "and retry."
+                    ),
+                },
+            )
+            await _publish_event(room, {"type": "done"})
+            return
         # Only handle local slash commands for human/user input.
         # Forwarded PM instructions (role='pm-agent') should go to the adapter
         # so tests can observe the target room invocation and to keep behavior
