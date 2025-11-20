@@ -668,8 +668,6 @@ def _task_registry_mcp_preflight() -> bool:
     if _MCP_PREFLIGHT_OK:
         return True
     python_bin = Path(sys.executable).resolve()
-    mcp_script = repo_root / "tools" / "task_registry_mcp_server.py"
-    cmd = [str(python_bin), str(mcp_script), "--health"]
     env = os.environ.copy()
     env.setdefault(
         "TASK_REGISTRY_API_BASE",
@@ -693,6 +691,8 @@ def _task_registry_mcp_preflight() -> bool:
         if (cand / "tools/task_registry_mcp_server.py").exists():
             repo_root = cand
     repo_root = repo_root or Path(__file__).resolve().parent.parent
+    mcp_script = repo_root / "tools" / "task_registry_mcp_server.py"
+    cmd = [str(python_bin), str(mcp_script), "--health"]
     existing_py = env.get("PYTHONPATH")
     env["PYTHONPATH"] = (
         f"{repo_root}{os.pathsep}{existing_py}" if existing_py else str(repo_root)
