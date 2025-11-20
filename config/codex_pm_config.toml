@@ -1,7 +1,5 @@
-codex.auth_json_path = "/home/m4xx3d0ut/.codex/auth.json"
-model = "gpt-5.1-codex-mini"
+model = "gpt-5-codex"
 model_reasoning_effort = "medium"
-network_access = true
 sandbox_mode = "danger-full-access"
 
 [projects."/home/m4xx3d0ut/git/ir-napster-music-agent-personas/music-agent-poc"]
@@ -40,10 +38,13 @@ trust_level = "trusted"
 network_access = true
 sandbox_mode = "danger-full-access"
 
-# MCP server that exposes pm.assign_task / dev.task_update / pm.confirm_task tools.
-[mcp_servers.task_registry]
-command = "{{PYTHON_BIN}}"
-args = ["tools/task_registry_mcp_server.py"]
-cwd = "{{REPO_ROOT}}"
-startup_timeout_sec = 20
-env = { TASK_REGISTRY_API_BASE = "http://localhost:8800", TASK_REGISTRY_MCP_DEBUG = "1", TASK_REGISTRY_MCP_LOG = "var/logs/task_registry_mcp.log", PYTHONPATH = "{{REPO_ROOT}}" }
+# # MCP server that exposes pm.assign_task / dev.task_update / pm.confirm_task tools.
+# [mcp_servers.task_registry]
+# command = "{{PYTHON_BIN}}"
+# args = ["tools/task_registry_mcp_server.py"]
+# cwd = "{{REPO_ROOT}}"
+# env = {
+#     TASK_REGISTRY_API_BASE = "http://localhost:8800",
+#     TASK_REGISTRY_MCP_DEBUG = "1",
+#     TASK_REGISTRY_MCP_LOG = "var/logs/task_registry_mcp.log"
+# }

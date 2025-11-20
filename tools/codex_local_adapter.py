@@ -474,6 +474,15 @@ async def _run_codex(
             config=config,
             images=images,
         )
+        _log_adapter(
+            {
+                "stage": "request",
+                "workspace": str(workspace),
+                "thread_id": thread_id,
+                "message": message,
+                "args": args,
+            }
+        )
         try:
             if not (workspace / ".git").exists():
                 if (
@@ -484,33 +493,6 @@ async def _run_codex(
         except Exception:
             pass
         env = os.environ.copy()
-        # Ensure Codex child sees the intended config/home so MCP servers resolve properly.
-        if "CODEX_HOME" not in env:
-            env["CODEX_HOME"] = str(DEFAULT_WORKSPACE)
-        if "CODEX_CONFIG_TOML" not in env:
-            cfg_path = Path(env["CODEX_HOME"]) / "config.toml"
-            env["CODEX_CONFIG_TOML"] = str(cfg_path)
-        cc64 = os.getenv("CODEX_CONFIG_TOML_BASE64")
-        if cc64:
-            env["CODEX_CONFIG_TOML_BASE64"] = cc64
-        # Propagate PYTHONPATH so stdio MCP servers can import our modules.
-        env.setdefault("PYTHONPATH", str(REPO_ROOT))
-        _log_adapter(
-            {
-                "stage": "request",
-                "workspace": str(workspace),
-                "thread_id": thread_id,
-                "message": message,
-                "args": args,
-                "env": {
-                    "CODEX_BIN": CODEX_BIN,
-                    "CODEX_HOME": env.get("CODEX_HOME"),
-                    "CODEX_CONFIG_TOML": env.get("CODEX_CONFIG_TOML"),
-                    "CODEX_CONFIG_TOML_BASE64": bool(env.get("CODEX_CONFIG_TOML_BASE64")),
-                    "PYTHONPATH": env.get("PYTHONPATH"),
-                },
-            }
-        )
         proc = await asyncio.create_subprocess_exec(
             CODEX_BIN,
             *args,
