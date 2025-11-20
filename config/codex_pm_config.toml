@@ -38,7 +38,7 @@ trust_level = "trusted"
 network_access = true
 sandbox_mode = "danger-full-access"
 
-# # MCP server that exposes pm.assign_task / dev.task_update / pm.confirm_task tools.
+# # MCP server that exposes pm_assign_task / dev_task_update / pm_confirm_task tools.
 # [mcp_servers.task_registry]
 # command = "{{PYTHON_BIN}}"
 # args = ["tools/task_registry_mcp_server.py"]

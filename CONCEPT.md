@@ -9,7 +9,7 @@ An HTMX + SSE chat workspace with two personas (PM and Dev). Supports OpenAI (an
 
 ## Agents
 - Dev Agent: runs inside the project path, executes Codex commands, streams logs/patches, and exposes slash commands (e.g., `/open`, `/apply`).
-- PM Agent: server‑side orchestrator that parses specs into tasks, dispatches to Dev, tracks structured `dev.task_update` state (legacy `[task:N] done` tokens remain as a fallback), retries on failure, and provides an admin/tasks dashboard.
+- PM Agent: server‑side orchestrator that parses specs into tasks, dispatches to Dev, tracks structured `dev_task_update` state (legacy `[task:N] done` tokens remain as a fallback), retries on failure, and provides an admin/tasks dashboard.
 
 ## MCP & Integrations
 - Global MCP connections plus per‑agent MCP; adapters exposed back to the UI.

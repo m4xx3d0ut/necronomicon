@@ -309,7 +309,7 @@ def _registry_assign_task(row: dict[str, Any], room: str) -> None:
 
 def _structured_status_reminder(task_id: str) -> str:
     return (
-        "Status updates must use the MCP tool `dev.task_update` (available in your "
+        "Status updates must use the MCP tool `dev_task_update` (available in your "
         "tool list) with "
         f"task_id '{task_id}'. Send status 'in_progress' for heartbeats, "
         "'blocked' when waiting on PM, and 'ready_for_review' with summary + "

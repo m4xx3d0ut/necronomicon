@@ -43,14 +43,14 @@ You suggested:
 
 I’d keep that spirit, but make the tools slightly more structured:
 
-### 2.1. `pm.assign_task`
+### 2.1. `pm_assign_task`
 
 **Who calls it:** PM agent
 **What it does:** Moves a task from `pending` → `in_progress` and binds it to a DEV.
 
 ```jsonc
 {
-  "name": "pm.assign_task",
+  "name": "pm_assign_task",
   "description": "Assign a spec task to a DEV agent and start work.",
   "input_schema": {
     "type": "object",
@@ -74,7 +74,7 @@ This replaces “PM tells DEV what to do in free text only”.
 
 ---
 
-### 2.2. `dev.task_update` (covers both “done” and “need more instructions”)
+### 2.2. `dev_task_update` (covers both “done” and “need more instructions”)
 
 Rather than two separate tools, I’d strongly recommend a single DEV-facing tool with a **status enum**. That gives you:
 
@@ -87,7 +87,7 @@ Rather than two separate tools, I’d strongly recommend a single DEV-facing too
 
 ```jsonc
 {
-  "name": "dev.task_update",
+  "name": "dev_task_update",
   "description": "Report progress or completion status for a task the DEV is working on.",
   "input_schema": {
     "type": "object",
@@ -175,13 +175,13 @@ On the backend/MCP server:
 
 ---
 
-### 2.3. Optional: `pm.confirm_task`
+### 2.3. Optional: `pm_confirm_task`
 
 If you want to distinguish “DEV thinks done” from “PM agrees it’s done”:
 
 ```jsonc
 {
-  "name": "pm.confirm_task",
+  "name": "pm_confirm_task",
   "description": "Mark a task as accepted or rejected after PM review.",
   "input_schema": {
     "type": "object",
@@ -195,7 +195,7 @@ If you want to distinguish “DEV thinks done” from “PM agrees it’s done�
 }
 ```
 
-But you can also implement this as just another `dev.task_update` call **initiated by PM** (“status: done”), depending on how strict you want to be.
+But you can also implement this as just another `dev_task_update` call **initiated by PM** (“status: done”), depending on how strict you want to be.
 
 ---
 
@@ -211,7 +211,7 @@ Instead of relying on `[task:N] done`:
 You are a focused DEV agent working directly in the repo.
 
 - You receive tasks with a stable identifier like "task:1".
-- As you work, you MUST use the `dev.task_update` tool to report progress:
+- As you work, you MUST use the `dev_task_update` tool to report progress:
   - Use `status="in_progress"` for intermediate updates when it’s helpful.
   - Use `status="blocked"` when you cannot proceed and need PM guidance; include what you tried and relevant errors.
   - Use `status="ready_for_review"` when you believe the task is complete and tests have been run.
@@ -227,10 +227,10 @@ No more `[task:N] done` string parsing; done-ness is a field.
 ```text
 You are the PM orchestrator.
 
-- Interpret Run Spec blocks to create and assign tasks via `pm.assign_task`.
-- Expect DEV agents to report their status using `dev.task_update`.
+- Interpret Run Spec blocks to create and assign tasks via `pm_assign_task`.
+- Expect DEV agents to report their status using `dev_task_update`.
 - When you receive `status="blocked"`, inspect the DEV’s evidence and respond with clear, concise instructions. If needed, re-assign or split tasks.
-- When you receive `status="ready_for_review"`, validate work (e.g., by running tests via tools you have) and, if acceptable, finalize the task (e.g. via `pm.confirm_task`).
+- When you receive `status="ready_for_review"`, validate work (e.g., by running tests via tools you have) and, if acceptable, finalize the task (e.g. via `pm_confirm_task`).
 - Keep tasks flowing; do not let work stall if you have enough information to decide.
 ```
 
@@ -246,9 +246,9 @@ Your “task MCP server” can be tiny:
 
 * Hosts the tools:
 
-  * `pm.assign_task`
-  * `dev.task_update`
-  * `pm.confirm_task` (optional)
+  * `pm_assign_task`
+  * `dev_task_update`
+  * `pm_confirm_task` (optional)
 * Keeps an in-memory or persistent map:
 
 ```text
@@ -265,8 +265,8 @@ tasks: {
 
 * Emits events or calls an internal callback to route messages:
 
-  * When `pm.assign_task` called → send instructions into `devX` room.
-  * When `dev.task_update` called → update state + notify PM room.
+  * When `pm_assign_task` called → send instructions into `devX` room.
+  * When `dev_task_update` called → update state + notify PM room.
 
 Because Codex can talk to MCP, you don’t need to change how you spawn agents – just give both PM and DEV agents access to the same MCP tools and identify themselves via their room tags (`dev0`, `pm0`, etc.).
 
@@ -288,7 +288,7 @@ With the new tool protocol, that timeline would look more like:
 
    ```json
    {
-     "tool": "pm.assign_task",
+     "tool": "pm_assign_task",
      "arguments": {
        "task_id": "task:1",
        "dev_agent_id": "dev0",
@@ -304,7 +304,7 @@ With the new tool protocol, that timeline would look more like:
 
    ```json
    {
-     "tool": "dev.task_update",
+     "tool": "dev_task_update",
      "arguments": {
        "task_id": "task:1",
        "status": "blocked",
@@ -326,7 +326,7 @@ With the new tool protocol, that timeline would look more like:
 
    * clarifies expected layout,
    * maybe runs tests via its own tools to see current failure mode,
-   * re-issues instructions with `pm.assign_task` or a plain message.
+   * re-issues instructions with `pm_assign_task` or a plain message.
 
 No more “I sent `done` but I’m actually blocked” confusion – the backend state says `blocked`, not `done`.
 
@@ -339,19 +339,19 @@ A few practical details you’ll probably want:
 1. **Idempotency & double-calls**
 
    * Store a monotonic `update_seq` per task.
-   * If you get repeated `dev.task_update` payloads with the same `task_id` and identical content, treat as idempotent.
+   * If you get repeated `dev_task_update` payloads with the same `task_id` and identical content, treat as idempotent.
 
 2. **One active task per DEV (optional)**
 
-   * In `pm.assign_task`, backend can enforce that each DEV has at most one `in_progress` task unless explicitly overridden.
+   * In `pm_assign_task`, backend can enforce that each DEV has at most one `in_progress` task unless explicitly overridden.
 
 3. **Validation hooks**
 
-   * When PM receives `status="ready_for_review"`, you can have the PM *call another MCP tool* to run tests or diff/format checks before `pm.confirm_task`.
+   * When PM receives `status="ready_for_review"`, you can have the PM *call another MCP tool* to run tests or diff/format checks before `pm_confirm_task`.
 
 4. **Automatic fallbacks**
 
-   * If DEV never calls `dev.task_update` but emits plain text like `[task:1] done`, you can keep a compatibility layer that parses it and synthesizes a `dev.task_update` on the backend.
+   * If DEV never calls `dev_task_update` but emits plain text like `[task:1] done`, you can keep a compatibility layer that parses it and synthesizes a `dev_task_update` on the backend.
 
    That helps you migrate gradually.
 
@@ -363,9 +363,9 @@ If you want a concrete checklist:
 
 1. **Implement MCP server** with:
 
-   * `pm.assign_task`
-   * `dev.task_update`
-   * (optional) `pm.confirm_task`
+   * `pm_assign_task`
+   * `dev_task_update`
+   * (optional) `pm_confirm_task`
 
 2. **Wire Codex / orchestrator** so that:
 
@@ -375,8 +375,8 @@ If you want a concrete checklist:
 3. **Update system prompts** for PM and DEV to:
 
    * Stop talking about `[task:N] done` tokens.
-   * Require `dev.task_update` for state changes.
-   * Require `pm.assign_task` for starting work.
+   * Require `dev_task_update` for state changes.
+   * Require `pm_assign_task` for starting work.
 
 4. **Add a tiny UI/log view** (even just console) that shows:
 
@@ -407,7 +407,7 @@ If you want, I can sketch the exact JSON schema file for that MCP server or a mi
 
 **Phase 2 – MCP tools & backend logic (3-4 days)**
 
-- Expose `pm.assign_task`, `dev.task_update`, and `pm.confirm_task` as MCP tools backed by the registry; enforce auth/role guards and comprehensive error messages for invalid transitions.
+- Expose `pm_assign_task`, `dev_task_update`, and `pm_confirm_task` as MCP tools backed by the registry; enforce auth/role guards and comprehensive error messages for invalid transitions.
 - Add structured evidence attachment support (type/content, optional blob IDs for large logs) with storage quotas and redaction hooks.
 - Emit events (webhooks or internal pub/sub) after each transition so orchestrator, HTMX UI, and logs stay in sync.
 
@@ -415,7 +415,7 @@ If you want, I can sketch the exact JSON schema file for that MCP server or a mi
 
 - Rewrite PM/DEV system prompts per Section 3 so tools are mandatory; include guardrails for heartbeat cadence, blocking etiquette, and review expectations.
 - Update Codex orchestrator to block messages that try to close tasks without corresponding tool calls (fall back to compatibility shim that synthesizes tool calls when legacy `[task:N] done` tokens appear).
-- Record PM acknowledgements through `pm.confirm_task` (or orchestrator-triggered `dev.task_update` with `status="done"`) to maintain an authoritative audit trail.
+- Record PM acknowledgements through `pm_confirm_task` (or orchestrator-triggered `dev_task_update` with `status="done"`) to maintain an authoritative audit trail.
 
 **Phase 4 – Observability & UI (2-3 days)**
 
@@ -431,7 +431,7 @@ If you want, I can sketch the exact JSON schema file for that MCP server or a mi
 
 **Risks & mitigations**
 
-- **Agent drift:** enforce prompt snippets plus automated lint that fails PRs lacking tool references; add CI test ensuring prompts mention `dev.task_update`.
+- **Agent drift:** enforce prompt snippets plus automated lint that fails PRs lacking tool references; add CI test ensuring prompts mention `dev_task_update`.
 - **State desync:** single source of truth in task registry with optimistic locking; orchestrator never mutates task state locally.
 - **Evidence bloat:** cap evidence payload size, store large artifacts in `var/attachments/` with references in history.
 - **Human override:** provide manual admin CLI (`python tools/task_admin.py set-state --force ...`) for emergency corrections, logged and broadcast to PM/DEV agents.

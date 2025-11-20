@@ -26,6 +26,7 @@ def _env_flag(name: str, default: bool = False) -> bool:
 
 _DEBUG_ENABLED = _env_flag("TASK_REGISTRY_MCP_DEBUG", False)
 _DEBUG_LOG_PATH = os.getenv("TASK_REGISTRY_MCP_LOG")
+_RAW_LOG_ENABLED = _env_flag("TASK_REGISTRY_MCP_RAW", False)
 
 
 def _debug_log(message: str) -> None:
@@ -43,6 +44,20 @@ def _debug_log(message: str) -> None:
     except Exception:
         # Debug logging must never crash the server.
         pass
+
+
+def _raw_log(label: str, data: bytes, limit: int = 512) -> None:
+    """Optional hexdump for debugging wire framing."""
+    if not _RAW_LOG_ENABLED:
+        return
+    clipped = data[:limit]
+    hex_part = clipped.hex()
+    try:
+        text_part = clipped.decode("utf-8", "replace")
+    except Exception:
+        text_part = ""
+    suffix = "" if len(data) <= limit else f" +{len(data) - limit}b"
+    _debug_log(f"{label} len={len(data)} hex={hex_part} text={text_part!r}{suffix}")
 
 
 class TaskRegistryAPI:
@@ -92,7 +107,7 @@ class TaskRegistryMCPHandler:
     def tool_definitions(self) -> list[dict[str, Any]]:
         return [
             {
-                "name": "pm.assign_task",
+                "name": "pm_assign_task",
                 "description": (
                     "Assign or reassign a task to a developer. Use this from the PM "
                     "room whenever a Run Spec block or user request should start a "
@@ -129,7 +144,7 @@ class TaskRegistryMCPHandler:
                 },
             },
             {
-                "name": "pm.copy_from_dev",
+                "name": "pm_copy_from_dev",
                 "description": (
                     "Copy files or directories from a DEV workspace into the PM "
                     "workspace for integration or testing."
@@ -163,7 +178,7 @@ class TaskRegistryMCPHandler:
                 },
             },
             {
-                "name": "dev.task_update",
+                "name": "dev_task_update",
                 "description": (
                     "DEV heartbeat channel. Use status 'in_progress' for checkpoints,"
                     " 'blocked' when waiting on PM, and 'ready_for_review' once"
@@ -209,7 +224,7 @@ class TaskRegistryMCPHandler:
                 },
             },
             {
-                "name": "pm.confirm_task",
+                "name": "pm_confirm_task",
                 "description": (
                     "Call from the PM room after reviewing a DEV update. Use"
                     " decision=accepted to mark the task done or"
@@ -232,7 +247,7 @@ class TaskRegistryMCPHandler:
                 },
             },
             {
-                "name": "task_registry.health",
+                "name": "task_registry_health",
                 "description": "Simple health check for the task registry MCP server.",
                 "inputSchema": {
                     "type": "object",
@@ -248,17 +263,17 @@ class TaskRegistryMCPHandler:
         err: str | None = None
         _debug_log(f"tool {name} args_keys={','.join(sorted(args.keys())) or '-'}")
         try:
-            if name == "pm.assign_task":
+            if name == "pm_assign_task":
                 payload = self._build_assign_payload(args)
                 data = self._api.assign_task(payload)
                 task = data.get("task", {})
                 text = self._format_success(
-                    "pm.assign_task",
+                    "pm_assign_task",
                     task,
                     extra="Assigned to {}".format(payload["dev_agent_id"]),
                 )
                 return ToolResult([_text_block(text)])
-            if name == "pm.copy_from_dev":
+            if name == "pm_copy_from_dev":
                 payload = self._build_copy_payload(args)
                 data = self._api.copy_from_dev(payload)
                 text = (
@@ -266,29 +281,29 @@ class TaskRegistryMCPHandler:
                     f"{payload['source_path']} to {payload['dest_path']}"
                 )
                 return ToolResult([_text_block(text)])
-            if name == "dev.task_update":
+            if name == "dev_task_update":
                 payload = self._build_update_payload(args)
                 data = self._api.dev_update(payload)
                 summary = payload.get("summary", "update")
                 text = self._format_success(
-                    "dev.task_update",
+                    "dev_task_update",
                     data.get("task", {}),
                     extra=summary,
                 )
                 return ToolResult([_text_block(text)])
-            if name == "pm.confirm_task":
+            if name == "pm_confirm_task":
                 payload = self._build_confirm_payload(args)
                 data = self._api.confirm_task(payload)
                 text = self._format_success(
-                    "pm.confirm_task",
+                    "pm_confirm_task",
                     data.get("task", {}),
                     extra=payload.get("decision", "decision"),
                 )
                 return ToolResult([_text_block(text)])
-            if name == "task_registry.health":
+            if name == "task_registry_health":
                 data = self._api.health()
                 status = data.get("status", "unknown")
-                return ToolResult([_text_block(f"task_registry.health -> {status}")])
+                return ToolResult([_text_block(f"task_registry_health -> {status}")])
             raise ValueError(f"Unknown tool: {name}")
         except (httpx.RequestError, httpx.HTTPStatusError) as exc:
             message = f"HTTP error calling {name}: {exc}"
@@ -379,6 +394,8 @@ class MCPStdioServer:
         self._handler = handler
         self._shutdown = False
         self._log = _debug_log
+        # Assume LSP-style headers until we see bare JSON.
+        self._use_headers = True
 
     def serve(self) -> None:
         self._log("stdio server started")
@@ -403,10 +420,15 @@ class MCPStdioServer:
                     msg_id,
                     result={
                         "protocolVersion": PROTOCOL_VERSION,
+                        "serverInfo": {
+                            "name": "task_registry",
+                            "title": "Task Registry MCP",
+                            "version": "1.0.0",
+                        },
                         "capabilities": {"tools": {"listChanged": False}},
                         "instructions": (
-                            "Task registry MCP server exposing pm.assign_task, "
-                            "dev.task_update, and pm.confirm_task."
+                            "Task registry MCP server exposing pm_assign_task, "
+                            "dev_task_update, and pm_confirm_task."
                         ),
                     },
                 )
@@ -466,20 +488,41 @@ class MCPStdioServer:
 
     def _read_message(self) -> dict[str, Any] | None:
         headers: dict[str, str] = {}
+
+        # Read first line; handle newline-delimited JSON (rmcp client change)
+        line = sys.stdin.buffer.readline()
+        if not line:
+            self._log("rpc <- EOF")
+            return None
+        _raw_log("stdin line", line)
+        stripped = line.strip()
+
+        # If the client streams JSON messages without Content-Length headers,
+        # accept the single-line JSON payload directly and switch framing mode.
+        if stripped.startswith((b"{", b"[")):
+            self._use_headers = False
+            try:
+                return json.loads(stripped.decode("utf-8"))
+            except Exception as exc:  # pragma: no cover - defensive
+                self._log(f"rpc <- json-decode error: {exc}")
+                return None
+
+        # Otherwise parse LSP-style headers until blank line.
         while True:
+            if not stripped:
+                break
+            if b":" in stripped:
+                key, value = stripped.split(b":", 1)
+                headers[key.decode("ascii", "ignore").lower()] = value.decode(
+                    "utf-8", "ignore"
+                ).strip()
             line = sys.stdin.buffer.readline()
             if not line:
                 self._log("rpc <- EOF")
                 return None
+            _raw_log("stdin line", line)
             stripped = line.strip()
-            if not stripped:
-                break
-            if b":" not in stripped:
-                continue
-            key, value = stripped.split(b":", 1)
-            headers[key.decode("ascii", "ignore").lower()] = value.decode(
-                "utf-8", "ignore"
-            ).strip()
+
         length_str = headers.get("content-length")
         if not length_str:
             self._log("rpc <- missing content-length header")
@@ -489,15 +532,23 @@ class MCPStdioServer:
         if not body:
             self._log("rpc <- empty body")
             return None
+        _raw_log("stdin body", body)
         return json.loads(body.decode("utf-8"))
 
     def _write_message(self, payload: dict[str, Any]) -> None:
         data = json.dumps(payload, separators=(",", ":")).encode("utf-8")
-        header = f"Content-Length: {len(data)}\r\n\r\n".encode("ascii")
-        sys.stdout.buffer.write(header)
-        sys.stdout.buffer.write(data)
-        sys.stdout.buffer.flush()
-        self._log(f"rpc -> wrote {len(data)} bytes")
+        if self._use_headers:
+            header = f"Content-Length: {len(data)}\r\n\r\n".encode("ascii")
+            sys.stdout.buffer.write(header)
+            sys.stdout.buffer.write(data)
+            sys.stdout.buffer.flush()
+            _raw_log("stdout body", data)
+            self._log(f"rpc -> wrote {len(data)} bytes")
+        else:
+            sys.stdout.buffer.write(data + b"\n")
+            sys.stdout.buffer.flush()
+            _raw_log("stdout body (newline)", data)
+            self._log(f"rpc -> wrote {len(data)} bytes (newline)")
 
     def _respond(
         self,

@@ -563,7 +563,7 @@ def _auto_close_done_enabled() -> bool:
 DEV_SYSTEM_PROMPT = (
     "You are a focused DEV agent working directly in the repo. Apply commands and "
     "code changes concisely and safely. Report progress via the MCP tool "
-    "`dev.task_update` with {task_id, status, summary, details?, evidence?}. Use "
+    "`dev_task_update` with {task_id, status, summary, details?, evidence?}. Use "
     "status 'in_progress' for heartbeats, 'blocked' when waiting on PM, and "
     "'ready_for_review' once the patch + tests are done. The host environment "
     "already checks the task_registry MCP server, so do not attempt to run `/mcp "
@@ -575,8 +575,8 @@ DEV_USER_PREFIX = "DEV: "
 
 PM_SYSTEM_PROMPT = (
     "You are the PM orchestrator. Interpret Run Spec blocks, keep tasks moving, "
-    "and avoid stalling. ALWAYS register work via the MCP tool `pm.assign_task` so "
-    "each task has an owner. Expect DEV status via `dev.task_update`; if missing, "
+    "and avoid stalling. ALWAYS register work via the MCP tool `pm_assign_task` so "
+    "each task has an owner. Expect DEV status via `dev_task_update`; if missing, "
     "prompt once then synthesize an update yourself using the same tool so the "
     "registry stays accurate. The backend pre-verifies the task_registry MCP "
     "server, so do not run `/mcp list` or related shell commands; just proceed. "
@@ -585,7 +585,7 @@ PM_SYSTEM_PROMPT = (
     "status fallbacks. For file movement, use the MCP tool `pm.copy_from_dev` to "
     "copy paths from the DEV workspace into the PM workspace instead of editing "
     "symlinks or external mounts; supply dev_room, source_path (relative to DEV), "
-    "and dest_path under PM. Use `pm.confirm_task` after reviewing DEV output. "
+    "and dest_path under PM. Use `pm_confirm_task` after reviewing DEV output. "
     "Keep instructions concise."
 )
 PM_USER_PREFIX = "PM: "
@@ -776,9 +776,9 @@ async def _codex_mcp_list_summary() -> str:
             status = res.get("status", "unknown")
             detail = res.get("detail") or res.get("message")
             extra = f" ({detail})" if detail else ""
-            return f"- task_registry.health: {status}{extra}"
+            return f"- task_registry_health: {status}{extra}"
         except Exception as exc:  # pragma: no cover - defensive
-            return f"- task_registry.health: error {exc}"
+            return f"- task_registry_health: error {exc}"
 
     try:
         entries = await codex_mcp_list_entries()
@@ -3350,7 +3350,7 @@ async def _pm_watch_loop():
                                 (
                                     f"{target}Continue until the task is complete. "
                                     "When you're ready for review, call the "
-                                    "dev.task_update tool (POST "
+                                    "dev_task_update tool (POST "
                                     "/api/task_registry/dev.task_update) "
                                     f"with task_id '{task_ref}' and status "
                                     "'ready_for_review'."

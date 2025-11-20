@@ -36,10 +36,10 @@ def test_tool_definitions_include_expected_names():
     handler = TaskRegistryMCPHandler(DummyAPI())
     names = {t["name"] for t in handler.tool_definitions()}
     assert {
-        "pm.assign_task",
-        "dev.task_update",
-        "pm.confirm_task",
-        "task_registry.health",
+        "pm_assign_task",
+        "dev_task_update",
+        "pm_confirm_task",
+        "task_registry_health",
     }.issubset(names)
 
 
@@ -47,7 +47,7 @@ def test_call_assign_tool_invokes_api():
     api = DummyAPI()
     handler = TaskRegistryMCPHandler(api)
     result = handler.call_tool(
-        "pm.assign_task",
+        "pm_assign_task",
         {
             "task_id": "task:9",
             "dev_agent_id": "dev",
@@ -62,7 +62,7 @@ def test_call_assign_tool_invokes_api():
 
 def test_dev_update_missing_fields_returns_error():
     handler = TaskRegistryMCPHandler(DummyAPI())
-    result = handler.call_tool("dev.task_update", {"task_id": "task:3"})
+    result = handler.call_tool("dev_task_update", {"task_id": "task:3"})
     assert result.is_error
     assert "Missing required" in result.content[0]["text"]
 
@@ -71,7 +71,7 @@ def test_confirm_tool_success():
     api = DummyAPI()
     handler = TaskRegistryMCPHandler(api)
     result = handler.call_tool(
-        "pm.confirm_task",
+        "pm_confirm_task",
         {"task_id": "task:1", "decision": "accepted", "notes": "Looks good"},
     )
     assert not result.is_error
@@ -82,7 +82,7 @@ def test_copy_tool_calls_api():
     api = DummyAPI()
     handler = TaskRegistryMCPHandler(api)
     result = handler.call_tool(
-        "pm.copy_from_dev",
+        "pm_copy_from_dev",
         {
             "dev_room": "dev0",
             "source_path": "dist",
@@ -105,7 +105,7 @@ def test_copy_tool_calls_api():
 def test_health_tool_calls_api():
     api = DummyAPI()
     handler = TaskRegistryMCPHandler(api)
-    result = handler.call_tool("task_registry.health", {})
+    result = handler.call_tool("task_registry_health", {})
     assert not result.is_error
     assert api.calls[-1][0] == "health"
     assert "health" in result.content[0]["text"]
@@ -118,7 +118,7 @@ def test_http_errors_are_reported(monkeypatch):
 
     handler = TaskRegistryMCPHandler(FailingAPI())
     result = handler.call_tool(
-        "dev.task_update",
+        "dev_task_update",
         {"task_id": "task:1", "status": "in_progress", "summary": "ping"},
     )
     assert result.is_error

@@ -493,7 +493,7 @@ async def _run_codex(
         except Exception:
             pass
         env = os.environ.copy()
-        # Ensure Codex child sees the intended config/home so MCP servers resolve properly.
+        # Ensure Codex child sees the intended config/home so MCP servers resolve.
         if "CODEX_HOME" not in env:
             env["CODEX_HOME"] = str(DEFAULT_WORKSPACE)
         if "CODEX_CONFIG_TOML" not in env:
@@ -513,7 +513,9 @@ async def _run_codex(
                     "CODEX_BIN": CODEX_BIN,
                     "CODEX_HOME": env.get("CODEX_HOME"),
                     "CODEX_CONFIG_TOML": env.get("CODEX_CONFIG_TOML"),
-                    "CODEX_CONFIG_TOML_BASE64": bool(env.get("CODEX_CONFIG_TOML_BASE64")),
+                    "CODEX_CONFIG_TOML_BASE64": bool(
+                        env.get("CODEX_CONFIG_TOML_BASE64")
+                    ),
                     "PYTHONPATH": env.get("PYTHONPATH"),
                 },
             }

@@ -41,7 +41,7 @@ async def main() -> None:
     if args.mode == "mcp-health":
         api = TaskRegistryAPI(base_url=args.backend_url)
         data = api.health()
-        print(f"task_registry.health -> {data.get('status')}")
+        print(f"task_registry_health -> {data.get('status')}")
         return
 
     payload = {
