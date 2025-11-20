@@ -26,6 +26,7 @@ import json
 import os
 import re
 import subprocess
+import sys
 import uuid
 from datetime import datetime, timezone
 from pathlib import Path
@@ -144,6 +145,34 @@ def _is_retryable_local_error(text: str | None) -> bool:
     return any(token in low for token in _RETRYABLE_LOCAL_ERRORS)
 
 
+def _golden_codex_configs(workspace: Path) -> List[str]:
+    """Inline Codex configs matching the GOLDEN format (no config.toml)."""
+
+    ws = str(workspace.resolve())
+    repo_root = str(REPO_ROOT)
+    python_bin = (os.getenv("PYTHON_BIN") or sys.executable or "python").strip()
+    server_path = (REPO_ROOT / "tools" / "task_registry_mcp_server.py").resolve()
+    api_base = os.getenv("TASK_REGISTRY_API_BASE", "http://localhost:8800").strip()
+    log_default = REPO_ROOT / "var" / "logs" / "task_registry_mcp.log"
+    log_path = Path(os.getenv("TASK_REGISTRY_MCP_LOG", str(log_default))).resolve()
+    log_path.parent.mkdir(parents=True, exist_ok=True)
+
+    return [
+        'model="gpt-5-codex"',
+        'model_reasoning_effort="medium"',
+        f'projects."{ws}".trust_level="trusted"',
+        f'projects."{ws}".network_access=true',
+        f'mcp_servers.task_registry.command="{python_bin}"',
+        f'mcp_servers.task_registry.args=["{server_path}"]',
+        f'mcp_servers.task_registry.cwd="{repo_root}"',
+        "mcp_servers.task_registry.startup_timeout_sec=30",
+        f'mcp_servers.task_registry.env.TASK_REGISTRY_API_BASE="{api_base}"',
+        'mcp_servers.task_registry.env.TASK_REGISTRY_MCP_DEBUG="1"',
+        'mcp_servers.task_registry.env.TASK_REGISTRY_MCP_RAW="1"',
+        f'mcp_servers.task_registry.env.TASK_REGISTRY_MCP_LOG="{log_path}"',
+    ]
+
+
 app = FastAPI(title="Codex Local Adapter", version="0.1.0")
 
 # Track running codex exec procs by thread id so we can cancel them
@@ -183,6 +212,7 @@ def _sanitize_workspace(raw: Optional[str]) -> Path:
 def _build_args(
     message: str,
     thread_id: Optional[str],
+    workspace: Path,
     *,
     model: Optional[str] = None,
     approval_policy: Optional[str] = None,
@@ -211,10 +241,15 @@ def _build_args(
         args.append("--full-auto")
     if danger_bypass:
         args.append("--dangerously-bypass-approvals-and-sandbox")
+
+    configs: List[str] = _golden_codex_configs(workspace)
     if config:
         for kv in config:
             if isinstance(kv, str) and kv:
-                args.extend(["-c", kv])
+                configs.append(kv)
+    for kv in configs:
+        args.extend(["-c", kv])
+
     if images:
         for img in images:
             try:
@@ -464,6 +499,7 @@ async def _run_codex(
         args = _build_args(
             message,
             thread_id,
+            workspace,
             model=model,
             approval_policy=approval_policy,
             sandbox_mode=sandbox_mode,
@@ -493,15 +529,13 @@ async def _run_codex(
         except Exception:
             pass
         env = os.environ.copy()
-        # Ensure Codex child sees the intended config/home so MCP servers resolve.
+        # Ensure Codex child sees the intended home so auth.json resolves.
         if "CODEX_HOME" not in env:
             env["CODEX_HOME"] = str(DEFAULT_WORKSPACE)
-        if "CODEX_CONFIG_TOML" not in env:
-            cfg_path = Path(env["CODEX_HOME"]) / "config.toml"
-            env["CODEX_CONFIG_TOML"] = str(cfg_path)
-        cc64 = os.getenv("CODEX_CONFIG_TOML_BASE64")
-        if cc64:
-            env["CODEX_CONFIG_TOML_BASE64"] = cc64
+        env.setdefault(
+            "RUST_LOG",
+            "rmcp=trace,codex_rmcp_client=trace,codex_core::mcp_connection_manager=trace",
+        )
         # Propagate PYTHONPATH so stdio MCP servers can import our modules.
         env.setdefault("PYTHONPATH", str(REPO_ROOT))
         _log_adapter(
@@ -512,10 +546,6 @@ async def _run_codex(
                 "env": {
                     "CODEX_BIN": CODEX_BIN,
                     "CODEX_HOME": env.get("CODEX_HOME"),
-                    "CODEX_CONFIG_TOML": env.get("CODEX_CONFIG_TOML"),
-                    "CODEX_CONFIG_TOML_BASE64": bool(
-                        env.get("CODEX_CONFIG_TOML_BASE64")
-                    ),
                     "PYTHONPATH": env.get("PYTHONPATH"),
                 },
             }
@@ -693,6 +723,7 @@ async def codex_local_run(body: StreamRequest):
     args = _build_args(
         body.message,
         thread_id,
+        workspace,
         model=body.model,
         approval_policy=body.approvalPolicy,
         sandbox_mode=body.sandboxMode,

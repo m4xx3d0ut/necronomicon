@@ -51,17 +51,29 @@ Structured Task Registry
   - `POST /api/task_registry/dev_task_update` — payload `{task_id, status, summary, details?, evidence?}` records heartbeat/blocked/ready-for-review updates.
   - `POST /api/task_registry/pm_confirm_task` — payload `{task_id, decision: accepted|changes_requested, notes?}` finalizes review.
   - `POST /api/task_registry/copy_from_dev` — payload `{dev_room, source_path, dest_path, overwrite?}` copies files/dirs from a DEV workspace into the PM workspace (exposed via the `pm.copy_from_dev` MCP tool) so integration tasks can stage assets without hand-written rsync commands.
-- The MCP server wrapper at `tools/task_registry_mcp_server.py` exposes those endpoints as real MCP tools so Codex can invoke them natively. The bundled `config/codex_pm_config.toml` now seeds `~/.codex/config.toml` with:
+- The MCP server wrapper at `tools/task_registry_mcp_server.py` exposes those endpoints as real MCP tools so Codex can invoke them natively. Launch Codex with the golden inline config (no config.toml) as follows:
+- Use the GOLDEN inline Codex launch (no config.toml) to enable MCP:
 
-  ```toml
-  [mcp_servers.task_registry]
-  command = "/usr/bin/python3"  # automatically filled with the backend's interpreter
-  args = ["tools/task_registry_mcp_server.py"]
-  cwd = "{{REPO_ROOT}}"
-  env = { TASK_REGISTRY_API_BASE = "http://localhost:8800" }
+  ```
+  RUST_LOG=rmcp=trace,codex_rmcp_client=trace,codex_core::mcp_connection_manager=trace \
+  CODEX_HOME=/home/m4xx3d0ut/.codex \
+  codex exec --sandbox danger-full-access \
+    -c 'model="gpt-5-codex"' \
+    -c 'model_reasoning_effort="medium"' \
+    -c 'projects."/home/m4xx3d0ut/git/core-dev-pm-chat-htmx".trust_level="trusted"' \
+    -c 'projects."/home/m4xx3d0ut/git/core-dev-pm-chat-htmx".network_access=true' \
+    -c 'mcp_servers.task_registry.command="/home/m4xx3d0ut/git/core-dev-pm-chat-htmx/.venv/bin/python3"' \
+    -c 'mcp_servers.task_registry.args=["/home/m4xx3d0ut/git/core-dev-pm-chat-htmx/tools/task_registry_mcp_server.py"]' \
+    -c 'mcp_servers.task_registry.cwd="/home/m4xx3d0ut/git/core-dev-pm-chat-htmx"' \
+    -c 'mcp_servers.task_registry.startup_timeout_sec=30' \
+    -c 'mcp_servers.task_registry.env.TASK_REGISTRY_API_BASE="http://localhost:8800"' \
+    -c 'mcp_servers.task_registry.env.TASK_REGISTRY_MCP_DEBUG="1"' \
+    -c 'mcp_servers.task_registry.env.TASK_REGISTRY_MCP_RAW="1"' \
+    -c 'mcp_servers.task_registry.env.TASK_REGISTRY_MCP_LOG="/home/m4xx3d0ut/git/core-dev-pm-chat-htmx/var/logs/task_registry_mcp.log"' \
+    "test prompt, brief reply please"
   ```
 
-  `server/app.py` replaces `{{REPO_ROOT}}` with the actual repo path when it copies this template into `$CODEX_HOME/config.toml`, so no manual edits are required. If your backend runs elsewhere, override `TASK_REGISTRY_API_BASE` before launching the MCP server (either by editing the config entry or exporting the env var).
+  This replaces the old `config.toml` seeding; all Codex launches (adapter/DEV/PM) must follow this inline format so MCP tools and device auth work reliably.
 - Verify the wiring via `codex mcp list` (should show `task_registry`) and `codex mcp get task_registry`. Once the MCP server is enabled, the PM/DEV prompts will mention `pm_assign_task`, `dev_task_update`, and `pm_confirm_task` as first-class tools and Codex will call them directly instead of attempting HTTP requests inside the agent context.
 - In any PM/DEV pane you can run `/mcp list` to execute `codex mcp list` from the backend and stream the current server list into the timeline for quick confirmation.
 - `GET /api/task_registry/tasks?states=ready_for_review&history=5` returns JSON for automation; the HTMX panel polls `/ui/task_registry` every ~12s and exposes filters for state + history depth.

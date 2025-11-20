@@ -234,72 +234,15 @@ def _ensure_codex_home() -> None:
 _ensure_codex_home()
 
 
-def _ensure_task_registry_mcp_entry(config_path: Path, repo_root: Path) -> None:
-    """Append the task_registry MCP stanza if it is missing."""
+def _ensure_codex_auth_env() -> None:
+    """Align auth.json path with CODEX_HOME without writing config files."""
 
-    try:
-        text = config_path.read_text(encoding="utf-8")
-    except Exception:
-        return
-    header = "[mcp_servers.task_registry]"
-    if header in text:
-        return
-    api_base = os.getenv("TASK_REGISTRY_API_BASE", "http://localhost:8800").strip()
-    python_bin = Path(sys.executable).resolve()
-    block = (
-        "\n\n"
-        + header
-        + f'\ncommand = "{python_bin}"\n'
-        + 'args = ["tools/task_registry_mcp_server.py"]\n'
-        + f'cwd = "{repo_root}"\n'
-        + f'env = {{ TASK_REGISTRY_API_BASE = "{api_base}" }}\n'
-    )
-    try:
-        with config_path.open("a", encoding="utf-8") as handle:
-            handle.write(block)
-    except Exception:
-        pass
-
-
-def _ensure_codex_config_and_auth_env() -> None:
-    """Ensure `$CODEX_HOME/config.toml` exists and align auth location.
-
-    - If a repo-local template exists at `config/codex_pm_config.toml`, copy it to
-      `$CODEX_HOME/config.toml` on first run (do not overwrite user changes).
-    - Point our auth reader to `$CODEX_HOME/auth.json` unless explicitly overridden
-      via `CODEX_AUTH_JSON`.
-    """
     codex_home = Path(os.getenv("CODEX_HOME", get_pm_root()))
     codex_home.mkdir(parents=True, exist_ok=True)
-
-    # Seed config.toml from repo template if not present
-    dest_cfg = codex_home / "config.toml"
-    src_cfg = Path(os.getenv("CODEX_PM_CONFIG_PATH", "config/codex_pm_config.toml"))
-    repo_root = Path(os.getenv("REPO_ROOT", os.getcwd())).resolve()
-    python_bin = Path(sys.executable).resolve()
-    try:
-        force = (os.getenv("CODEX_PM_CONFIG_FORCE") or "0").strip().lower() in {
-            "1",
-            "true",
-            "on",
-            "yes",
-        }
-        if src_cfg.exists() and (force or not dest_cfg.exists()):
-            text = src_cfg.read_text(encoding="utf-8")
-            processed = text.replace("{{REPO_ROOT}}", str(repo_root)).replace(
-                "{{PYTHON_BIN}}", str(python_bin)
-            )
-            dest_cfg.write_text(processed, encoding="utf-8")
-    except Exception:
-        # best-effort; startup should not fail if copy fails
-        pass
-    _ensure_task_registry_mcp_entry(dest_cfg, repo_root)
-
-    # Align auth.json path with CODEX_HOME unless already pinned by env
     os.environ.setdefault("CODEX_AUTH_JSON", str(codex_home / "auth.json"))
 
 
-_ensure_codex_config_and_auth_env()
+_ensure_codex_auth_env()
 
 PREVIEW_TEXT_MAX_BYTES = int(os.getenv("PREVIEW_TEXT_MAX_BYTES", "65536"))
 PREVIEW_IMAGE_MAX_BYTES = int(os.getenv("PREVIEW_IMAGE_MAX_BYTES", "2097152"))
