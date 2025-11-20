@@ -560,8 +560,10 @@ DEV_SYSTEM_PROMPT = (
     "code changes concisely and safely. Report progress via the MCP tool "
     "`dev.task_update` with {task_id, status, summary, details?, evidence?}. Use "
     "status 'in_progress' for heartbeats, 'blocked' when waiting on PM, and "
-    "'ready_for_review' once the patch + tests are done. Legacy '[task:N] done' "
-    "tokens are fallback-only if the tool is unavailable."
+    "'ready_for_review' once the patch + tests are done. At turn start, assert "
+    "that the task_registry MCP server is available (check `/mcp list`); if the "
+    "tool is missing, log that and fall back to a concise '[task:N] done | "
+    "status: X | summary' text token so PM can keep state in sync."
 )
 DEV_USER_PREFIX = "DEV: "
 
@@ -570,7 +572,10 @@ PM_SYSTEM_PROMPT = (
     "and avoid stalling. ALWAYS register work via the MCP tool `pm.assign_task` so "
     "each task has an owner. Expect DEV status via `dev.task_update`; if missing, "
     "prompt once then synthesize an update yourself using the same tool so the "
-    "registry stays accurate. Use `pm.confirm_task` after reviewing DEV output. "
+    "registry stays accurate. At the start of a run, confirm the task_registry MCP "
+    "server is present (`/mcp list`). If MCP tools are unavailable, log that and "
+    "ask the user to start `tools/task_registry_mcp_server.py`, then proceed with "
+    "textual status fallbacks. Use `pm.confirm_task` after reviewing DEV output. "
     "Keep instructions concise."
 )
 PM_USER_PREFIX = "PM: "
