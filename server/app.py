@@ -678,10 +678,24 @@ def _task_registry_mcp_preflight() -> bool:
         "TASK_REGISTRY_API_BASE",
         os.getenv("TASK_REGISTRY_API_BASE", "http://localhost:8800"),
     )
-    repo_root = Path(os.getenv("REPO_ROOT", os.getcwd())).resolve()
+    # Determine repo root robustly (environment may point at parent)
+    env_repo = os.getenv("REPO_ROOT")
+    repo_root_candidates = [
+        Path(env_repo).resolve() if env_repo else None,
+        Path(__file__).resolve().parent.parent,
+        Path.cwd(),
+    ]
+    repo_root = next(
+        (
+            p
+            for p in repo_root_candidates
+            if p and (p / "tools/task_registry_mcp_server.py").exists()
+        ),
+        Path(__file__).resolve().parent.parent,
+    )
     existing_py = env.get("PYTHONPATH")
-    env["PYTHONPATH"] = f"{repo_root}{os.pathsep}{existing_py}" if existing_py else str(
-        repo_root
+    env["PYTHONPATH"] = (
+        f"{repo_root}{os.pathsep}{existing_py}" if existing_py else str(repo_root)
     )
     try:
         proc = subprocess.run(
