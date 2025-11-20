@@ -55,8 +55,12 @@ async def _ensure_task_registry_mcp_ready(
     global _TASK_REGISTRY_MCP_READY, _TASK_REGISTRY_MCP_WARNED
     if _TASK_REGISTRY_MCP_READY:
         return True
-    attempts = max(1, int(max_attempts or int(os.getenv("TASK_REGISTRY_MCP_HEALTH_ATTEMPTS", "5"))))
-    delay = float(delay_seconds or float(os.getenv("TASK_REGISTRY_MCP_HEALTH_DELAY", "1.5")))
+    attempts = max(
+        1, int(max_attempts or int(os.getenv("TASK_REGISTRY_MCP_HEALTH_ATTEMPTS", "5")))
+    )
+    delay = float(
+        delay_seconds or float(os.getenv("TASK_REGISTRY_MCP_HEALTH_DELAY", "1.5"))
+    )
     async with _TASK_REGISTRY_MCP_LOCK:
         if _TASK_REGISTRY_MCP_READY:
             return True
