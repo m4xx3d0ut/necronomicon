@@ -145,6 +145,15 @@ class TaskRegistry:
             except Exception:
                 pass
 
+    def health(self) -> dict[str, str]:
+        """Lightweight health probe that simply confirms DB accessibility."""
+        try:
+            with self._lock:
+                self._conn.execute("SELECT 1")
+        except Exception as exc:
+            raise TaskRegistryError(f"task registry db not accessible: {exc}")
+        return {"status": "ok"}
+
     # ----- public API --------------------------------------------------
 
     def create_or_update_task(
