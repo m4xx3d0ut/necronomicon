@@ -97,6 +97,18 @@ except Exception:
     _INCLUDE_PLAN_SUPPORTED = True
 
 
+def _ensure_plan_supported(include_plan: bool) -> None:
+    if include_plan and not _INCLUDE_PLAN_SUPPORTED:
+        ver = ".".join(str(x) for x in _CODEX_VERSION) if _CODEX_VERSION else "unknown"
+        raise HTTPException(
+            status_code=400,
+            detail=(
+                "--include-plan-tool is not supported by this codex version "
+                f"({ver}). Disable plan tool for codex {ver} or downgrade."
+            ),
+        )
+
+
 def _adapter_retry_config() -> tuple[int, float, float]:
     try:
         attempts = max(1, int(os.getenv("CODEX_LOCAL_MAX_RETRIES", "3")))
@@ -548,6 +560,7 @@ async def codex_local_stream(body: StreamRequest):
             raise HTTPException(
                 status_code=422, detail="images must be a list of paths"
             )
+    _ensure_plan_supported(bool(body.includePlanTool))
     workspace = _sanitize_workspace(body.workspace)
     return StreamingResponse(
         _run_codex(
@@ -582,6 +595,7 @@ async def codex_local_run(body: StreamRequest):
                 status_code=422, detail="images must be a list of paths"
             )
 
+    _ensure_plan_supported(bool(body.includePlanTool))
     workspace = _sanitize_workspace(body.workspace)
     thread_id = body.threadId
     args = _build_args(
