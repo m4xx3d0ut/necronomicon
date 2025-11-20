@@ -29,7 +29,11 @@ from starlette.staticfiles import StaticFiles
 from starlette.templating import Jinja2Templates
 
 from .broker import broadcast
-from .codex_cli import CodexCLIError, codex_mcp_list_entries
+from .codex_cli import (
+    CodexCLIError,
+    codex_mcp_list_entries,
+    task_registry_tools_list,
+)
 from .codex_client import get_codex_client, get_codex_local_client
 from .codex_mcp import shutdown_codex_mcp_server
 from .db import (
@@ -561,9 +565,10 @@ DEV_SYSTEM_PROMPT = (
     "code changes concisely and safely. Report progress via the MCP tool "
     "`dev.task_update` with {task_id, status, summary, details?, evidence?}. Use "
     "status 'in_progress' for heartbeats, 'blocked' when waiting on PM, and "
-    "'ready_for_review' once the patch + tests are done. At turn start, assert "
-    "that the task_registry MCP server is available (check `/mcp list`); if the "
-    "tool is missing, log that and fall back to a concise '[task:N] done | "
+    "'ready_for_review' once the patch + tests are done. The host environment "
+    "already checks the task_registry MCP server, so do not attempt to run `/mcp "
+    "list` or `codex mcp list` inside the shell. If MCP tools are missing from "
+    "your tool list, note it once and fall back to a concise '[task:N] done | "
     "status: X | summary' text token so PM can keep state in sync."
 )
 DEV_USER_PREFIX = "DEV: "
@@ -573,11 +578,12 @@ PM_SYSTEM_PROMPT = (
     "and avoid stalling. ALWAYS register work via the MCP tool `pm.assign_task` so "
     "each task has an owner. Expect DEV status via `dev.task_update`; if missing, "
     "prompt once then synthesize an update yourself using the same tool so the "
-    "registry stays accurate. At the start of a run, confirm the task_registry MCP "
-    "server is present (`/mcp list`). If MCP tools are unavailable, log that and "
-    "ask the user to start `tools/task_registry_mcp_server.py`, then proceed with "
-    "textual status fallbacks. For file movement, use the MCP tool `pm.copy_from_dev` "
-    "to copy paths from the DEV workspace into the PM workspace instead of editing "
+    "registry stays accurate. The backend pre-verifies the task_registry MCP "
+    "server, so do not run `/mcp list` or related shell commands; just proceed. "
+    "If MCP tools truly disappear from your tool list, log it once, ask the user "
+    "to start `tools/task_registry_mcp_server.py`, then proceed with textual "
+    "status fallbacks. For file movement, use the MCP tool `pm.copy_from_dev` to "
+    "copy paths from the DEV workspace into the PM workspace instead of editing "
     "symlinks or external mounts; supply dev_room, source_path (relative to DEV), "
     "and dest_path under PM. Use `pm.confirm_task` after reviewing DEV output. "
     "Keep instructions concise."
@@ -758,12 +764,49 @@ def _normalize_provider(value: str | None) -> str:
 
 
 async def _codex_mcp_list_summary() -> str:
+    def _health_line() -> str:
+        try:
+            from .task_registry import TaskRegistry
+
+            reg = TaskRegistry()
+            try:
+                res = reg.health()
+            finally:
+                reg.close()
+            status = res.get("status", "unknown")
+            detail = res.get("detail") or res.get("message")
+            extra = f" ({detail})" if detail else ""
+            return f"- task_registry.health: {status}{extra}"
+        except Exception as exc:  # pragma: no cover - defensive
+            return f"- task_registry.health: error {exc}"
+
     try:
         entries = await codex_mcp_list_entries()
     except CodexCLIError as exc:
-        return str(exc)
+        text = str(exc)
+        # Fallback: if codex CLI is missing, probe task_registry health directly
+        if "codex binary not found" in text.lower():
+            lines = [_health_line()]
+            try:
+                tools = await task_registry_tools_list()
+                if tools:
+                    lines.append("task_registry tools:")
+                    lines.extend(f"- {name}" for name in tools)
+            except Exception:  # pragma: no cover - diagnostic fallback
+                pass
+            return "MCP servers:\n" + "\n".join(lines)
+        return text
     if not entries:
-        return "No MCP servers configured."
+        # Fallback to task_registry direct probe to aid diagnostics.
+        lines = [_health_line()]
+        try:
+            tools = await task_registry_tools_list()
+            if tools:
+                lines.append("task_registry tools:")
+                lines.extend(f"- {name}" for name in tools)
+        except Exception:  # pragma: no cover - diagnostic fallback
+            pass
+        return "MCP servers:\n" + "\n".join(lines)
     data = entries
     lines: list[str] = []
     for entry in data:
@@ -783,10 +826,31 @@ async def _codex_mcp_list_summary() -> str:
             lines.append(f"- {name}: {status} — {summary}")
         else:
             lines.append(f"- {name}: {status}")
+    has_task_registry = any(
+        isinstance(entry, dict)
+        and (entry.get("name") or entry.get("id")) == "task_registry"
+        and entry.get("enabled", True)
+        for entry in data
+    )
+    tools_lines: list[str] = []
+    if has_task_registry:
+        lines.append(_health_line())
+        try:
+            tools = await task_registry_tools_list()
+            if tools:
+                tools_lines.append("task_registry tools:")
+                tools_lines.extend(f"- {name}" for name in tools)
+            else:
+                tools_lines.append("task_registry tools: none reported")
+        except Exception as exc:  # pragma: no cover - diagnostic path
+            tools_lines.append(f"task_registry tools: error {exc}")
     if not lines:
         return "No MCP servers configured."
     header = "MCP servers:\n"
-    return header + "\n".join(lines)
+    summary = header + "\n".join(lines)
+    if tools_lines:
+        summary += "\n" + "\n".join(tools_lines)
+    return summary
 
 
 SLASH_COMMANDS: list[dict[str, Any]] = [
@@ -1692,7 +1756,9 @@ async def _mirror_turn_to_pm(
             elif et == "done":
                 inferred_id = task_id
                 last = _last_msg(src_room)
-                msg_text = last_agent_text or (last["message"] if last else None)  # type: ignore[index]
+                msg_text = last_agent_text or (
+                    last["message"] if last else None
+                )  # type: ignore[index]
 
                 # Require an explicit ack token whenever we know the task id.
                 token_ok = False
@@ -2576,7 +2642,11 @@ async def _enqueue_message(
                         "Run `python tools/task_registry_mcp_server.py --health` "
                         "and retry."
                     )
-                    + (f" (last error: {_MCP_PREFLIGHT_ERR})" if _MCP_PREFLIGHT_ERR else ""),
+                    + (
+                        f" (last error: {_MCP_PREFLIGHT_ERR})"
+                        if _MCP_PREFLIGHT_ERR
+                        else ""
+                    ),
                 },
             )
             await _publish_event(room, {"type": "done"})
@@ -2772,7 +2842,51 @@ async def _enqueue_message(
                                 )
                             elif etype == "usage":
                                 usage = evt.get("usage")
-                                logger.info("%s usage: %s", room, usage)
+                                had_useful_event = True
+                                parts = []
+                                if usage:
+                                    inp = usage.get("input_tokens")
+                                    cached = usage.get("cached_input_tokens")
+                                    out = usage.get("output_tokens")
+                                    if inp is not None:
+                                        parts.append(f"input={inp}")
+                                    if cached is not None:
+                                        parts.append(f"cached={cached}")
+                                    if out is not None:
+                                        parts.append(f"output={out}")
+                                text = "usage: " + (
+                                    ", ".join(parts) if parts else "updated"
+                                )
+                                logger.info("%s %s", room, text)
+                                await _publish_event(
+                                    room, {"type": "log", "text": text}
+                                )
+                            elif etype == "plan":
+                                had_useful_event = True
+                                await _publish_event(
+                                    room,
+                                    {
+                                        "type": "plan",
+                                        "items": evt.get("items") or [],
+                                        "phase": evt.get("phase"),
+                                        "itemId": evt.get("itemId"),
+                                    },
+                                )
+                            elif etype == "tool":
+                                had_useful_event = True
+                                await _publish_event(
+                                    room,
+                                    {
+                                        "type": "tool",
+                                        "name": evt.get("name"),
+                                        "phase": evt.get("phase"),
+                                        "text": evt.get("text"),
+                                        "stdout": evt.get("stdout"),
+                                        "stderr": evt.get("stderr"),
+                                        "status": evt.get("status"),
+                                        "itemId": evt.get("itemId"),
+                                    },
+                                )
                             elif etype == "done":
                                 had_useful_event = True
                                 await _publish_event(room, {"type": "done"})
@@ -3084,7 +3198,9 @@ async def _pm_watch_loop():
                 if last:
                     import re
 
-                    m = re.search(r"\[task:(\d+)\]", last["message"])  # type: ignore[index]
+                    m = re.search(
+                        r"\[task:(\d+)\]", last["message"]
+                    )  # type: ignore[index]
                     if m:
                         task_id = int(m.group(1))
                 if not task_id:

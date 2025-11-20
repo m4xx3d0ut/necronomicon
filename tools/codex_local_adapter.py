@@ -90,23 +90,24 @@ def _detect_codex_version() -> Optional[tuple[int, int, int]]:
 
 _CODEX_VERSION = _detect_codex_version()
 _INCLUDE_PLAN_SUPPORTED = True
-try:
-    if _CODEX_VERSION and _CODEX_VERSION >= (0, 60, 0):
-        _INCLUDE_PLAN_SUPPORTED = False
-except Exception:
-    _INCLUDE_PLAN_SUPPORTED = True
 
 
-def _ensure_plan_supported(include_plan: bool) -> None:
-    if include_plan and not _INCLUDE_PLAN_SUPPORTED:
-        ver = ".".join(str(x) for x in _CODEX_VERSION) if _CODEX_VERSION else "unknown"
-        raise HTTPException(
-            status_code=400,
-            detail=(
-                "--include-plan-tool is not supported by this codex version "
-                f"({ver}). Disable plan tool for codex {ver} or downgrade."
-            ),
-        )
+def _normalize_include_plan(raw: Optional[bool]) -> Optional[bool]:
+    """Clamp include-plan requests to False when the CLI lacks support."""
+
+    if raw is None:
+        return None
+    if _INCLUDE_PLAN_SUPPORTED:
+        return bool(raw)
+    ver = ".".join(str(x) for x in _CODEX_VERSION) if _CODEX_VERSION else "unknown"
+    _log_adapter(
+        {
+            "stage": "plan_disabled",
+            "reason": "plan tool not supported",
+            "codex_version": ver,
+        }
+    )
+    return False
 
 
 def _adapter_retry_config() -> tuple[int, float, float]:
@@ -201,7 +202,7 @@ def _build_args(
     if sandbox_mode:
         args.extend(["-s", sandbox_mode])
     if approval_policy:
-        args.extend(["-a", approval_policy])
+        args.extend(["-c", f"approval_policy={approval_policy}"])
     if profile:
         args.extend(["-p", profile])
     if include_plan_tool and _INCLUDE_PLAN_SUPPORTED:
@@ -248,7 +249,9 @@ def _map_event(evt: Dict, state: Dict) -> Optional[Dict]:
     if etype == "turn.started":
         return {"type": "log", "text": "turn started"}
     if etype == "turn.completed":
-        # Suppress in chat; optional usage data is not shown
+        usage = evt.get("usage")
+        if usage:
+            return {"type": "usage", "usage": usage}
         return None
     if etype == "turn.failed":
         return {
@@ -286,6 +289,68 @@ def _map_event(evt: Dict, state: Dict) -> Optional[Dict]:
                 "type": "file_change",
                 "text": item.get("summary") or "file change",
                 "status": item.get("status"),
+            }
+        if itype == "mcp_tool_call":
+            label = f"{item.get('server','mcp')}:{item.get('tool','tool')}"
+            name = item.get("id") or label
+            phase = (
+                "start"
+                if etype == "item.started"
+                else "end"
+                if etype == "item.completed"
+                else "update"
+            )
+            result = item.get("result") or {}
+            content_blocks = result.get("content") or []
+            content_texts = []
+            for block in content_blocks:
+                if isinstance(block, dict) and block.get("type") == "text":
+                    text_val = block.get("text")
+                    if isinstance(text_val, str):
+                        content_texts.append(text_val)
+            stdout = "\n".join(content_texts) if content_texts else None
+            error = (item.get("error") or {}).get("message")
+            return {
+                "type": "tool",
+                "name": name,
+                "phase": phase,
+                "text": label,
+                "stdout": stdout,
+                "stderr": error,
+                "status": item.get("status"),
+                "itemId": item.get("id"),
+            }
+        if itype == "web_search":
+            label = f"web search: {item.get('query','')}".strip()
+            name = item.get("id") or label or "web_search"
+            phase = (
+                "start"
+                if etype == "item.started"
+                else "end"
+                if etype == "item.completed"
+                else "update"
+            )
+            return {
+                "type": "tool",
+                "name": name,
+                "phase": phase,
+                "text": label or "web search",
+                "itemId": item.get("id"),
+            }
+        if itype == "todo_list":
+            items = item.get("items") or []
+            phase = (
+                "start"
+                if etype == "item.started"
+                else "end"
+                if etype == "item.completed"
+                else "update"
+            )
+            return {
+                "type": "plan",
+                "items": items,
+                "phase": phase,
+                "itemId": item.get("id"),
             }
     if etype == "error":
         return {"type": "error", "text": evt.get("message", "codex error")}
@@ -560,7 +625,7 @@ async def codex_local_stream(body: StreamRequest):
             raise HTTPException(
                 status_code=422, detail="images must be a list of paths"
             )
-    _ensure_plan_supported(bool(body.includePlanTool))
+    include_plan = _normalize_include_plan(body.includePlanTool)
     workspace = _sanitize_workspace(body.workspace)
     return StreamingResponse(
         _run_codex(
@@ -572,7 +637,7 @@ async def codex_local_stream(body: StreamRequest):
             approval_policy=body.approvalPolicy,
             sandbox_mode=body.sandboxMode,
             profile=body.profile,
-            include_plan_tool=body.includePlanTool,
+            include_plan_tool=include_plan,
             full_auto=body.fullAuto,
             danger_bypass=body.dangerBypass,
             config=config,
@@ -595,7 +660,7 @@ async def codex_local_run(body: StreamRequest):
                 status_code=422, detail="images must be a list of paths"
             )
 
-    _ensure_plan_supported(bool(body.includePlanTool))
+    include_plan = _normalize_include_plan(body.includePlanTool)
     workspace = _sanitize_workspace(body.workspace)
     thread_id = body.threadId
     args = _build_args(
@@ -605,7 +670,7 @@ async def codex_local_run(body: StreamRequest):
         approval_policy=body.approvalPolicy,
         sandbox_mode=body.sandboxMode,
         profile=body.profile,
-        include_plan_tool=body.includePlanTool,
+        include_plan_tool=include_plan,
         full_auto=body.fullAuto,
         danger_bypass=body.dangerBypass,
         config=config,

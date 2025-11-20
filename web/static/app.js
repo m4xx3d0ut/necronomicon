@@ -256,6 +256,7 @@ const __roomStreams = new Map(); // room -> { source, target }
 const __roomBubbles = new Map(); // room -> { el, text }
 const __roomAgentReplies = new Map(); // room -> { el, reasoningEl, agentEl, container, text }
 const __roomCommandSessions = new Map(); // room -> Map(commandKey -> session)
+const __roomPlans = new Map(); // room -> Map(planId -> planView)
 const __roomStatus = new Map(); // room -> status
 const __roomStatusNotes = new Map(); // room -> string note
 const __pendingCodexAuth = new Map(); // room -> { popup }
@@ -616,6 +617,100 @@ function updateCommandSession(entry, payload) {
   scrollMessagesToBottom(entry.container);
 }
 
+function getPlanSessions(room) {
+  if (!room) return null;
+  if (!__roomPlans.has(room)) __roomPlans.set(room, new Map());
+  return __roomPlans.get(room);
+}
+
+function clearPlans(room) {
+  if (!room) return;
+  __roomPlans.delete(room);
+}
+
+function renderPlanItems(listEl, items) {
+  if (!listEl) return;
+  listEl.innerHTML = '';
+  const steps = Array.isArray(items) ? items : [];
+  steps.forEach((step, idx) => {
+    const row = document.createElement('li');
+    row.className = 'plan-item';
+    if (step && step.completed) row.classList.add('done');
+    const check = document.createElement('span');
+    check.className = 'plan-check';
+    const text = document.createElement('span');
+    text.className = 'plan-text';
+    const label = (step && step.text) || `Step ${idx + 1}`;
+    text.textContent = label;
+    row.append(check, text);
+    listEl.append(row);
+  });
+}
+
+function ensurePlanView(room, container, key) {
+  if (!room || !container) return null;
+  const plans = getPlanSessions(room);
+  if (!plans) return null;
+  let entry = plans.get(key);
+  if (!entry || !entry.el || !entry.el.isConnected) {
+    const bubble = document.createElement('div');
+    bubble.className = `msg ${getRoomBubbleClass(room)} msg-plan`;
+    const header = document.createElement('div');
+    header.className = 'plan-header';
+    const title = document.createElement('div');
+    title.className = 'plan-title';
+    title.textContent = 'Plan';
+    const status = document.createElement('span');
+    status.className = 'plan-status';
+    status.textContent = 'Updating';
+    header.append(title, status);
+    const list = document.createElement('ul');
+    list.className = 'plan-list';
+    const ts = document.createElement('div');
+    ts.className = 'timestamp';
+    ts.textContent = `${room} • plan`;
+    bubble.append(header, list, ts);
+    const reply = __roomAgentReplies.get(room);
+    if (reply && reply.el && reply.el.parentNode === container) {
+      container.insertBefore(bubble, reply.el);
+    } else {
+      container.appendChild(bubble);
+    }
+    entry = {
+      key,
+      el: bubble,
+      listEl: list,
+      statusEl: status,
+      titleEl: title,
+      container,
+    };
+    plans.set(key, entry);
+  }
+  entry.key = key;
+  entry.container = container;
+  return entry;
+}
+
+function applyPlanEvent(container, room, evt) {
+  const plans = getPlanSessions(room);
+  if (!plans || !container) return;
+  const key = (evt && (evt.itemId || evt.id)) || 'plan';
+  const entry = ensurePlanView(room, container, key);
+  if (!entry) return;
+  const phase = (evt && evt.phase ? evt.phase : '').toLowerCase();
+  if (entry.statusEl) {
+    if (phase === 'end') entry.statusEl.textContent = 'Done';
+    else if (phase === 'start') entry.statusEl.textContent = 'Planned';
+    else entry.statusEl.textContent = 'Updating';
+  }
+  if (entry.el) {
+    if (phase === 'end') entry.el.classList.add('plan-done');
+    else entry.el.classList.remove('plan-done');
+  }
+  renderPlanItems(entry.listEl, evt && evt.items);
+  scrollMessagesToBottom(entry.container);
+}
+
 function closeRoomStream(room) {
   const state = __roomStreams.get(room);
   if (state && state.source) {
@@ -711,6 +806,11 @@ function handleStreamPayload(room, payload) {
       }
       break;
     }
+    case 'plan': {
+      setRoomStatus(room, 'running', 'Plan');
+      applyPlanEvent(target, room, payload);
+      break;
+    }
     case 'log': {
       const text = describePayloadText(payload);
       if (!text) break;
@@ -774,6 +874,7 @@ function handleStreamPayload(room, payload) {
       __roomBubbles.delete(room);
       clearAgentReply(room);
       clearCommandSessions(room);
+      clearPlans(room);
       try {
         if (room === 'pm' || room.startsWith('pm')) refreshTasks(room);
       } catch {}

@@ -413,6 +413,17 @@ body {
 .cmd-status { font-size:12px; color:var(--color-secondary); }
 .cmd-output { background:#0f0f0f; border:1px solid rgba(255,255,255,0.07); border-radius:10px; padding:10px 12px; max-height:300px; overflow:auto; font-size:13px; line-height:1.35; }
 .cmd-output[hidden] { display:none; }
+.msg-plan { background: var(--color-surface-elevated); }
+.plan-header { display:flex; align-items:center; justify-content:space-between; gap:8px; font-weight:600; }
+.plan-title { letter-spacing:.2px; }
+.plan-status { color: var(--color-secondary); font-size:12px; }
+.plan-done .plan-status { color: var(--color-muted); }
+.plan-list { list-style:none; margin:0; padding:0; display:flex; flex-direction:column; gap:8px; }
+.plan-item { display:flex; align-items:flex-start; gap:8px; color: var(--color-on-surface-variant); }
+.plan-item .plan-check { width:14px; height:14px; border-radius:5px; border:1px solid var(--color-outline); display:inline-block; margin-top:2px; background:rgba(255,255,255,0.02); }
+.plan-item.done .plan-check { background: var(--color-secondary); border-color: var(--color-secondary); }
+.plan-item .plan-text { flex:1; }
+.plan-item.done .plan-text { color: var(--color-muted); text-decoration: line-through; }
 .msg-log { font-size:13px; opacity:0.95; }
 .msg-status { border-style:dashed; background:rgba(255,255,255,0.04); }
 .msg-context { display:flex; flex-direction:column; gap:4px; background:rgba(0,0,0,0.15); border:1px dashed rgba(255,255,255,0.15); border-radius:10px; padding:6px 8px; }

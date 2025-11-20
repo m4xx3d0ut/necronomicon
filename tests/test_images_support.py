@@ -103,13 +103,13 @@ def test_adapter_build_args_maps_images_and_flags(monkeypatch, tmp_path):
     joined = " ".join(args)
     assert "exec --json" in joined
     assert "-m gpt-5-codex" in joined
-    assert "-a on-request" in joined
+    assert "approval_policy=on-request" in joined
     assert "-s workspace-write" in joined
     assert "-p dev" in joined
     assert "--include-plan-tool" in args
     assert "--full-auto" in args
-    # Two -c entries present
-    assert args.count("-c") >= 2
+    # One -c for approval plus configs present
+    assert args.count("-c") >= 3
     # Inside image mapped; outside image filtered
     assert any(str(inside) == args[i + 1] for i, v in enumerate(args) if v == "-i")
     assert not any(str(outside) == args[i + 1] for i, v in enumerate(args) if v == "-i")

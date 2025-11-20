@@ -3,7 +3,9 @@ from __future__ import annotations
 import json
 import os
 import sys
+import time
 from dataclasses import dataclass
+from datetime import datetime
 from typing import Any, Iterable
 
 import httpx
@@ -13,6 +15,34 @@ PROTOCOL_VERSION = "2025-06-18"
 
 def _text_block(text: str) -> dict[str, str]:
     return {"type": "text", "text": text}
+
+
+def _env_flag(name: str, default: bool = False) -> bool:
+    raw = os.getenv(name)
+    if raw is None:
+        return default
+    return raw.strip().lower() in {"1", "true", "on", "yes"}
+
+
+_DEBUG_ENABLED = _env_flag("TASK_REGISTRY_MCP_DEBUG", False)
+_DEBUG_LOG_PATH = os.getenv("TASK_REGISTRY_MCP_LOG")
+
+
+def _debug_log(message: str) -> None:
+    if not _DEBUG_ENABLED:
+        return
+    timestamp = datetime.now().isoformat(timespec="seconds")
+    line = f"[mcp-debug {timestamp}] {message}"
+    try:
+        if _DEBUG_LOG_PATH:
+            with open(_DEBUG_LOG_PATH, "a", encoding="utf-8") as fh:
+                fh.write(line + "\n")
+        else:
+            sys.stderr.write(line + "\n")
+            sys.stderr.flush()
+    except Exception:
+        # Debug logging must never crash the server.
+        pass
 
 
 class TaskRegistryAPI:
@@ -25,7 +55,9 @@ class TaskRegistryAPI:
 
     def _post(self, path: str, payload: dict[str, Any]) -> dict[str, Any]:
         url = f"{self.base_url}{path}"
+        _debug_log(f"HTTP -> {url} keys={','.join(sorted(payload.keys())) or '-'}")
         resp = httpx.post(url, json=payload, timeout=self._timeout)
+        _debug_log(f"HTTP <- {url} status={resp.status_code}")
         resp.raise_for_status()
         return resp.json()
 
@@ -212,6 +244,9 @@ class TaskRegistryMCPHandler:
 
     def call_tool(self, name: str, arguments: dict[str, Any] | None) -> ToolResult:
         args = arguments or {}
+        start = time.perf_counter()
+        err: str | None = None
+        _debug_log(f"tool {name} args_keys={','.join(sorted(args.keys())) or '-'}")
         try:
             if name == "pm.assign_task":
                 payload = self._build_assign_payload(args)
@@ -257,9 +292,14 @@ class TaskRegistryMCPHandler:
             raise ValueError(f"Unknown tool: {name}")
         except (httpx.RequestError, httpx.HTTPStatusError) as exc:
             message = f"HTTP error calling {name}: {exc}"
+            err = message
             return ToolResult([_text_block(message)], is_error=True)
         except ValueError as exc:
-            return ToolResult([_text_block(str(exc))], is_error=True)
+            err = str(exc)
+            return ToolResult([_text_block(err)], is_error=True)
+        finally:
+            elapsed = time.perf_counter() - start
+            _debug_log(f"tool {name} complete err={bool(err)} elapsed={elapsed:.3f}s")
 
     def _require(self, args: dict[str, Any], fields: Iterable[str]) -> None:
         missing = [field for field in fields if not args.get(field)]
@@ -338,8 +378,10 @@ class MCPStdioServer:
     def __init__(self, handler: TaskRegistryMCPHandler) -> None:
         self._handler = handler
         self._shutdown = False
+        self._log = _debug_log
 
     def serve(self) -> None:
+        self._log("stdio server started")
         while not self._shutdown:
             message = self._read_message()
             if message is None:
@@ -349,13 +391,15 @@ class MCPStdioServer:
                 self._write_message(response)
         # Flush stdout on exit
         sys.stdout.flush()
+        self._log("stdio server stopped")
 
     def _handle_message(self, message: dict[str, Any]) -> dict[str, Any] | None:
         method = message.get("method")
         msg_id = message.get("id")
+        self._log(f"rpc <- {method} id={msg_id}")
         try:
             if method == "initialize":
-                return self._respond(
+                resp = self._respond(
                     msg_id,
                     result={
                         "protocolVersion": PROTOCOL_VERSION,
@@ -366,9 +410,13 @@ class MCPStdioServer:
                         ),
                     },
                 )
+                self._log(f"rpc -> {method} id={msg_id} ok")
+                return resp
             if method == "tools/list":
                 tools = self._handler.tool_definitions()
-                return self._respond(msg_id, result={"tools": tools})
+                resp = self._respond(msg_id, result={"tools": tools})
+                self._log(f"rpc -> {method} id={msg_id} ok")
+                return resp
             if method == "tools/call":
                 params = message.get("params") or {}
                 name = params.get("name")
@@ -377,28 +425,40 @@ class MCPStdioServer:
                 args = params.get("arguments")
                 result = self._handler.call_tool(name, args)
                 payload = {"content": result.content, "isError": result.is_error}
-                return self._respond(msg_id, result=payload)
+                resp = self._respond(msg_id, result=payload)
+                self._log(
+                    f"rpc -> {method} id={msg_id} tool={name} "
+                    f"error={result.is_error}"
+                )
+                return resp
             if method == "ping":
-                return self._respond(msg_id, result={})
+                resp = self._respond(msg_id, result={})
+                self._log(f"rpc -> {method} id={msg_id} ok")
+                return resp
             if method == "shutdown":
                 self._shutdown = True
-                return self._respond(msg_id, result={})
+                resp = self._respond(msg_id, result={})
+                self._log(f"rpc -> {method} id={msg_id} ok (shutdown)")
+                return resp
             if method == "notifications/initialized":
                 return None
             if method == "notifications/progress":
                 return None
             if msg_id is None:
                 return None
-            return self._respond(
+            resp = self._respond(
                 msg_id,
                 error={
                     "code": -32601,
                     "message": f"Method {method} not implemented",
                 },
             )
+            self._log(f"rpc -> {method} id={msg_id} not-implemented")
+            return resp
         except Exception as exc:  # pragma: no cover - defensive safeguard
             if msg_id is None:
                 return None
+            self._log(f"rpc -> {method} id={msg_id} error={exc}")
             return self._respond(
                 msg_id,
                 error={"code": -32002, "message": f"Server error: {exc}"},
@@ -409,6 +469,7 @@ class MCPStdioServer:
         while True:
             line = sys.stdin.buffer.readline()
             if not line:
+                self._log("rpc <- EOF")
                 return None
             stripped = line.strip()
             if not stripped:
@@ -421,10 +482,12 @@ class MCPStdioServer:
             ).strip()
         length_str = headers.get("content-length")
         if not length_str:
+            self._log("rpc <- missing content-length header")
             return None
         length = int(length_str)
         body = sys.stdin.buffer.read(length)
         if not body:
+            self._log("rpc <- empty body")
             return None
         return json.loads(body.decode("utf-8"))
 
@@ -434,6 +497,7 @@ class MCPStdioServer:
         sys.stdout.buffer.write(header)
         sys.stdout.buffer.write(data)
         sys.stdout.buffer.flush()
+        self._log(f"rpc -> wrote {len(data)} bytes")
 
     def _respond(
         self,
