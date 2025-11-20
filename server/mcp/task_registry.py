@@ -385,6 +385,7 @@ class MCPStdioServer:
         while not self._shutdown:
             message = self._read_message()
             if message is None:
+                self._log("serve loop: no message, shutting down")
                 break
             response = self._handle_message(message)
             if response is not None:
@@ -516,5 +517,7 @@ class MCPStdioServer:
 
 def run_stdio_server() -> None:
     handler = TaskRegistryMCPHandler()
+    _debug_log("server init: handler constructed")
     server = MCPStdioServer(handler)
+    _debug_log("server init: entering serve loop")
     server.serve()

@@ -32,6 +32,7 @@ from .broker import broadcast
 from .codex_cli import (
     CodexCLIError,
     codex_mcp_list_entries,
+    task_registry_mcp_health,
     task_registry_tools_list,
 )
 from .codex_client import get_codex_client, get_codex_local_client
@@ -235,16 +236,55 @@ _ensure_codex_home()
 
 
 def _ensure_task_registry_mcp_entry(config_path: Path, repo_root: Path) -> None:
-    """Append the task_registry MCP stanza if it is missing."""
+    """Ensure the task_registry MCP stanza exists and carries required env."""
 
     try:
         text = config_path.read_text(encoding="utf-8")
     except Exception:
         return
     header = "[mcp_servers.task_registry]"
-    if header in text:
-        return
     api_base = os.getenv("TASK_REGISTRY_API_BASE", "http://localhost:8800").strip()
+    desired_env = (
+        f'env = {{ TASK_REGISTRY_API_BASE = "{api_base}", '
+        f'PYTHONPATH = "{repo_root}", '
+        'TASK_REGISTRY_MCP_DEBUG = "1", '
+        'TASK_REGISTRY_MCP_LOG = "var/logs/task_registry_mcp.log" }}'
+    )
+    if header in text:
+        # Patch existing stanza to ensure PYTHONPATH/debug/log keys exist
+        try:
+            import re
+
+            block_pattern = r"(\[mcp_servers\.task_registry\][^\[]*)"
+            match = re.search(block_pattern, text, flags=re.MULTILINE | re.DOTALL)
+            if not match:
+                return
+            block = match.group(1)
+            needs_env = "PYTHONPATH" not in block or "TASK_REGISTRY_MCP_LOG" not in block
+            needs_timeout = "startup_timeout_sec" not in block
+            if not needs_env and not needs_timeout:
+                return
+            if needs_timeout:
+                block = block + "\nstartup_timeout_sec = 20\n"
+            updated_block = re.sub(
+                r"env\s*=\s*\{[^}]*\}",
+                desired_env,
+                block,
+                count=1,
+                flags=re.MULTILINE | re.DOTALL,
+            )
+            if updated_block == block:
+                # No env found; append a new env line at the end of the block
+                if block.rstrip().endswith("\n"):
+                    updated_block = block + desired_env + "\n"
+                else:
+                    updated_block = block + "\n" + desired_env + "\n"
+            new_text = text.replace(block, updated_block, 1)
+            if new_text != text:
+                config_path.write_text(new_text, encoding="utf-8")
+        except Exception:
+            return
+        return
     python_bin = Path(sys.executable).resolve()
     block = (
         "\n\n"
@@ -252,7 +292,8 @@ def _ensure_task_registry_mcp_entry(config_path: Path, repo_root: Path) -> None:
         + f'\ncommand = "{python_bin}"\n'
         + 'args = ["tools/task_registry_mcp_server.py"]\n'
         + f'cwd = "{repo_root}"\n'
-        + f'env = {{ TASK_REGISTRY_API_BASE = "{api_base}" }}\n'
+        + "startup_timeout_sec = 20\n"
+        + f"{desired_env}\n"
     )
     try:
         with config_path.open("a", encoding="utf-8") as handle:
@@ -943,10 +984,10 @@ SLASH_COMMANDS: list[dict[str, Any]] = [
     },
     {
         "command": "/mcp",
-        "usage": "/mcp list",
+        "usage": "/mcp <list|verify>",
         "description": (
             "Run `codex mcp list` so you can confirm task registry tools are "
-            "registered."
+            "registered, or `/mcp verify` to run tools/list + health."
         ),
     },
 ]
@@ -1984,21 +2025,43 @@ async def _maybe_handle_local_codex_command(
 
     if command == "mcp":
         subcommand = argument.strip().lower() or "list"
-        if subcommand != "list":
+        if subcommand == "list":
+            summary = await _codex_mcp_list_summary()
             await _publish_event(
                 room,
                 {
                     "type": "log",
-                    "text": "Only `/mcp list` is supported right now.",
+                    "text": summary,
                 },
             )
             return True
-        summary = await _codex_mcp_list_summary()
+        if subcommand == "verify":
+            try:
+                tools = await task_registry_tools_list()
+            except Exception as exc:
+                await _publish_event(
+                    room,
+                    {
+                        "type": "error",
+                        "text": f"task_registry tools/list failed: {exc}",
+                    },
+                )
+                return True
+            try:
+                health = await task_registry_mcp_health()
+                health_text = "health OK (stdout bytes: {})".format(
+                    len(health.get("stdout", ""))
+                )
+            except Exception as exc:
+                health_text = f"health failed: {exc}"
+            msg = "MCP verify: tools ({}) {}".format(", ".join(tools), health_text)
+            await _publish_event(room, {"type": "log", "text": msg})
+            return True
         await _publish_event(
             room,
             {
                 "type": "log",
-                "text": summary,
+                "text": "Usage: /mcp list | /mcp verify",
             },
         )
         return True

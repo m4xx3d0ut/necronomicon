@@ -148,3 +148,55 @@ async def task_registry_tools_list() -> list[str]:
         pass
 
     raise CodexCLIError(f"Failed to list task_registry tools: {err}")
+
+
+async def task_registry_mcp_health() -> dict[str, Any]:
+    """Run a tools/call health check via the MCP stdio server."""
+
+    import sys
+
+    python_bin = sys.executable or "python"
+    server_path = REPO_ROOT / "tools" / "task_registry_mcp_server.py"
+    if not server_path.exists():
+        raise CodexCLIError(f"MCP server not found at {server_path}")
+
+    env = os.environ.copy()
+    env.setdefault("TASK_REGISTRY_API_BASE", "http://localhost:8800")
+    env.setdefault("PYTHONPATH", str(REPO_ROOT))
+
+    def _rpc(id_: int, method: str, params: dict[str, Any]) -> bytes:
+        payload = {"jsonrpc": "2.0", "id": id_, "method": method, "params": params}
+        body = json.dumps(payload, separators=(",", ":"))
+        header = f"Content-Length: {len(body)}\\r\\n\\r\\n"
+        return (header + body).encode("utf-8")
+
+    messages = b"".join(
+        [
+            _rpc(1, "initialize", {"clientInfo": {"name": "codex-local"}}),
+            _rpc(2, "tools/call", {"name": "task_registry.health", "arguments": {}}),
+            _rpc(3, "shutdown", {}),
+        ]
+    )
+
+    try:
+        proc = await asyncio.create_subprocess_exec(
+            python_bin,
+            str(server_path),
+            stdin=asyncio.subprocess.PIPE,
+            stdout=asyncio.subprocess.PIPE,
+            stderr=asyncio.subprocess.PIPE,
+            cwd=str(REPO_ROOT),
+            env=env,
+        )
+        stdout, stderr = await proc.communicate(messages)
+        if proc.returncode not in (0, None):
+            detail = (stderr or stdout or b"").decode("utf-8", "ignore").strip()
+            raise CodexCLIError(
+                f"task_registry MCP health failed ({proc.returncode}): {detail}"
+            )
+        return {
+            "stdout": stdout.decode("utf-8", "ignore"),
+            "stderr": (stderr or b"").decode("utf-8", "ignore"),
+        }
+    except Exception as exc:
+        raise CodexCLIError(f"task_registry MCP health failed: {exc}") from exc
