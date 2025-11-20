@@ -667,6 +667,20 @@ def _task_registry_mcp_preflight() -> bool:
     global _MCP_PREFLIGHT_OK, _MCP_PREFLIGHT_ERR
     if _MCP_PREFLIGHT_OK:
         return True
+
+    # Fast in-process health check via TaskRegistry (no subprocess/network)
+    try:
+        from .task_registry import TaskRegistry
+
+        reg = TaskRegistry()
+        res = reg.health()
+        if res.get("status") == "ok":
+            _MCP_PREFLIGHT_OK = True
+            _MCP_PREFLIGHT_ERR = None
+            return True
+    except Exception as exc:
+        _MCP_PREFLIGHT_ERR = f"in-process health failed: {exc}"
+
     python_bin = Path(sys.executable).resolve()
     env = os.environ.copy()
     env.setdefault(
