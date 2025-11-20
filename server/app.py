@@ -645,6 +645,11 @@ def _default_full_auto(provider: str | None) -> bool:
     return (provider or "").strip().lower() == "codex-local"
 
 
+def _default_plan_tool_enabled() -> bool:
+    raw = (os.getenv("CODEX_INCLUDE_PLAN_TOOL") or "1").strip().lower()
+    return raw in {"1", "true", "on", "yes"}
+
+
 def _default_provider() -> str:
     raw = (os.getenv("PROVIDER") or "codex-local").strip().lower()
     if not raw:
@@ -2501,6 +2506,11 @@ async def _enqueue_message(
         codex_include_plan_tool = _parse_optional_bool(
             _get_setting(room, "codex_include_plan")
         )
+        env_plan_enabled = _default_plan_tool_enabled()
+        if codex_include_plan_tool is None:
+            codex_include_plan_tool = env_plan_enabled
+        elif not env_plan_enabled:
+            codex_include_plan_tool = False
         codex_full_auto = _parse_optional_bool(_get_setting(room, "codex_full_auto"))
         if codex_full_auto is None:
             codex_full_auto = _default_full_auto(pname)
