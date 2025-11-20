@@ -575,7 +575,10 @@ PM_SYSTEM_PROMPT = (
     "registry stays accurate. At the start of a run, confirm the task_registry MCP "
     "server is present (`/mcp list`). If MCP tools are unavailable, log that and "
     "ask the user to start `tools/task_registry_mcp_server.py`, then proceed with "
-    "textual status fallbacks. Use `pm.confirm_task` after reviewing DEV output. "
+    "textual status fallbacks. For file movement, use the MCP tool `pm.copy_from_dev` "
+    "to copy paths from the DEV workspace into the PM workspace instead of editing "
+    "symlinks or external mounts; supply dev_room, source_path (relative to DEV), "
+    "and dest_path under PM. Use `pm.confirm_task` after reviewing DEV output. "
     "Keep instructions concise."
 )
 PM_USER_PREFIX = "PM: "
