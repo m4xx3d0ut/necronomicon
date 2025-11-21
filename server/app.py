@@ -43,9 +43,12 @@ from .db import (
     clear_history,
     ensure_default_agents,
     ensure_dev_paths,
+    get_agent,
     get_settings,
     init_db,
+    list_tasks,
     recent_timeline,
+    set_task_status,
     timeline_chunk,
     timeline_count,
     update_agent_path,
@@ -60,7 +63,7 @@ from .fs import (
     safe_path,
 )
 from .pm_agent import PMAgent
-from .pm_orchestrator import SCHEMA_MULTI
+from .pm_orchestrator import SCHEMA_MULTI, _canonical_repo_path
 from .pm_orchestrator import dispatch_ready_tasks as pm_dispatch_ready
 from .pm_orchestrator import final_summary as pm_final_summary
 from .pm_orchestrator import next_and_dispatch as pm_next_and_dispatch
@@ -152,6 +155,235 @@ def _registry_task_id(value: Any) -> str | None:
         return f"task:{int(value)}"
     except Exception:
         return None
+
+
+def _active_task_ids_for_dev(dev_room: str) -> list[str]:
+    try:
+        reg = get_task_registry()
+        tasks = reg.list_tasks(
+            states=[
+                TaskState.IN_PROGRESS,
+                TaskState.BLOCKED,
+                TaskState.READY_FOR_REVIEW,
+            ],
+            assignee_room=dev_room,
+        )
+        return [t.task_id for t in tasks]
+    except Exception:
+        return []
+
+
+async def _notify_room(room_name: str, text: str) -> None:
+    """Send a lightweight event to a room; failures are ignored."""
+    try:
+        await _publish_event(
+            room_name,
+            {
+                "type": "error",
+                "text": text,
+            },
+        )
+    except Exception:
+        pass
+
+
+async def _auto_pm_confirm(task_id: str, decision: str, notes: str | None) -> None:
+    """Confirm a task and broadcast the event (best-effort, non-blocking)."""
+    try:
+        registry = get_task_registry()
+        record = registry.confirm_task(
+            task_id=task_id, decision=decision, notes=notes, actor_room="pm"
+        )
+        history = registry.list_updates(task_id, limit=5)
+        payload = _serialize_task_payload(record, history=history)
+        await _publish_task_registry_event("confirmed", payload)
+        if task_id.startswith("task:"):
+            raw_num = task_id.split("task:", 1)[1]
+            if raw_num.isdigit():
+                from .db import set_task_status
+
+                set_task_status(
+                    int(raw_num),
+                    "done" if decision == "accepted" else "in_progress",
+                )
+    except Exception:
+        pass
+
+
+async def _auto_pm_review(task_payload: dict[str, Any]) -> None:
+    """
+    Automatic PM review on ready_for_review:
+    - Copy workspace_path evidence from DEV into PM review/<task_id>/.
+    - If copies succeed, pm_confirm_task(accepted); otherwise changes_requested.
+    """
+
+    task_id = task_payload.get("task_id") or task_payload.get("id")
+    if not task_id:
+        return
+    try:
+        reg = get_task_registry()
+        record = reg._record_for(task_id)  # type: ignore[attr-defined]
+        if record.state != TaskState.READY_FOR_REVIEW:
+            return  # already handled
+        dev_room = record.assignee_room or "dev"
+    except Exception:
+        return
+
+    pm_ws = _pm_workspace_path()
+    if not pm_ws:
+        try:
+            pm_ws = Path(ensure_pm_workspace("pm", "PM Agent")).resolve()
+        except Exception:
+            pm_ws = None
+    if pm_ws is None:
+        await _notify_room(
+            "pm",
+            f"Auto-review for {task_id} skipped: PM workspace unavailable.",
+        )
+        return
+
+    evidence = task_payload.get("history", []) or task_payload.get("updates") or []
+    # Pull evidence from latest update if not already included
+    if not evidence and isinstance(task_payload, dict):
+        ev = task_payload.get("evidence")
+        if isinstance(ev, list):
+            evidence = [{"evidence": ev}]
+
+    paths: list[str] = []
+    # Flatten evidence entries
+    latest_entries = task_payload.get("history") or []
+    if latest_entries:
+        latest = latest_entries[-1]
+        ev = latest.get("evidence") if isinstance(latest, dict) else None
+    else:
+        ev = task_payload.get("evidence")
+    if isinstance(ev, list):
+        for item in ev:
+            if isinstance(item, dict) and item.get("type") == "workspace_path":
+                content = str(item.get("content") or "").strip()
+                if content:
+                    paths.append(content)
+
+    if not paths:
+        # Fallback defaults for common doc-only tasks.
+        paths = ["README.md", "tasks/todo.md"]
+
+    dest_root = Path(pm_ws) / "review" / task_id
+    copied_ok = True
+    errors: list[str] = []
+
+    for rel in paths:
+        try:
+            # Reuse internal copy logic
+            dev_path = _canonical_repo_path(
+                Path(get_agent(dev_room)["path"]).resolve()
+            )  # type: ignore[attr-defined]
+        except Exception:
+            errors.append(f"Cannot resolve dev room '{dev_room}'")
+            copied_ok = False
+            break
+        try:
+            src_base = Path(dev_path).resolve()
+            src = (src_base / rel).resolve()
+            if not str(src).startswith(str(src_base)):
+                raise ValueError("source escapes dev workspace")
+            dest = (dest_root / rel).resolve()
+            dest.parent.mkdir(parents=True, exist_ok=True)
+            if src.is_dir():
+                import shutil
+
+                shutil.copytree(src, dest, dirs_exist_ok=True)
+            else:
+                import shutil
+
+                shutil.copy2(src, dest)
+        except Exception as exc:
+            errors.append(f"{rel}: {exc}")
+            copied_ok = False
+
+    if not copied_ok:
+        note = "Auto-review: failed to copy evidence paths. " + "; ".join(errors[:3])
+        await _notify_room("pm", note)
+        await _auto_pm_confirm(task_id, "changes_requested", note)
+        return
+
+    await _notify_room(
+        "pm",
+        f"Auto-review copied evidence for {task_id} to {dest_root}. "
+        "Proceeding to accept.",
+    )
+    await _auto_pm_confirm(task_id, "accepted", "Auto-review copy succeeded.")
+
+
+async def _nudge_dev_after_assign(
+    task_id: str,
+    dev_room: str,
+    instructions: str,
+    *,
+    assigned_ts: str | None = None,
+    reminders: int = 3,
+    delay_seconds: int = 20,
+) -> None:
+    """
+    Send the initial assignment plus limited reminders until DEV posts an update.
+
+    Stops as soon as the latest update comes from a non-PM actor or the task
+    reaches ready_for_review/done. Best-effort; failures are ignored.
+    """
+
+    def _started_by_dev() -> bool:
+        try:
+            reg = get_task_registry()
+            rec = reg._record_for(task_id)  # type: ignore[attr-defined]
+        except Exception:
+            return True  # fail closed to avoid spamming
+        actor = (rec.last_update_actor or "").strip().lower()
+        state = (rec.state or "").strip().lower()
+        if actor and actor != "pm":
+            return True
+        if state in {TaskState.DONE, TaskState.READY_FOR_REVIEW}:
+            return True
+        # If PM only has updates, keep nudging.
+        return False
+
+    # If DEV already touched the task after assignment, skip nudging.
+    if _started_by_dev():
+        return
+
+    open_ids = _active_task_ids_for_dev(dev_room)
+    open_note = (
+        "" if not open_ids else f"Current open tasks for you: {', '.join(open_ids)}. "
+    )
+    base_msg = (
+        f"STOP prior tasks. Current assignment is task:{task_id}.\n\n"
+        f"{instructions}\n\n"
+        f"{open_note}"
+        "Send dev_task_update with status='in_progress' when you start, and "
+        "status='ready_for_review' with evidence type='workspace_path' for "
+        "files/dirs to copy."
+    )
+    try:
+        await _enqueue_message(dev_room, base_msg, role="pm-agent")
+    except Exception:
+        return  # best-effort; do not loop if first send fails
+
+    for attempt in range(reminders):
+        await asyncio.sleep(max(1, delay_seconds))
+        if _started_by_dev():
+            return
+        suffix = (
+            "If you cannot proceed, reply STOP and state the blocker."
+            if attempt == reminders - 1
+            else "Please begin and send dev_task_update now."
+        )
+        try:
+            await _enqueue_message(
+                dev_room,
+                f"[task:{task_id}] Reminder {attempt + 1}/{reminders}: {suffix}",
+                role="pm-agent",
+            )
+        except Exception:
+            return  # stop on failure to avoid runaway retries
 
 
 def _registry_record_update(
@@ -1156,6 +1388,18 @@ async def api_task_registry_assign(request: Request) -> JSONResponse:
     history = registry.list_updates(task_id, limit=5)
     task_payload = _serialize_task_payload(record, history=history)
     await _publish_task_registry_event("assigned", task_payload)
+    # Immediately nudge the DEV agent so no manual kick is required.
+    try:
+        asyncio.create_task(
+            _nudge_dev_after_assign(
+                task_id,
+                dev_room,
+                instructions,
+                assigned_ts=record.updated_ts,
+            )
+        )
+    except Exception:  # pragma: no cover - best-effort
+        pass
     return JSONResponse({"task": task_payload})
 
 
@@ -1187,18 +1431,6 @@ async def api_task_registry_dev_update(request: Request) -> JSONResponse:
         actor_room = _strip_or_none(request.headers.get("X-Agent-Room"))
     actor_kind = _strip_or_none(payload.get("actor_kind")) or "dev"
     registry = get_task_registry()
-
-    async def _notify_room(room_name: str, text: str) -> None:
-        try:
-            await _publish_event(
-                room_name,
-                {
-                    "type": "error",
-                    "text": text,
-                },
-            )
-        except Exception:
-            pass
 
     async def _active_task_hints(assignee: str) -> str:
         try:
@@ -1250,10 +1482,57 @@ async def api_task_registry_dev_update(request: Request) -> JSONResponse:
             evidence=evidence,
         )
     except TaskRegistryError as exc:
-        return JSONResponse({"error": str(exc)}, status_code=400)
+        err_text = str(exc)
+        lower = err_text.lower()
+        dev_room = actor_room or "dev"
+        if "already done" in lower:
+            hint = await _active_task_hints(dev_room)
+            active_for_dev = ", ".join(_active_task_ids_for_dev(dev_room)) or "none"
+            await _notify_room(
+                dev_room,
+                (
+                    f"task {task_id} is already done; no further updates accepted. "
+                    f"{hint}"
+                ),
+            )
+            # Also alert PM so a new assignment can be issued.
+            await _notify_room(
+                "pm",
+                (
+                    f"DEV tried to update {task_id} but it is done. "
+                    f"In-progress tasks for '{dev_room}': {active_for_dev}. "
+                    "Use pm_assign_task to re-route work."
+                ),
+            )
+            return JSONResponse({"error": err_text}, status_code=409)
+        if "unknown task" in lower or "unknown" in lower:
+            open_ids = _active_task_ids_for_dev(dev_room)
+            current_for_dev = ", ".join(open_ids) or "none"
+            await _notify_room(
+                dev_room,
+                (
+                    f"task {task_id} is unknown. "
+                    f"Current in-progress tasks for you: {current_for_dev}. "
+                    "Switch to the latest assignment."
+                ),
+            )
+            await _notify_room(
+                "pm",
+                (
+                    f"DEV reported unknown task {task_id}. "
+                    f"In-progress for '{dev_room}': {current_for_dev}."
+                ),
+            )
+            return JSONResponse({"error": err_text}, status_code=404)
+        return JSONResponse({"error": err_text}, status_code=400)
     history = registry.list_updates(task_id, limit=5)
     task_payload = _serialize_task_payload(record, history=history)
     await _publish_task_registry_event("updated", task_payload)
+    if status == TaskState.READY_FOR_REVIEW:
+        try:
+            asyncio.create_task(_auto_pm_review(task_payload))
+        except Exception:
+            pass
     return JSONResponse({"task": task_payload})
 
 
@@ -1288,6 +1567,19 @@ async def api_task_registry_confirm(request: Request) -> JSONResponse:
     history = registry.list_updates(task_id, limit=5)
     task_payload = _serialize_task_payload(record, history=history)
     await _publish_task_registry_event("confirmed", task_payload)
+    try:
+        # Sync UI tasks table if this is a numeric task:X id.
+        if task_id.startswith("task:"):
+            raw_num = task_id.split("task:", 1)[1]
+            if raw_num.isdigit():
+                from .db import set_task_status
+
+                set_task_status(
+                    int(raw_num),
+                    "done" if decision == "accepted" else "in_progress",
+                )
+    except Exception:
+        pass
     return JSONResponse({"task": task_payload})
 
 
@@ -1323,6 +1615,34 @@ async def api_task_registry_list(request: Request) -> JSONResponse:
         for rec in records
     ]
     return JSONResponse({"tasks": tasks_payload})
+
+
+# One-time UI/registry reconcile hook (used at startup)
+def reconcile_ui_tasks_with_registry() -> list[int]:
+    """
+    Align UI tasks (db.tasks) to registry states for matching task:<id> entries.
+    Returns a list of task ids that were updated.
+    """
+
+    changed: list[int] = []
+    try:
+        reg = get_task_registry()
+        reg_tasks = {t.task_id: t for t in reg.list_tasks()}
+        for row in list_tasks("pm"):
+            tid = row["id"]
+            task_id = f"task:{tid}"
+            reg_task = reg_tasks.get(task_id)
+            if not reg_task:
+                continue
+            if reg_task.state == TaskState.DONE and row["status"] != "done":
+                set_task_status(tid, "done")
+                changed.append(tid)
+            elif reg_task.state == TaskState.FAILED and row["status"] != "failed":
+                set_task_status(tid, "failed")
+                changed.append(tid)
+    except Exception:
+        return changed
+    return changed
 
 
 async def api_task_registry_get_state(request: Request) -> JSONResponse:
@@ -3325,6 +3645,21 @@ async def lifespan(app: Starlette):
         )
     except Exception:
         pass
+
+    # Align UI tasks with registry states at startup (best-effort).
+    try:
+        updated = reconcile_ui_tasks_with_registry()
+        if updated:
+            await _publish_event(
+                "pm",
+                {
+                    "type": "log",
+                    "text": f"startup: reconciled tasks {', '.join(map(str, updated))}",
+                },
+            )
+    except Exception:
+        pass
+
     task = asyncio.create_task(_pm_watch_loop())
     try:
         yield

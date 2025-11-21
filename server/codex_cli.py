@@ -68,9 +68,6 @@ def _golden_mcp_config_flags() -> list[str]:
         "-c",
         f'mcp_servers.task_registry.env.TASK_REGISTRY_MCP_LOG="{log_path}"',
     ]
-    sandbox = os.getenv("CODEX_MCP_SANDBOX")
-    if sandbox:
-        flags = ["--sandbox", sandbox] + flags
     return flags
 
 
