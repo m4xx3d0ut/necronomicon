@@ -3,6 +3,8 @@ from __future__ import annotations
 import asyncio
 import json
 import os
+import sys
+from pathlib import Path
 from typing import Any, Sequence
 
 from .fs import REPO_ROOT
@@ -25,6 +27,53 @@ async def _run_subprocess_capture(
     return proc.returncode, stdout, stderr
 
 
+def _golden_mcp_config_flags() -> list[str]:
+    """Inline MCP config so `codex mcp list` sees the task_registry server.
+
+    Mirrors the golden config used by the adapter so backend probes behave the
+    same as manual CLI runs.
+    """
+
+    repo_root = Path(os.getenv("REPO_ROOT", REPO_ROOT)).resolve()
+    workspace = str(repo_root)
+    python_bin = (os.getenv("PYTHON_BIN") or sys.executable or "python").strip()
+    server_path = (repo_root / "tools" / "task_registry_mcp_server.py").resolve()
+    api_base = os.getenv("TASK_REGISTRY_API_BASE", "http://localhost:8800").strip()
+    log_default = repo_root / "var" / "logs" / "task_registry_mcp.log"
+    log_path = Path(os.getenv("TASK_REGISTRY_MCP_LOG", str(log_default))).resolve()
+
+    flags = [
+        "-c",
+        'model="gpt-5-codex"',
+        "-c",
+        'model_reasoning_effort="medium"',
+        "-c",
+        f'projects."{workspace}".trust_level="trusted"',
+        "-c",
+        f'projects."{workspace}".network_access=true',
+        "-c",
+        f'mcp_servers.task_registry.command="{python_bin}"',
+        "-c",
+        f'mcp_servers.task_registry.args=["{server_path}"]',
+        "-c",
+        f'mcp_servers.task_registry.cwd="{repo_root}"',
+        "-c",
+        "mcp_servers.task_registry.startup_timeout_sec=30",
+        "-c",
+        f'mcp_servers.task_registry.env.TASK_REGISTRY_API_BASE="{api_base}"',
+        "-c",
+        'mcp_servers.task_registry.env.TASK_REGISTRY_MCP_DEBUG="1"',
+        "-c",
+        'mcp_servers.task_registry.env.TASK_REGISTRY_MCP_RAW="1"',
+        "-c",
+        f'mcp_servers.task_registry.env.TASK_REGISTRY_MCP_LOG="{log_path}"',
+    ]
+    sandbox = os.getenv("CODEX_MCP_SANDBOX")
+    if sandbox:
+        flags = ["--sandbox", sandbox] + flags
+    return flags
+
+
 async def codex_mcp_list_entries() -> list[dict[str, Any]]:
     """Return the parsed `codex mcp list --json` entries.
 
@@ -33,6 +82,7 @@ async def codex_mcp_list_entries() -> list[dict[str, Any]]:
 
     codex_bin = (os.getenv("CODEX_BIN") or "codex").strip() or "codex"
     cmd = [codex_bin, "mcp", "list", "--json"]
+    cmd.extend(_golden_mcp_config_flags())
     cwd = os.getenv("REPO_ROOT") or os.getcwd()
     try:
         code, stdout, stderr = await _run_subprocess_capture(cmd, cwd=cwd)
