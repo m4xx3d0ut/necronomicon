@@ -65,7 +65,7 @@ from .pm_orchestrator import dispatch_ready_tasks as pm_dispatch_ready
 from .pm_orchestrator import final_summary as pm_final_summary
 from .pm_orchestrator import next_and_dispatch as pm_next_and_dispatch
 from .providers import get_provider_by_name
-from .task_registry import TaskRegistryError, get_task_registry
+from .task_registry import TaskRegistryError, TaskState, get_task_registry
 from .workspaces import (
     ensure_pm_workspace,
     get_pm_root,
@@ -506,30 +506,33 @@ def _auto_close_done_enabled() -> bool:
 DEV_SYSTEM_PROMPT = (
     "You are a focused DEV agent working directly in the repo. Apply commands and "
     "code changes concisely and safely. Report progress via the MCP tool "
-    "`dev_task_update` with {task_id, status, summary, details?, evidence?}. Use "
-    "status 'in_progress' for heartbeats, 'blocked' when waiting on PM, and "
-    "'ready_for_review' once the patch + tests are done. The host environment "
-    "already checks the task_registry MCP server, so do not attempt to run `/mcp "
-    "list` or `codex mcp list` inside the shell. If MCP tools are missing from "
-    "your tool list, note it once and fall back to a concise '[task:N] done | "
-    "status: X | summary' text token so PM can keep state in sync."
+    "`dev_task_update` with {task_id, status, summary, details?, evidence?}. "
+    "Never wait silently: if blocked, call `dev_task_update` with status "
+    "'blocked', a one-line summary, and in details list the specific questions or "
+    "options plus your recommended default. Emit heartbeats with "
+    "status='in_progress' after meaningful work. When work is reviewable, send "
+    "status='ready_for_review' and include `evidence` items of "
+    "type='workspace_path' for every file/dir PM should copy. You may also call "
+    "`dev_publish_artifacts` to push those paths into the PM workspace. The host "
+    "already checks the task_registry MCP server; do not run `/mcp list` or "
+    "`codex mcp list` in the shell. If MCP tools are missing, note it once and "
+    "fallback to a concise '[task:N] done | status: X | summary' token."
 )
 DEV_USER_PREFIX = "DEV: "
 
 PM_SYSTEM_PROMPT = (
     "You are the PM orchestrator. Interpret Run Spec blocks, keep tasks moving, "
     "and avoid stalling. ALWAYS register work via the MCP tool `pm_assign_task` so "
-    "each task has an owner. Expect DEV status via `dev_task_update`; if missing, "
-    "prompt once then synthesize an update yourself using the same tool so the "
-    "registry stays accurate. The backend pre-verifies the task_registry MCP "
-    "server, so do not run `/mcp list` or related shell commands; just proceed. "
-    "If MCP tools truly disappear from your tool list, log it once, ask the user "
-    "to start `tools/task_registry_mcp_server.py`, then proceed with textual "
-    "status fallbacks. For file movement, use the MCP tool `pm.copy_from_dev` to "
-    "copy paths from the DEV workspace into the PM workspace instead of editing "
-    "symlinks or external mounts; supply dev_room, source_path (relative to DEV), "
-    "and dest_path under PM. Use `pm_confirm_task` after reviewing DEV output. "
-    "Keep instructions concise."
+    "each task has an owner. Treat `dev_task_update` as the source of truth: when "
+    "status='blocked', answer each question in details and optionally re-issue "
+    "`pm_assign_task` with clarified instructions. When status='ready_for_review', "
+    "copy every `workspace_path` evidence into your workspace via "
+    "`pm_copy_from_dev`, run tests, then call `pm_confirm_task` with accepted or "
+    "changes_requested. You may use `task_get_state` or `pm_list_tasks_for_dev` to "
+    "triage workloads. The backend pre-verifies the task_registry MCP server, so "
+    "do not run `/mcp list` or related shell commands; just proceed. If MCP tools "
+    "vanish, log once, ask the user to start `tools/task_registry_mcp_server.py`, "
+    "then fall back to textual status tokens. Keep instructions concise."
 )
 PM_USER_PREFIX = "PM: "
 
@@ -1184,6 +1187,58 @@ async def api_task_registry_dev_update(request: Request) -> JSONResponse:
         actor_room = _strip_or_none(request.headers.get("X-Agent-Room"))
     actor_kind = _strip_or_none(payload.get("actor_kind")) or "dev"
     registry = get_task_registry()
+
+    async def _notify_room(room_name: str, text: str) -> None:
+        try:
+            await _publish_event(
+                room_name,
+                {
+                    "type": "error",
+                    "text": text,
+                },
+            )
+        except Exception:
+            pass
+
+    async def _active_task_hints(assignee: str) -> str:
+        try:
+            active = registry.list_tasks(
+                states=[TaskState.IN_PROGRESS], assignee_room=assignee, limit=3
+            )
+        except Exception:
+            active = []
+        if not active:
+            return "No other in-progress tasks found for your room."
+        names = ", ".join(rec.task_id for rec in active)
+        return f"Current in-progress task_ids for '{assignee}': {names}"
+
+    try:
+        record = registry._record_for(task_id)  # type: ignore[attr-defined]
+    except Exception:
+        hint = await _active_task_hints(actor_room or "dev")
+        await _notify_room(
+            actor_room or "dev",
+            f"Task '{task_id}' is unknown. {hint}",
+        )
+        return JSONResponse(
+            {"error": f"unknown task '{task_id}'; {hint}"}, status_code=404
+        )
+
+    expected_room = record.assignee_room or "dev"
+    if actor_room and actor_room != expected_room:
+        msg = (
+            f"task {task_id} is assigned to '{expected_room}'; "
+            f"you sent '{actor_room}'. Use task_id '{task_id}' from room "
+            f"'{expected_room}'."
+        )
+        await _notify_room(actor_room, msg)
+        return JSONResponse({"error": msg}, status_code=409)
+    actor_room = expected_room
+    if record.state == TaskState.DONE:
+        hint = await _active_task_hints(expected_room)
+        msg = f"task {task_id} is already done; no further updates accepted. {hint}"
+        await _notify_room(expected_room, msg)
+        return JSONResponse({"error": msg}, status_code=409)
     try:
         record = registry.record_update(
             task_id=task_id,
@@ -1262,6 +1317,70 @@ async def api_task_registry_list(request: Request) -> JSONResponse:
     if include_history and records:
         history_map = registry.list_updates_for_tasks(
             [r.task_id for r in records], per_task_limit=history_limit or 3
+        )
+    tasks_payload = [
+        _serialize_task_payload(rec, history=history_map.get(rec.task_id))
+        for rec in records
+    ]
+    return JSONResponse({"tasks": tasks_payload})
+
+
+async def api_task_registry_get_state(request: Request) -> JSONResponse:
+    try:
+        payload = await request.json()
+    except Exception:
+        return JSONResponse({"error": "invalid json"}, status_code=400)
+    if not isinstance(payload, dict):
+        return JSONResponse({"error": "invalid json"}, status_code=400)
+    task_id = _strip_or_none(payload.get("task_id"))
+    if not task_id:
+        return JSONResponse({"error": "task_id required"}, status_code=422)
+    history_limit = _int_or_none(payload.get("history_limit")) or 3
+    registry = get_task_registry()
+    try:
+        record = registry._record_for(task_id)  # type: ignore[attr-defined]
+    except Exception:
+        return JSONResponse({"error": f"unknown task '{task_id}'"}, status_code=404)
+    history = None
+    if history_limit:
+        history = registry.list_updates(task_id, limit=history_limit)
+    task_payload = _serialize_task_payload(record, history=history)
+    return JSONResponse({"task": task_payload})
+
+
+async def api_task_registry_list_for_dev(request: Request) -> JSONResponse:
+    try:
+        payload = await request.json()
+    except Exception:
+        return JSONResponse({"error": "invalid json"}, status_code=400)
+    if not isinstance(payload, dict):
+        return JSONResponse({"error": "invalid json"}, status_code=400)
+    dev_room = _strip_or_none(payload.get("dev_room"))
+    if not dev_room:
+        return JSONResponse({"error": "dev_room required"}, status_code=422)
+    states_raw = payload.get("states")
+    states = None
+    if states_raw:
+        if isinstance(states_raw, (list, tuple)):
+            states = [str(s).strip() for s in states_raw if str(s).strip()]
+        elif isinstance(states_raw, str):
+            states = [s.strip() for s in states_raw.split(",") if s.strip()]
+        else:
+            return JSONResponse(
+                {"error": "states must be list or string"}, status_code=422
+            )
+    history_limit = _int_or_none(payload.get("history_limit")) or 3
+    limit = _int_or_none(payload.get("limit"))
+    registry = get_task_registry()
+    records = registry.list_tasks(
+        states=states,
+        assignee_room=dev_room,
+        limit=limit,
+    )
+    history_map: dict[str, Any] = {}
+    if history_limit and records:
+        history_map = registry.list_updates_for_tasks(
+            [r.task_id for r in records], per_task_limit=history_limit
         )
     tasks_payload = [
         _serialize_task_payload(rec, history=history_map.get(rec.task_id))
@@ -1352,6 +1471,129 @@ async def api_copy_from_dev(request: Request) -> JSONResponse:
     except Exception as exc:
         return JSONResponse({"error": str(exc)}, status_code=500)
     return JSONResponse(result)
+
+
+async def api_dev_publish_artifacts(request: Request) -> JSONResponse:
+    try:
+        payload = await request.json()
+    except Exception:
+        return JSONResponse({"error": "invalid json"}, status_code=400)
+    if not isinstance(payload, dict):
+        return JSONResponse({"error": "invalid json"}, status_code=400)
+    task_id = _strip_or_none(payload.get("task_id"))
+    if not task_id:
+        return JSONResponse({"error": "task_id required"}, status_code=422)
+    raw_paths = payload.get("paths")
+    if not isinstance(raw_paths, (list, tuple)):
+        return JSONResponse({"error": "paths must be a list"}, status_code=422)
+    paths = [str(p).strip() for p in raw_paths if str(p).strip()]
+    if not paths:
+        return JSONResponse({"error": "paths must not be empty"}, status_code=422)
+    dev_room = _strip_or_none(payload.get("dev_room")) or "dev"
+    dest_prefix_raw = _strip_or_none(payload.get("dest_prefix"))
+    dest_prefix = dest_prefix_raw or f"review/{task_id}/"
+    overwrite = bool(payload.get("overwrite", True))
+
+    try:
+        from .db import get_agent as _get_agent
+
+        agent_row = _get_agent(dev_room)
+        agent = dict(agent_row) if agent_row else None
+    except Exception:
+        agent = None
+    if not agent or not agent.get("path"):
+        return JSONResponse(
+            {"error": f"Unknown dev agent '{dev_room}'"}, status_code=404
+        )
+    dev_base = Path(agent["path"]).expanduser().resolve()
+    pm_workspace = _pm_workspace_path()
+    if not pm_workspace:
+        ws_path = ensure_pm_workspace("pm", "PM Agent")
+        pm_workspace = Path(ws_path).resolve()
+    dest_root = (pm_workspace / dest_prefix.strip("/")).resolve()
+    if not str(dest_root).startswith(str(pm_workspace)):
+        return JSONResponse(
+            {"error": "dest_prefix escapes PM workspace"}, status_code=403
+        )
+    dest_root.mkdir(parents=True, exist_ok=True)
+
+    results: list[dict[str, Any]] = []
+    copied = 0
+    failed = 0
+
+    for rel_path in paths:
+        src_path = (dev_base / rel_path).resolve()
+        if not str(src_path).startswith(str(dev_base)):
+            failed += 1
+            results.append(
+                {"path": rel_path, "status": "error", "error": "path escapes dev"}
+            )
+            continue
+        if not src_path.exists():
+            failed += 1
+            results.append(
+                {"path": rel_path, "status": "error", "error": "source missing"}
+            )
+            continue
+        dest_path = (dest_root / rel_path).resolve()
+        if not str(dest_path).startswith(str(pm_workspace)):
+            failed += 1
+            results.append(
+                {"path": rel_path, "status": "error", "error": "dest escapes PM"}
+            )
+            continue
+
+        def _copy_sync() -> dict[str, str]:
+            import shutil
+
+            if src_path.is_dir():
+                if dest_path.exists() and not overwrite:
+                    raise FileExistsError("destination exists")
+                shutil.copytree(src_path, dest_path, dirs_exist_ok=overwrite)
+                return {"kind": "directory", "destination": str(dest_path)}
+            if dest_path.exists() and dest_path.is_dir():
+                target = dest_path / src_path.name
+            else:
+                target = dest_path
+            target.parent.mkdir(parents=True, exist_ok=True)
+            shutil.copy2(src_path, target)
+            return {"kind": "file", "destination": str(target)}
+
+        try:
+            result = await run_in_threadpool(_copy_sync)
+            copied += 1
+            results.append(
+                {
+                    "path": rel_path,
+                    "status": "ok",
+                    "copied": result.get("kind"),
+                    "destination": result.get("destination"),
+                }
+            )
+        except FileExistsError:
+            failed += 1
+            results.append(
+                {
+                    "path": rel_path,
+                    "status": "error",
+                    "error": "destination exists and overwrite is false",
+                }
+            )
+        except Exception as exc:
+            failed += 1
+            results.append({"path": rel_path, "status": "error", "error": str(exc)})
+
+    payload_prefix = "/".join(Path(dest_root).resolve().relative_to(pm_workspace).parts)
+    return JSONResponse(
+        {
+            "task_id": task_id,
+            "dev_room": dev_room,
+            "dest_prefix": payload_prefix,
+            "copied": copied,
+            "failed": failed,
+            "results": results,
+        }
+    )
 
 
 async def ui_task_registry_panel(request: Request) -> HTMLResponse:
@@ -3034,6 +3276,16 @@ routes = [
         api_task_registry_confirm,
         methods=["POST"],
     ),
+    Route(
+        "/api/task_registry/task.get_state",
+        api_task_registry_get_state,
+        methods=["POST"],
+    ),
+    Route(
+        "/api/task_registry/pm.list_tasks_for_dev",
+        api_task_registry_list_for_dev,
+        methods=["POST"],
+    ),
     Route("/api/task_registry/tasks", api_task_registry_list, methods=["GET"]),
     Route(
         "/api/task_registry/mcp.health",
@@ -3041,6 +3293,11 @@ routes = [
         methods=["POST"],
     ),
     Route("/api/task_registry/copy_from_dev", api_copy_from_dev, methods=["POST"]),
+    Route(
+        "/api/task_registry/dev.publish_artifacts",
+        api_dev_publish_artifacts,
+        methods=["POST"],
+    ),
 ]
 middlewares = [
     Middleware(

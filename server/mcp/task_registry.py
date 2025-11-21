@@ -6,11 +6,12 @@ import sys
 import time
 from dataclasses import dataclass
 from datetime import datetime
-from typing import Any, Iterable
+from pathlib import Path
+from typing import Any, Iterable, Sequence
 
 import httpx
 
-PROTOCOL_VERSION = "2025-06-18"
+PROTOCOL_VERSION = "2025-11-21"
 
 
 def _text_block(text: str) -> dict[str, str]:
@@ -24,8 +25,17 @@ def _env_flag(name: str, default: bool = False) -> bool:
     return raw.strip().lower() in {"1", "true", "on", "yes"}
 
 
-_DEBUG_ENABLED = _env_flag("TASK_REGISTRY_MCP_DEBUG", False)
-_DEBUG_LOG_PATH = os.getenv("TASK_REGISTRY_MCP_LOG")
+_DEFAULT_LOG_PATH = Path(
+    os.getenv("TASK_REGISTRY_MCP_LOG") or "var/logs/task_registry_mcp.log"
+).expanduser()
+try:
+    _DEFAULT_LOG_PATH.parent.mkdir(parents=True, exist_ok=True)
+except Exception:
+    # Logging must never block startup; fall back to stderr if directory is missing.
+    pass
+
+_DEBUG_ENABLED = _env_flag("TASK_REGISTRY_MCP_DEBUG", True)
+_DEBUG_LOG_PATH = str(_DEFAULT_LOG_PATH)
 _RAW_LOG_ENABLED = _env_flag("TASK_REGISTRY_MCP_RAW", False)
 
 
@@ -36,8 +46,12 @@ def _debug_log(message: str) -> None:
     line = f"[mcp-debug {timestamp}] {message}"
     try:
         if _DEBUG_LOG_PATH:
-            with open(_DEBUG_LOG_PATH, "a", encoding="utf-8") as fh:
-                fh.write(line + "\n")
+            try:
+                with open(_DEBUG_LOG_PATH, "a", encoding="utf-8") as fh:
+                    fh.write(line + "\n")
+            except Exception:
+                sys.stderr.write(line + "\n")
+                sys.stderr.flush()
         else:
             sys.stderr.write(line + "\n")
             sys.stderr.flush()
@@ -87,6 +101,15 @@ class TaskRegistryAPI:
 
     def copy_from_dev(self, payload: dict[str, Any]) -> dict[str, Any]:
         return self._post("/api/task_registry/copy_from_dev", payload)
+
+    def get_task_state(self, payload: dict[str, Any]) -> dict[str, Any]:
+        return self._post("/api/task_registry/task.get_state", payload)
+
+    def list_tasks_for_dev(self, payload: dict[str, Any]) -> dict[str, Any]:
+        return self._post("/api/task_registry/pm.list_tasks_for_dev", payload)
+
+    def dev_publish_artifacts(self, payload: dict[str, Any]) -> dict[str, Any]:
+        return self._post("/api/task_registry/dev.publish_artifacts", payload)
 
     def health(self) -> dict[str, Any]:
         return self._post("/api/task_registry/mcp.health", {})
@@ -255,6 +278,79 @@ class TaskRegistryMCPHandler:
                     "properties": {},
                 },
             },
+            {
+                "name": "task_get_state",
+                "description": (
+                    "Fetch a single task by task_id, optionally including recent"
+                    " history entries."
+                ),
+                "inputSchema": {
+                    "type": "object",
+                    "additionalProperties": False,
+                    "required": ["task_id"],
+                    "properties": {
+                        "task_id": {"type": "string"},
+                        "history_limit": {
+                            "type": "integer",
+                            "description": "Number of history entries to include.",
+                        },
+                    },
+                },
+            },
+            {
+                "name": "pm_list_tasks_for_dev",
+                "description": (
+                    "List tasks assigned to a DEV agent, optionally filtering by"
+                    " state."
+                ),
+                "inputSchema": {
+                    "type": "object",
+                    "additionalProperties": False,
+                    "required": ["dev_room"],
+                    "properties": {
+                        "dev_room": {"type": "string"},
+                        "states": {
+                            "type": "array",
+                            "items": {"type": "string"},
+                            "description": "Filter by task states.",
+                        },
+                        "limit": {"type": "integer"},
+                        "history_limit": {
+                            "type": "integer",
+                            "description": "History entries per task (default 3).",
+                        },
+                    },
+                },
+            },
+            {
+                "name": "dev_publish_artifacts",
+                "description": (
+                    "DEV-side helper to copy one or more workspace paths into the PM"
+                    " workspace (wraps pm_copy_from_dev)."
+                ),
+                "inputSchema": {
+                    "type": "object",
+                    "additionalProperties": False,
+                    "required": ["task_id", "paths"],
+                    "properties": {
+                        "task_id": {"type": "string"},
+                        "paths": {
+                            "type": "array",
+                            "items": {"type": "string"},
+                            "description": "List of paths relative to DEV workspace.",
+                        },
+                        "dev_room": {"type": "string"},
+                        "dest_prefix": {
+                            "type": "string",
+                            "description": (
+                                "Destination prefix under PM workspace. Defaults to"
+                                " review/<task_id>/"
+                            ),
+                        },
+                        "overwrite": {"type": "boolean"},
+                    },
+                },
+            },
         ]
 
     def call_tool(self, name: str, arguments: dict[str, Any] | None) -> ToolResult:
@@ -298,6 +394,33 @@ class TaskRegistryMCPHandler:
                     "pm_confirm_task",
                     data.get("task", {}),
                     extra=payload.get("decision", "decision"),
+                )
+                return ToolResult([_text_block(text)])
+            if name == "task_get_state":
+                payload = self._build_state_payload(args)
+                data = self._api.get_task_state(payload)
+                text = self._format_success("task_get_state", data.get("task", {}))
+                return ToolResult([_text_block(text)])
+            if name == "pm_list_tasks_for_dev":
+                payload = self._build_list_payload(args)
+                data = self._api.list_tasks_for_dev(payload)
+                tasks = data.get("tasks") or []
+                task_ids = [t.get("task_id") for t in tasks if t.get("task_id")]
+                preview = ", ".join(task_ids[:3])
+                suffix = f": {preview}" if preview else ""
+                text = (
+                    f"pm_list_tasks_for_dev -> {len(tasks)} task(s) for "
+                    f"{payload['dev_room']}{suffix}"
+                )
+                return ToolResult([_text_block(text)])
+            if name == "dev_publish_artifacts":
+                payload = self._build_publish_payload(args)
+                data = self._api.dev_publish_artifacts(payload)
+                text = (
+                    "dev_publish_artifacts -> copied "
+                    f"{data.get('copied', 0)} "
+                    f"(failed {data.get('failed', 0)}) to "
+                    f"{data.get('dest_prefix', 'pm')}"
                 )
                 return ToolResult([_text_block(text)])
             if name == "task_registry_health":
@@ -372,6 +495,48 @@ class TaskRegistryMCPHandler:
             "source_path": str(args["source_path"]),
             "dest_path": str(args["dest_path"]),
         }
+        if args.get("overwrite") is not None:
+            payload["overwrite"] = bool(args["overwrite"])
+        return payload
+
+    def _build_state_payload(self, args: dict[str, Any]) -> dict[str, Any]:
+        self._require(args, ["task_id"])
+        payload = {"task_id": str(args["task_id"])}
+        if args.get("history_limit") is not None:
+            payload["history_limit"] = int(args["history_limit"])
+        return payload
+
+    def _build_list_payload(self, args: dict[str, Any]) -> dict[str, Any]:
+        self._require(args, ["dev_room"])
+        payload = {"dev_room": str(args["dev_room"])}
+        if args.get("states") is not None:
+            states_arg = args["states"]
+            if isinstance(states_arg, str):
+                states = [s.strip() for s in states_arg.split(",") if s.strip()]
+            elif isinstance(states_arg, Sequence):
+                states = [str(s) for s in states_arg if str(s).strip()]
+            else:
+                raise ValueError("states must be a list or comma-separated string")
+            if states:
+                payload["states"] = states
+        if args.get("limit") is not None:
+            payload["limit"] = int(args["limit"])
+        if args.get("history_limit") is not None:
+            payload["history_limit"] = int(args["history_limit"])
+        return payload
+
+    def _build_publish_payload(self, args: dict[str, Any]) -> dict[str, Any]:
+        self._require(args, ["task_id", "paths"])
+        raw_paths = args.get("paths")
+        if not isinstance(raw_paths, Sequence) or isinstance(raw_paths, (str, bytes)):
+            raise ValueError("paths must be a list of relative paths")
+        paths = [str(p).strip() for p in raw_paths if str(p).strip()]
+        if not paths:
+            raise ValueError("paths must include at least one entry")
+        payload: dict[str, Any] = {"task_id": str(args["task_id"]), "paths": paths}
+        for key in ("dev_room", "dest_prefix"):
+            if args.get(key):
+                payload[key] = str(args[key])
         if args.get("overwrite") is not None:
             payload["overwrite"] = bool(args["overwrite"])
         return payload
@@ -461,6 +626,14 @@ class MCPStdioServer:
                 self._shutdown = True
                 resp = self._respond(msg_id, result={})
                 self._log(f"rpc -> {method} id={msg_id} ok (shutdown)")
+                return resp
+            if method == "resources/list":
+                resp = self._respond(msg_id, result={"resources": []})
+                self._log(f"rpc -> {method} id={msg_id} ok (empty)")
+                return resp
+            if method == "resources/templates/list":
+                resp = self._respond(msg_id, result={"resourceTemplates": []})
+                self._log(f"rpc -> {method} id={msg_id} ok (empty)")
                 return resp
             if method == "notifications/initialized":
                 return None

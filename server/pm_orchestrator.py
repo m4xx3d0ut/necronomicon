@@ -313,7 +313,9 @@ def _structured_status_reminder(task_id: str) -> str:
         "tool list) with "
         f"task_id '{task_id}'. Send status 'in_progress' for heartbeats, "
         "'blocked' when waiting on PM, and 'ready_for_review' with summary + "
-        "evidence once work is complete. Legacy [task:N] tokens are fallback-only."
+        "evidence once work is complete. If you receive a new assignment, stop "
+        "the previous task immediately and switch to the new task_id. Legacy "
+        "[task:N] tokens are fallback-only."
     )
 
 
@@ -671,12 +673,19 @@ async def dispatch_ready_tasks(
             return []
     if schema != SCHEMA_MULTI:
         t = pending[0]
+        prev_active = get_setting(room, "pm_active_task")
         set_task_status(t["id"], "in_progress")
         set_setting(room, "pm_active", "1")
         set_setting(room, "pm_active_task", str(t["id"]))
         _registry_assign_task(t, room)
         task_ref = _registry_task_id(t.get("id")) or f"task:{t['id']}"
-        await enqueue_message("dev", f"[task:{t['id']}] {t['detail']}", role="pm-agent")
+        detail_text = f"[task:{t['id']}] {t['detail']}"
+        if prev_active and prev_active != str(t["id"]):
+            detail_text = (
+                f"[task:{prev_active}] is closed; stop work on it. "
+                f"New assignment: {detail_text}"
+            )
+        await enqueue_message("dev", detail_text, role="pm-agent")
         await enqueue_message(
             "dev",
             _structured_status_reminder(task_ref),
@@ -705,6 +714,7 @@ async def dispatch_ready_tasks(
                 continue
             if non_integ_pending:
                 continue
+        prev_active = get_setting(room, "pm_active_task")
         set_task_status(t["id"], "in_progress")
         set_setting(room, "pm_active", "1")
         set_setting(room, "pm_active_task", str(t["id"]))
@@ -717,11 +727,13 @@ async def dispatch_ready_tasks(
                 role="pm-agent",
             )
         else:
-            await enqueue_message(
-                target_room,
-                f"[task:{t['id']}] {t['detail']}",
-                role="pm-agent",
-            )
+            detail_text = f"[task:{t['id']}] {t['detail']}"
+            if prev_active and prev_active != str(t["id"]):
+                detail_text = (
+                    f"[task:{prev_active}] is closed; stop work on it. "
+                    f"New assignment: {detail_text}"
+                )
+            await enqueue_message(target_room, detail_text, role="pm-agent")
             await enqueue_message(
                 target_room,
                 _structured_status_reminder(task_ref),
@@ -757,15 +769,20 @@ async def dispatch_task_by_id(
     if not row:
         return
     row_dict = dict(row)
+    prev_active = get_setting(room, "pm_active_task")
     set_task_status(task_id, "in_progress")
     set_setting(room, "pm_active", "1")
     set_setting(room, "pm_active_task", str(task_id))
     target_room = row_dict.get("target_room") or "dev"
     _registry_assign_task(row_dict, room)
     task_ref = _registry_task_id(task_id) or f"task:{task_id}"
-    await enqueue_message(
-        target_room, f"[task:{task_id}] {row_dict['detail']}", role="pm-agent"
-    )
+    detail_text = f"[task:{task_id}] {row_dict['detail']}"
+    if prev_active and prev_active != str(task_id) and target_room != "pm":
+        detail_text = (
+            f"[task:{prev_active}] is closed; stop work on it. "
+            f"New assignment: {detail_text}"
+        )
+    await enqueue_message(target_room, detail_text, role="pm-agent")
     if target_room != "pm":
         await enqueue_message(
             target_room,

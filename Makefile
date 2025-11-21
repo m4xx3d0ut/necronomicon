@@ -118,6 +118,13 @@ reset-db:
 	else \
 		echo "PM workdirs preserved (PM_WORKDIRS_PRUNE_ON_RESET=0)"; \
 	fi
+
+reset-task-registry:
+	rm -f var/task_registry.db
+	rm -f var/logs/pm.jsonl var/logs/dev.jsonl var/logs/task_registry_mcp.log
+	@echo "Task registry DB and MCP logs cleared"
+
+reset-db-all: reset-db reset-task-registry
 	@echo "Database and transcripts cleared. Restart the app to re-seed the default PM agent."
 
 compose-up:

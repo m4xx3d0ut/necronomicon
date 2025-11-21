@@ -15,6 +15,11 @@ Quickstart
 - Docker Compose (app + adapter):
   - make compose-up
 
+Run Spec Agent Fixture
+- This repo also carries the "Run Spec agent fixture" for integration smoke checks.
+- Launch the app with `make dev` (backend :8800, adapter :8787) and verify the
+  scaffold files it expects.
+
 Make Targets
 - make setup — create venv, install deps, install git hooks
 - make dev — run backend (reload) and codex-adapter concurrently (ports :8800 and :8787)
@@ -74,6 +79,8 @@ Structured Task Registry
   ```
 
   This replaces the old `config.toml` seeding; all Codex launches (adapter/DEV/PM) must follow this inline format so MCP tools and device auth work reliably.
+- MCP debug logging now defaults on and writes to `var/logs/task_registry_mcp.log`
+  (override with `TASK_REGISTRY_MCP_LOG`, disable with `TASK_REGISTRY_MCP_DEBUG=0`).
 - Verify the wiring via `codex mcp list` (should show `task_registry`) and `codex mcp get task_registry`. Once the MCP server is enabled, the PM/DEV prompts will mention `pm_assign_task`, `dev_task_update`, and `pm_confirm_task` as first-class tools and Codex will call them directly instead of attempting HTTP requests inside the agent context.
 - In any PM/DEV pane you can run `/mcp list` to execute `codex mcp list` from the backend and stream the current server list into the timeline for quick confirmation.
 - `GET /api/task_registry/tasks?states=ready_for_review&history=5` returns JSON for automation; the HTMX panel polls `/ui/task_registry` every ~12s and exposes filters for state + history depth.

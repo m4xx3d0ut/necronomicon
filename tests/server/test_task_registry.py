@@ -1,5 +1,6 @@
 import uuid
 
+import httpx
 import pytest
 from starlette.testclient import TestClient
 
@@ -8,6 +9,7 @@ from server import pm_orchestrator
 from server import task_registry as tr
 from server.pm_orchestrator import SCHEMA_MULTI, dispatch_ready_tasks
 from server.task_registry import TaskRegistryError
+from server.workspaces import ensure_pm_workspace
 
 
 @pytest.fixture(autouse=True)
@@ -171,6 +173,22 @@ def test_task_registry_api_flow(tmp_path):
         resp = client.get("/api/task_registry/tasks?states=done&history=2")
         assert resp.status_code == 200
         payload = resp.json()["tasks"]
+        resp = client.post(
+            "/api/task_registry/task.get_state",
+            json={"task_id": task_id, "history_limit": 2},
+        )
+        assert resp.status_code == 200
+        state_payload = resp.json()["task"]
+        assert state_payload["task_id"] == task_id
+        assert len(state_payload.get("history", [])) <= 2
+
+        resp = client.post(
+            "/api/task_registry/pm.list_tasks_for_dev",
+            json={"dev_room": dev_room, "states": ["done"], "history_limit": 1},
+        )
+        assert resp.status_code == 200
+        listed = resp.json()["tasks"]
+        assert any(t["task_id"] == task_id for t in listed)
     assert any(t["task_id"] == task_id for t in payload)
 
 
@@ -279,3 +297,41 @@ async def test_dispatch_updates_registry_state():
     records = registry.list_tasks()
     record = next(r for r in records if r.task_id == f"task:{tid}")
     assert record.state == "in_progress"
+
+
+@pytest.mark.anyio("asyncio")
+async def test_dev_publish_artifacts_endpoint(tmp_path, monkeypatch):
+    db_path = tmp_path / "data.db"
+    dbmod.set_db_path(db_path)
+    dbmod.init_db()
+    monkeypatch.setenv("PM_WORKDIRS", str(tmp_path / "pm-root"))
+    monkeypatch.setenv("CODEX_HOME", str(tmp_path / "pm-root"))
+    dbmod.ensure_default_agents()
+
+    dev_path = tmp_path / "devrepo"
+    dev_path.mkdir()
+    (dev_path / "notes.txt").write_text("hello", encoding="utf-8")
+    dbmod.add_agent(kind="dev", room="devpub", label="DEV", path=str(dev_path))
+
+    from server.app import app
+
+    transport = httpx.ASGITransport(app=app)
+    async with httpx.AsyncClient(
+        transport=transport, base_url="http://testserver"
+    ) as ac:
+        resp = await ac.post(
+            "/api/task_registry/dev.publish_artifacts",
+            json={
+                "task_id": "task:test",
+                "paths": ["notes.txt"],
+                "dev_room": "devpub",
+                "overwrite": True,
+            },
+        )
+    assert resp.status_code == 200
+    data = resp.json()
+    assert data["copied"] == 1
+
+    ensure_pm_workspace("pm", "PM Agent")
+    copied = tmp_path / "pm-root" / "default" / "review" / "task:test" / "notes.txt"
+    assert copied.read_text(encoding="utf-8") == "hello"

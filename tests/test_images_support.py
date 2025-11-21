@@ -89,6 +89,7 @@ def test_adapter_build_args_maps_images_and_flags(monkeypatch, tmp_path):
     args = ada._build_args(  # type: ignore[attr-defined]
         "prompt",
         None,
+        tmp_path,
         model="gpt-5-codex",
         approval_policy="on-request",
         sandbox_mode="workspace-write",
