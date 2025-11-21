@@ -91,6 +91,14 @@ def _detect_codex_version() -> Optional[tuple[int, int, int]]:
 
 _CODEX_VERSION = _detect_codex_version()
 _INCLUDE_PLAN_SUPPORTED = True
+_STDERR_LEVEL_RE = re.compile(
+    r"^\d{4}-\d{2}-\d{2}T\d{2}:\d{2}:\d{2}\.\d+Z\s+(?P<level>[A-Z]+)\s"
+)
+
+
+def _is_rmcp_noise(text: str) -> bool:
+    low = text.lower()
+    return "rmcp::" in low or "codex_rmcp_client" in low
 
 
 def _normalize_include_plan(raw: Optional[bool]) -> Optional[bool]:
@@ -643,7 +651,18 @@ async def _run_codex(
             if "--json" in text and "deprecated" in text:
                 print("[codex-local]", text)
                 continue
-            payload = {"type": "error", "text": text}
+            if _is_rmcp_noise(text):
+                _log_adapter({"stage": "stderr", "subsystem": "rmcp", "text": text})
+                continue
+            # rmcp/stdio servers log to stderr; downgrade INFO/TRACE to log
+            level = None
+            m = _STDERR_LEVEL_RE.match(text)
+            if m:
+                level = m.group("level")
+            etype = "error"
+            if level in {"TRACE", "DEBUG", "INFO"} or "rmcp::" in text:
+                etype = "log"
+            payload = {"type": etype, "text": text}
             yield (
                 "data: " + json.dumps(payload, separators=(",", ":")) + "\n\n"
             ).encode()
