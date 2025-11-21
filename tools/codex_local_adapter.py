@@ -531,7 +531,8 @@ async def _run_codex(
         env = os.environ.copy()
         # Ensure Codex child sees the intended home so auth.json resolves.
         if "CODEX_HOME" not in env:
-            env["CODEX_HOME"] = str(DEFAULT_WORKSPACE)
+            env["CODEX_HOME"] = str(Path.home() / ".codex")
+        env.setdefault("CODEX_AUTH_JSON", str(Path(env["CODEX_HOME"]) / "auth.json"))
         env.setdefault(
             "RUST_LOG",
             "rmcp=trace,codex_rmcp_client=trace,codex_core::mcp_connection_manager=trace",

@@ -27,6 +27,9 @@ const DEFAULT_MODEL = (process.env.CODEX_DEFAULT_MODEL || 'gpt-5-codex').trim();
 
 const DEBUG = ['1', 'true', 'on'].includes(String(process.env.CODEX_ADAPTER_DEBUG || process.env.DEBUG || '').toLowerCase());
 const FORCE_CLI = ['1', 'true', 'on'].includes(String(process.env.CODEX_FORCE_CLI || '').toLowerCase());
+const DEFAULT_RUST_LOG =
+  process.env.RUST_LOG ||
+  'rmcp=trace,codex_rmcp_client=trace,codex_core::mcp_connection_manager=trace';
 
 const app = express();
 app.use(cors());
@@ -187,16 +190,11 @@ function mapExecEvent(res, evt) {
 
 function runCodexExecStream({ message, threadId, workspace, res }) {
   const bin = (process.env.CODEX_BIN || 'codex').trim() || 'codex';
-  const args = ['exec', '--json'];
-  if (threadId) {
-    args.push('resume', threadId, message);
-  } else {
-    args.push(message);
-  }
+  const args = buildGoldenExecArgs({ message, threadId, workspace });
 
   const options = {
     cwd: workspace || REPO_ROOT,
-    env: process.env,
+    env: buildGoldenEnv(workspace),
   };
 
   debugLog('spawning codex exec', { bin, args, cwd: options.cwd });
@@ -463,14 +461,16 @@ app.post('/codex/message', async (req, res) => {
 
   // CLI JSON (non-stream): collect agent_message from codex exec
   const bin = (process.env.CODEX_BIN || 'codex').trim() || 'codex';
-  const args = ['exec', '--json'];
-  if (threadId) {
-    args.push('resume', threadId, message);
-  } else {
-    args.push(message);
-  }
+  const args = buildGoldenExecArgs({
+    message,
+    threadId,
+    workspace: threadOptions.workingDirectory || REPO_ROOT,
+  });
 
-  const child = spawn(bin, args, { cwd: threadOptions.workingDirectory || REPO_ROOT, env: process.env });
+  const child = spawn(bin, args, {
+    cwd: threadOptions.workingDirectory || REPO_ROOT,
+    env: buildGoldenEnv(threadOptions.workingDirectory || REPO_ROOT),
+  });
   let stdout = '';
   let stderr = '';
   let lastAgentMessage = '';
@@ -511,5 +511,65 @@ app.post('/codex/message', async (req, res) => {
 });
 
 app.listen(PORT, () => {
-  console.log(`[codex-adapter] listening on :${PORT} (workspace root ${REPO_ROOT})`);
+console.log(`[codex-adapter] listening on :${PORT} (workspace root ${REPO_ROOT})`);
 });
+
+// ---------------------------
+// Golden codex exec helpers
+// ---------------------------
+
+function detectPythonBin() {
+  const envPy = (process.env.PYTHON_BIN || '').trim();
+  if (envPy) return envPy;
+  const venvPy = path.join(REPO_ROOT, '.venv', 'bin', 'python3');
+  if (fs.existsSync(venvPy)) return venvPy;
+  return 'python3';
+}
+
+function goldenConfigs(workspacePath) {
+  const ws = workspacePath ? path.resolve(workspacePath) : REPO_ROOT;
+  const pythonBin = detectPythonBin();
+  const serverPath = path.join(REPO_ROOT, 'tools', 'task_registry_mcp_server.py');
+  const apiBase = (process.env.TASK_REGISTRY_API_BASE || 'http://localhost:8800').trim();
+  const logDefault = path.join(REPO_ROOT, 'var', 'logs', 'task_registry_mcp.log');
+  const logPath = path.resolve(process.env.TASK_REGISTRY_MCP_LOG || logDefault);
+  ensureDir(path.dirname(logPath));
+
+  return [
+    'model="gpt-5-codex"',
+    'model_reasoning_effort="medium"',
+    `projects."${ws}".trust_level="trusted"`,
+    `projects."${ws}".network_access=true`,
+    `mcp_servers.task_registry.command="${pythonBin}"`,
+    `mcp_servers.task_registry.args=["${serverPath}"]`,
+    `mcp_servers.task_registry.cwd="${REPO_ROOT}"`,
+    'mcp_servers.task_registry.startup_timeout_sec=30',
+    `mcp_servers.task_registry.env.TASK_REGISTRY_API_BASE="${apiBase}"`,
+    'mcp_servers.task_registry.env.TASK_REGISTRY_MCP_DEBUG="1"',
+    'mcp_servers.task_registry.env.TASK_REGISTRY_MCP_RAW="1"',
+    `mcp_servers.task_registry.env.TASK_REGISTRY_MCP_LOG="${logPath}"`,
+  ];
+}
+
+function buildGoldenExecArgs({ message, threadId, workspace }) {
+  const args = ['exec', '--json', '--sandbox', 'danger-full-access'];
+  goldenConfigs(workspace).forEach((kv) => {
+    args.push('-c', kv);
+  });
+  if (threadId) {
+    args.push('resume', threadId, message);
+  } else {
+    args.push(message);
+  }
+  return args;
+}
+
+function buildGoldenEnv(workspace) {
+  const env = { ...process.env };
+  if (!env.CODEX_HOME) {
+    const home = process.env.HOME || '';
+    env.CODEX_HOME = home ? path.join(home, '.codex') : REPO_ROOT;
+  }
+  env.RUST_LOG = env.RUST_LOG || DEFAULT_RUST_LOG;
+  return env;
+}
