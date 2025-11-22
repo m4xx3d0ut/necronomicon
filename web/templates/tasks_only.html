@@ -11,5 +11,51 @@
   </form>
   <div id="tasks-pm" hx-get="/ui/tasks/pm?filter={{ filter }}" hx-trigger="load, every 5s" hx-swap="innerHTML"></div>
   <div style="margin-top:8px; font-size:12px; color:var(--color-muted);">Auto-refreshes every 5 seconds.</div>
+  <div class="pane" style="margin-top:16px;">
+    <div class="pane-header" style="display:flex; justify-content:space-between; align-items:center;">
+      <strong>Structured Task Timeline</strong>
+      <button
+        class="icon-btn"
+        type="button"
+        onclick="htmx.ajax('GET','/ui/task_registry',{target:'#task-registry-feed-page',swap:'innerHTML'})"
+      >
+        Refresh
+      </button>
+    </div>
+    <div style="padding:10px;">
+      <form
+        hx-get="/ui/task_registry"
+        hx-target="#task-registry-feed-page"
+        hx-swap="innerHTML"
+        style="display:flex; gap:8px; flex-wrap:wrap;"
+      >
+        <label style="font-size:12px; color:var(--color-muted);">State</label>
+        <select name="state" class="icon-btn" onchange="this.form.requestSubmit()">
+          <option value="">All</option>
+          <option value="pending">Pending</option>
+          <option value="in_progress">In Progress</option>
+          <option value="blocked">Blocked</option>
+          <option value="ready_for_review">Ready for Review</option>
+          <option value="done">Done</option>
+          <option value="failed">Failed</option>
+        </select>
+        <label style="font-size:12px; color:var(--color-muted);">History</label>
+        <select name="history" class="icon-btn" onchange="this.form.requestSubmit()">
+          <option value="3">3 updates</option>
+          <option value="5">5 updates</option>
+          <option value="10">10 updates</option>
+        </select>
+      </form>
+    </div>
+    <div
+      id="task-registry-feed-page"
+      class="messages task-registry-feed"
+      hx-get="/ui/task_registry"
+      hx-trigger="load, every 12s"
+      hx-swap="innerHTML"
+    >
+      <div class="msg">Loading structured tasks…</div>
+    </div>
+  </div>
 </main>
 {% endblock %}

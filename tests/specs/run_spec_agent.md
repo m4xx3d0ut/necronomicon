@@ -12,4 +12,9 @@
 ## Smoke-verify agent fixture
 - Ensure `README.md` exists and references "Run Spec agent fixture".
 - Confirm `tasks/todo.md` still contains the unchecked item.
-- Call pm_confirm_task with task_id='task:pm' and decision='accepted' once both files exist.
+- Copy evidence from DEV using `pm_copy_from_dev` with paths relative to the DEV
+  workspace (e.g., `README.md`, not `repos/<repo>/README.md`).
+- Poll task state no more than once every 5 seconds; wait for DEV
+  `ready_for_review` before re-checking.
+- Call pm_confirm_task with task_id='task:2' and decision='accepted' once both
+  files exist.

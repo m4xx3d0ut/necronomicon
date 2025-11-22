@@ -1,0 +1,1 @@
+- [ ] Confirm write access for the Run Spec agent fixture

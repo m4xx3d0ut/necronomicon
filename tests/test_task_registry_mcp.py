@@ -102,6 +102,20 @@ def test_copy_tool_calls_api():
     )
 
 
+def test_copy_tool_normalizes_repo_prefix():
+    api = DummyAPI()
+    handler = TaskRegistryMCPHandler(api)
+    handler.call_tool(
+        "pm_copy_from_dev",
+        {
+            "dev_room": "dev0",
+            "source_path": "repos/run-spec-agent-test/README.md",
+            "dest_path": "review/task:1/README.md",
+        },
+    )
+    assert api.calls[-1][1]["source_path"] == "README.md"
+
+
 def test_health_tool_calls_api():
     api = DummyAPI()
     handler = TaskRegistryMCPHandler(api)
@@ -123,3 +137,24 @@ def test_http_errors_are_reported(monkeypatch):
     )
     assert result.is_error
     assert "HTTP error" in result.content[0]["text"]
+
+
+def test_copy_tool_reports_server_error(monkeypatch):
+    class FailingAPI(DummyAPI):
+        def copy_from_dev(self, payload):  # type: ignore[override]
+            resp = httpx.Response(
+                status_code=404, json={"error": "source missing"}, request=None
+            )
+            raise httpx.HTTPStatusError("missing", request=None, response=resp)
+
+    handler = TaskRegistryMCPHandler(FailingAPI())
+    result = handler.call_tool(
+        "pm_copy_from_dev",
+        {
+            "dev_room": "dev0",
+            "source_path": "README.md",
+            "dest_path": "review/task:1/README.md",
+        },
+    )
+    assert result.is_error
+    assert "source missing" in result.content[0]["text"]

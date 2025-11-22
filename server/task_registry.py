@@ -2,6 +2,7 @@ from __future__ import annotations
 
 import json
 import os
+import re
 import sqlite3
 import threading
 from dataclasses import asdict, dataclass
@@ -129,6 +130,8 @@ class TaskRegistry:
         TaskState.FAILED: {TaskState.IN_PROGRESS, TaskState.FAILED},
     }
 
+    _TASK_ID_RE = re.compile(r"^task:[A-Za-z0-9][A-Za-z0-9._-]*$")
+
     def __init__(self, path: Path | str | None = None) -> None:
         self._path = Path(path or _DEFAULT_DB).resolve()
         self._path.parent.mkdir(parents=True, exist_ok=True)
@@ -156,6 +159,17 @@ class TaskRegistry:
 
     # ----- public API --------------------------------------------------
 
+    @classmethod
+    def _validate_task_id(cls, task_id: str) -> str:
+        tid = (task_id or "").strip()
+        if not tid:
+            raise TaskRegistryError("task_id is required")
+        if "task:task" in tid:
+            raise TaskRegistryError("invalid task_id format: repeated 'task:'")
+        if not cls._TASK_ID_RE.match(tid):
+            raise TaskRegistryError("invalid task_id format; expected 'task:<id>'")
+        return tid
+
     def create_or_update_task(
         self,
         task_id: str,
@@ -170,6 +184,7 @@ class TaskRegistry:
     ) -> TaskRecord:
         """Ensure a task shell exists (status defaults to pending)."""
 
+        task_id = self._validate_task_id(task_id)
         with self._lock:
             ts = _utcnow()
             row = self._fetch_task(task_id)
@@ -287,6 +302,7 @@ class TaskRegistry:
         actor_kind: str,
         evidence: Sequence[Mapping[str, Any]] | None = None,
     ) -> TaskRecord:
+        task_id = self._validate_task_id(task_id)
         if not summary.strip():
             raise TaskRegistryError("summary is required")
         if not actor_room:
@@ -322,6 +338,7 @@ class TaskRegistry:
         actor_room: str = "pm",
         actor_kind: str = "pm",
     ) -> TaskRecord:
+        task_id = self._validate_task_id(task_id)
         normalized = (decision or "").strip().lower()
         if normalized not in {"accepted", "changes_requested"}:
             raise TaskRegistryError(

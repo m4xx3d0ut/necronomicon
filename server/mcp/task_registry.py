@@ -10,12 +10,17 @@ from pathlib import Path
 from typing import Any, Iterable, Sequence
 
 import httpx
+from httpx import HTTPStatusError
 
 PROTOCOL_VERSION = "2025-11-21"
 
 
 def _text_block(text: str) -> dict[str, str]:
     return {"type": "text", "text": text}
+
+
+class StopUpdate(RuntimeError):
+    """Raised when a dev update should stop further retries (task done/unknown)."""
 
 
 def _env_flag(name: str, default: bool = False) -> bool:
@@ -94,7 +99,17 @@ class TaskRegistryAPI:
         return self._post("/api/task_registry/pm.assign_task", payload)
 
     def dev_update(self, payload: dict[str, Any]) -> dict[str, Any]:
-        return self._post("/api/task_registry/dev.task_update", payload)
+        try:
+            return self._post("/api/task_registry/dev.task_update", payload)
+        except HTTPStatusError as exc:
+            if exc.response is not None and exc.response.status_code in {404, 409}:
+                try:
+                    data = exc.response.json()
+                except Exception:
+                    data = {}
+                msg = data.get("error") or str(exc)
+                raise StopUpdate(msg) from exc
+            raise
 
     def confirm_task(self, payload: dict[str, Any]) -> dict[str, Any]:
         return self._post("/api/task_registry/pm.confirm_task", payload)
@@ -379,14 +394,20 @@ class TaskRegistryMCPHandler:
                 return ToolResult([_text_block(text)])
             if name == "dev_task_update":
                 payload = self._build_update_payload(args)
-                data = self._api.dev_update(payload)
-                summary = payload.get("summary", "update")
-                text = self._format_success(
-                    "dev_task_update",
-                    data.get("task", {}),
-                    extra=summary,
-                )
-                return ToolResult([_text_block(text)])
+                try:
+                    data = self._api.dev_update(payload)
+                    summary = payload.get("summary", "update")
+                    text = self._format_success(
+                        "dev_task_update",
+                        data.get("task", {}),
+                        extra=summary,
+                    )
+                    return ToolResult([_text_block(text)])
+                except StopUpdate as exc:
+                    message = (
+                        "dev_task_update stopped: task is closed or unknown. " f"{exc}"
+                    )
+                    return ToolResult([_text_block(message)], is_error=True)
             if name == "pm_confirm_task":
                 payload = self._build_confirm_payload(args)
                 data = self._api.confirm_task(payload)
@@ -428,7 +449,11 @@ class TaskRegistryMCPHandler:
                 status = data.get("status", "unknown")
                 return ToolResult([_text_block(f"task_registry_health -> {status}")])
             raise ValueError(f"Unknown tool: {name}")
-        except (httpx.RequestError, httpx.HTTPStatusError) as exc:
+        except httpx.HTTPStatusError as exc:
+            message = self._format_http_error(name, exc)
+            err = message
+            return ToolResult([_text_block(message)], is_error=True)
+        except httpx.RequestError as exc:
             message = f"HTTP error calling {name}: {exc}"
             err = message
             return ToolResult([_text_block(message)], is_error=True)
@@ -490,14 +515,44 @@ class TaskRegistryMCPHandler:
 
     def _build_copy_payload(self, args: dict[str, Any]) -> dict[str, Any]:
         self._require(args, ["dev_room", "source_path", "dest_path"])
+        source_raw = str(args["source_path"]).strip()
+        source = self._normalize_dev_path(source_raw)
+        dest = str(args["dest_path"]).strip()
         payload = {
             "dev_room": str(args["dev_room"]),
-            "source_path": str(args["source_path"]),
-            "dest_path": str(args["dest_path"]),
+            "source_path": source,
+            "dest_path": dest,
         }
         if args.get("overwrite") is not None:
             payload["overwrite"] = bool(args["overwrite"])
         return payload
+
+    @staticmethod
+    def _normalize_dev_path(path: str) -> str:
+        """
+        Accept common PM-side prefixes (e.g., 'repos/<repo>/…') and strip leading
+        slashes so the API always receives a path relative to the DEV workspace.
+        """
+        cleaned = path.lstrip("./").lstrip("/")
+        parts = cleaned.split("/")
+        if len(parts) >= 3 and parts[0] == "repos":
+            # Drop "repos/<repo>/" prefix that appears when using PM workspace
+            cleaned = "/".join(parts[2:])
+        return cleaned
+
+    @staticmethod
+    def _format_http_error(name: str, exc: httpx.HTTPStatusError) -> str:
+        status = exc.response.status_code if getattr(exc, "response", None) else "error"
+        detail: str
+        if exc.response is not None:
+            try:
+                data = exc.response.json()
+                detail = data.get("error") or str(data)
+            except Exception:
+                detail = exc.response.text or str(exc)
+        else:
+            detail = str(exc)
+        return f"HTTP error calling {name}: {status} {detail}"
 
     def _build_state_payload(self, args: dict[str, Any]) -> dict[str, Any]:
         self._require(args, ["task_id"])

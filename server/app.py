@@ -120,6 +120,7 @@ if SEED_DEV_FROM_CONFIG:
 
 logger = logging.getLogger(__name__)
 TASK_STREAM_ROOM = "_task_registry"
+AUTO_REVIEW_DEBOUNCE_SEC = float(os.getenv("AUTO_REVIEW_DEBOUNCE_SEC", "6"))
 
 
 def _strip_or_none(value: Any) -> str | None:
@@ -155,6 +156,50 @@ def _registry_task_id(value: Any) -> str | None:
         return f"task:{int(value)}"
     except Exception:
         return None
+
+
+def _close_open_pm_tasks(registry) -> None:
+    """
+    Mark PM-assigned tasks done only after all non-PM tasks are resolved.
+
+    This keeps the PM verification block as the final step: if any non-PM task
+    is still pending/in_progress/blocked/ready_for_review, do nothing.
+    """
+
+    try:
+        open_non_pm = registry.list_tasks(
+            states=[
+                TaskState.PENDING,
+                TaskState.IN_PROGRESS,
+                TaskState.BLOCKED,
+                TaskState.READY_FOR_REVIEW,
+            ],
+            assignee_room=None,
+            limit=200,
+        )
+        open_non_pm = [
+            t for t in open_non_pm if (t.assignee_room or "").lower() != "pm"
+        ]
+        if open_non_pm:
+            return
+        pm_tasks = registry.list_tasks(
+            states=[TaskState.PENDING, TaskState.IN_PROGRESS, TaskState.BLOCKED],
+            assignee_room="pm",
+            limit=50,
+        )
+        for rec in pm_tasks:
+            try:
+                registry.confirm_task(
+                    task_id=rec.task_id,
+                    decision="accepted",
+                    notes="Auto-closed after all non-PM tasks resolved",
+                    actor_room="pm",
+                    actor_kind="pm",
+                )
+            except Exception:
+                continue
+    except Exception:
+        return
 
 
 def _active_task_ids_for_dev(dev_room: str) -> list[str]:
@@ -197,6 +242,8 @@ async def _auto_pm_confirm(task_id: str, decision: str, notes: str | None) -> No
         history = registry.list_updates(task_id, limit=5)
         payload = _serialize_task_payload(record, history=history)
         await _publish_task_registry_event("confirmed", payload)
+        if decision == "accepted":
+            _close_open_pm_tasks(registry)
         if task_id.startswith("task:"):
             raw_num = task_id.split("task:", 1)[1]
             if raw_num.isdigit():
@@ -220,14 +267,51 @@ async def _auto_pm_review(task_payload: dict[str, Any]) -> None:
     task_id = task_payload.get("task_id") or task_payload.get("id")
     if not task_id:
         return
+    # Avoid multiple concurrent auto-reviews for the same task.
+    if "_AUTO_REVIEW_IN_FLIGHT" not in globals():
+        globals()["_AUTO_REVIEW_IN_FLIGHT"] = set()
+    if "_AUTO_REVIEW_LOCK" not in globals():
+        globals()["_AUTO_REVIEW_LOCK"] = asyncio.Lock()
+
+    lock = globals()["_AUTO_REVIEW_LOCK"]
+    async with lock:
+        in_flight: set[str] = globals()["_AUTO_REVIEW_IN_FLIGHT"]
+        if task_id in in_flight:
+            return
+        in_flight.add(task_id)
     try:
         reg = get_task_registry()
         record = reg._record_for(task_id)  # type: ignore[attr-defined]
+        if record.assignee_room == "pm":
+            return  # PM-owned tasks do not auto-review themselves
         if record.state != TaskState.READY_FOR_REVIEW:
             return  # already handled
+        initial_ts = getattr(record, "last_update_ts", None) or record.updated_ts
         dev_room = record.assignee_room or "dev"
+        # Debounce to allow late DEV updates before auto-accept.
+        await asyncio.sleep(max(0.0, AUTO_REVIEW_DEBOUNCE_SEC))
+        record = reg._record_for(task_id)  # type: ignore[attr-defined]
+        current_ts = getattr(record, "last_update_ts", None) or record.updated_ts
+        if record.state != TaskState.READY_FOR_REVIEW or current_ts != initial_ts:
+            await _notify_room(
+                "pm",
+                (
+                    f"Auto-review skipped for {task_id}: state changed or "
+                    "newer update detected."
+                ),
+            )
+            return  # state changed; skip auto-review
+        if not task_payload.get("history") and not task_payload.get("updates"):
+            await _notify_room(
+                "pm",
+                f"Auto-review for {task_id} skipped: no history/updates present.",
+            )
+            return
     except Exception:
         return
+    finally:
+        async with lock:
+            globals()["_AUTO_REVIEW_IN_FLIGHT"].discard(task_id)
 
     pm_ws = _pm_workspace_path()
     if not pm_ws:
@@ -265,28 +349,36 @@ async def _auto_pm_review(task_payload: dict[str, Any]) -> None:
                     paths.append(content)
 
     if not paths:
-        # Fallback defaults for common doc-only tasks.
-        paths = ["README.md", "tasks/todo.md"]
+        await _notify_room(
+            "pm",
+            f"Auto-review for {task_id} skipped: no workspace_path evidence.",
+        )
+        return
 
     dest_root = Path(pm_ws) / "review" / task_id
-    copied_ok = True
+    copied_ok = False
     errors: list[str] = []
 
+    try:
+        dev_agent = get_agent(dev_room)  # type: ignore[attr-defined]
+        dev_path = (
+            _canonical_repo_path(Path(dev_agent["path"]).resolve())
+            if dev_agent
+            else None
+        )
+    except Exception:
+        dev_path = None
+
     for rel in paths:
-        try:
-            # Reuse internal copy logic
-            dev_path = _canonical_repo_path(
-                Path(get_agent(dev_room)["path"]).resolve()
-            )  # type: ignore[attr-defined]
-        except Exception:
+        if not dev_path:
             errors.append(f"Cannot resolve dev room '{dev_room}'")
-            copied_ok = False
-            break
+            continue
         try:
             src_base = Path(dev_path).resolve()
             src = (src_base / rel).resolve()
             if not str(src).startswith(str(src_base)):
-                raise ValueError("source escapes dev workspace")
+                errors.append(f"{rel}: source escapes dev workspace")
+                continue
             dest = (dest_root / rel).resolve()
             dest.parent.mkdir(parents=True, exist_ok=True)
             if src.is_dir():
@@ -297,12 +389,16 @@ async def _auto_pm_review(task_payload: dict[str, Any]) -> None:
                 import shutil
 
                 shutil.copy2(src, dest)
+            copied_ok = True
+        except FileNotFoundError:
+            errors.append(f"{rel}: missing in dev workspace")
         except Exception as exc:
             errors.append(f"{rel}: {exc}")
-            copied_ok = False
 
     if not copied_ok:
-        note = "Auto-review: failed to copy evidence paths. " + "; ".join(errors[:3])
+        note = "Auto-review: failed to copy evidence paths. " + "; ".join(
+            errors[:3] or ["no valid paths"]
+        )
         await _notify_room("pm", note)
         await _auto_pm_confirm(task_id, "changes_requested", note)
         return
@@ -1504,7 +1600,11 @@ async def api_task_registry_dev_update(request: Request) -> JSONResponse:
                     "Use pm_assign_task to re-route work."
                 ),
             )
-            return JSONResponse({"error": err_text}, status_code=409)
+            try:
+                await _publish_event(dev_room, {"type": "done", "text": err_text})
+            except Exception:
+                pass
+            return JSONResponse({"error": err_text, "stop": True}, status_code=409)
         if "unknown task" in lower or "unknown" in lower:
             open_ids = _active_task_ids_for_dev(dev_room)
             current_for_dev = ", ".join(open_ids) or "none"
@@ -1523,7 +1623,11 @@ async def api_task_registry_dev_update(request: Request) -> JSONResponse:
                     f"In-progress for '{dev_room}': {current_for_dev}."
                 ),
             )
-            return JSONResponse({"error": err_text}, status_code=404)
+            try:
+                await _publish_event(dev_room, {"type": "done", "text": err_text})
+            except Exception:
+                pass
+            return JSONResponse({"error": err_text, "stop": True}, status_code=404)
         return JSONResponse({"error": err_text}, status_code=400)
     history = registry.list_updates(task_id, limit=5)
     task_payload = _serialize_task_payload(record, history=history)
@@ -1549,6 +1653,8 @@ async def api_task_registry_confirm(request: Request) -> JSONResponse:
         return JSONResponse({"error": "task_id required"}, status_code=422)
     if not decision:
         return JSONResponse({"error": "decision required"}, status_code=422)
+    # If PM is confirming its own task, skip auto-review flow; confirmation is final.
+    # (Auto-review is only for DEV->PM handoff.)
     notes_raw = payload.get("notes")
     notes = None
     if notes_raw is not None:
@@ -1722,6 +1828,11 @@ async def api_copy_from_dev(request: Request) -> JSONResponse:
         return JSONResponse({"error": "invalid json"}, status_code=400)
     dev_room = _strip_or_none(payload.get("dev_room")) or "dev"
     source = _strip_or_none(payload.get("source_path"))
+    if source:
+        source = source.lstrip("/").lstrip("./")
+        parts = source.split("/")
+        if len(parts) >= 3 and parts[0] == "repos":
+            source = "/".join(parts[2:])
     dest = _strip_or_none(payload.get("dest_path"))
     if not source or not dest:
         return JSONResponse(
@@ -1788,6 +1899,10 @@ async def api_copy_from_dev(request: Request) -> JSONResponse:
         return JSONResponse(
             {"error": "destination exists and overwrite is false"}, status_code=409
         )
+    except FileNotFoundError:
+        return JSONResponse({"error": "source missing"}, status_code=404)
+    except PermissionError:
+        return JSONResponse({"error": "permission denied"}, status_code=403)
     except Exception as exc:
         return JSONResponse({"error": str(exc)}, status_code=500)
     return JSONResponse(result)
