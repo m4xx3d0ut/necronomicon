@@ -1751,6 +1751,65 @@ def reconcile_ui_tasks_with_registry() -> list[int]:
     return changed
 
 
+def reconcile_active_task_flags() -> list[int]:
+    """
+    Keep pm_active/pm_active_task aligned with the registry.
+
+    - For any UI task marked in_progress (or hinted by pm_active_task), mirror
+      registry DONE/FAILED states into db.tasks.
+    - If no in-progress tasks remain, clear pm_active and pm_active_task so the
+      PM loop can idle/dispatch correctly.
+    """
+
+    changed: list[int] = []
+    try:
+        from .db import (
+            get_setting,
+            list_tasks,
+            set_setting,
+            set_task_status,
+        )
+
+        reg = get_task_registry()
+        active_hint_raw = get_setting("pm", "pm_active_task") or ""
+        active_hint = None
+        try:
+            active_hint = int(active_hint_raw) if active_hint_raw else None
+        except Exception:
+            active_hint = None
+
+        in_progress = [t for t in list_tasks("pm") if t["status"] == "in_progress"]
+        target_ids = {t["id"] for t in in_progress}
+        if active_hint:
+            target_ids.add(active_hint)
+
+        for tid in target_ids:
+            task_id = f"task:{tid}"
+            try:
+                rec = reg._record_for(task_id)  # type: ignore[attr-defined]
+            except Exception:
+                continue
+            if rec.state == TaskState.DONE:
+                set_task_status(tid, "done")
+                changed.append(tid)
+            elif rec.state == TaskState.FAILED:
+                set_task_status(tid, "failed")
+                changed.append(tid)
+
+        remaining = [t for t in list_tasks("pm") if t["status"] == "in_progress"]
+        if not remaining:
+            set_setting("pm", "pm_active", "0")
+            set_setting("pm", "pm_active_task", "")
+        else:
+            # If the active hint no longer matches an in-progress task, clear it.
+            hint = get_setting("pm", "pm_active_task") or ""
+            if hint and all(str(t["id"]) != hint for t in remaining):
+                set_setting("pm", "pm_active_task", "")
+    except Exception:
+        return changed
+    return changed
+
+
 async def api_task_registry_get_state(request: Request) -> JSONResponse:
     try:
         payload = await request.json()
@@ -3831,6 +3890,22 @@ async def _pm_watch_loop():
             if pm_schema == SCHEMA_MULTI:
                 # Multi-agent runs rely on per-task mirrors and callbacks
                 continue
+            # Guard: keep pm_active flags consistent with registry state.
+            try:
+                updated = reconcile_active_task_flags()
+                if updated:
+                    await _publish_event(
+                        "pm",
+                        {
+                            "type": "log",
+                            "text": (
+                                "reconcile: aligned tasks "
+                                + ", ".join(map(str, updated))
+                            ),
+                        },
+                    )
+            except Exception:
+                pass
             # auto-retry on error
             if evt.get("type") == "error" and (_get("pm", "pm_active") == "1"):
                 from .db import inc_task_retry as _inc_retry

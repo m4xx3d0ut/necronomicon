@@ -118,7 +118,12 @@ class TaskRegistry:
             TaskState.DONE,
             TaskState.FAILED,
         },
-        TaskState.BLOCKED: {TaskState.BLOCKED, TaskState.IN_PROGRESS, TaskState.FAILED},
+        TaskState.BLOCKED: {
+            TaskState.BLOCKED,
+            TaskState.IN_PROGRESS,
+            TaskState.READY_FOR_REVIEW,
+            TaskState.FAILED,
+        },
         TaskState.READY_FOR_REVIEW: {
             TaskState.READY_FOR_REVIEW,
             TaskState.DONE,
