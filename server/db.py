@@ -244,6 +244,8 @@ def agent_exists(room: str) -> bool:
 
 def ensure_dev_paths(default_path: str | None = ".") -> None:
     """Backfill missing cwd entries for DEV agents."""
+    if os.getenv("SKIP_DB_INIT") == "1":
+        return
     if default_path is None:
         return
     default_path = default_path.strip()

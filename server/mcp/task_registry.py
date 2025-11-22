@@ -141,6 +141,7 @@ class TaskRegistryMCPHandler:
 
     def __init__(self, api: TaskRegistryAPI | None = None) -> None:
         self._api = api or TaskRegistryAPI()
+        self._last_poll: dict[str, float] = {}
 
     def tool_definitions(self) -> list[dict[str, Any]]:
         return [
@@ -313,6 +314,29 @@ class TaskRegistryMCPHandler:
                 },
             },
             {
+                "name": "task_wait_for_state",
+                "description": (
+                    "Block until a task reaches one of the target states (or timeout)."
+                ),
+                "inputSchema": {
+                    "type": "object",
+                    "additionalProperties": False,
+                    "required": ["task_id", "states"],
+                    "properties": {
+                        "task_id": {"type": "string"},
+                        "states": {
+                            "oneOf": [
+                                {"type": "string"},
+                                {"type": "array", "items": {"type": "string"}},
+                            ]
+                        },
+                        "timeout_seconds": {"type": "number"},
+                        "interval_seconds": {"type": "number"},
+                        "history_limit": {"type": "integer"},
+                    },
+                },
+            },
+            {
                 "name": "pm_list_tasks_for_dev",
                 "description": (
                     "List tasks assigned to a DEV agent, optionally filtering by"
@@ -418,9 +442,18 @@ class TaskRegistryMCPHandler:
                 )
                 return ToolResult([_text_block(text)])
             if name == "task_get_state":
+                # Client-side debounce to reduce polling load.
+                task_id = str(args.get("task_id") or "").strip()
+                now = time.time()
+                last = self._last_poll.get(task_id)
+                if task_id and last and now - last < 5.0:
+                    text = f"task_get_state -> {task_id} [debounced]"
+                    return ToolResult([_text_block(text)])
                 payload = self._build_state_payload(args)
                 data = self._api.get_task_state(payload)
                 text = self._format_success("task_get_state", data.get("task", {}))
+                if task_id:
+                    self._last_poll[task_id] = time.time()
                 return ToolResult([_text_block(text)])
             if name == "pm_list_tasks_for_dev":
                 payload = self._build_list_payload(args)
@@ -434,6 +467,35 @@ class TaskRegistryMCPHandler:
                     f"{payload['dev_room']}{suffix}"
                 )
                 return ToolResult([_text_block(text)])
+            if name == "task_wait_for_state":
+                payload = self._build_wait_payload(args)
+                targets = set(payload["states"])
+                timeout = payload["timeout_seconds"]
+                interval = payload["interval_seconds"]
+                start = time.perf_counter()
+                last_text = None
+                while True:
+                    state_payload = {
+                        "task_id": payload["task_id"],
+                        "history_limit": payload.get("history_limit"),
+                    }
+                    data = self._api.get_task_state(state_payload)
+                    task = data.get("task", {})
+                    state = (task.get("state") or "").lower()
+                    last_text = self._format_success("task_get_state", task)
+                    if state in targets:
+                        return ToolResult([_text_block(last_text)])
+                    if time.perf_counter() - start >= timeout:
+                        return ToolResult(
+                            [
+                                _text_block(
+                                    f"task_wait_for_state timeout after "
+                                    f"{timeout:.1f}s; last state {state}"
+                                )
+                            ],
+                            is_error=True,
+                        )
+                    time.sleep(interval)
             if name == "dev_publish_artifacts":
                 payload = self._build_publish_payload(args)
                 data = self._api.dev_publish_artifacts(payload)
@@ -560,6 +622,30 @@ class TaskRegistryMCPHandler:
         if args.get("history_limit") is not None:
             payload["history_limit"] = int(args["history_limit"])
         return payload
+
+    def _build_wait_payload(self, args: dict[str, Any]) -> dict[str, Any]:
+        self._require(args, ["task_id", "states"])
+        states_arg = args["states"]
+        if isinstance(states_arg, str):
+            states = [s.strip().lower() for s in states_arg.split(",") if s.strip()]
+        elif isinstance(states_arg, Sequence):
+            states = [str(s).strip().lower() for s in states_arg if str(s).strip()]
+        else:
+            raise ValueError("states must be a string or list")
+        if not states:
+            raise ValueError("states must include at least one target state")
+        timeout = float(args.get("timeout_seconds") or 60.0)
+        interval = float(args.get("interval_seconds") or 2.0)
+        history_limit = (
+            int(args["history_limit"]) if args.get("history_limit") is not None else 0
+        )
+        return {
+            "task_id": str(args["task_id"]),
+            "states": states,
+            "timeout_seconds": timeout,
+            "interval_seconds": max(0.5, interval),
+            "history_limit": history_limit if history_limit > 0 else None,
+        }
 
     def _build_list_payload(self, args: dict[str, Any]) -> dict[str, Any]:
         self._require(args, ["dev_room"])

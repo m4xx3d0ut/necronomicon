@@ -158,3 +158,43 @@ def test_copy_tool_reports_server_error(monkeypatch):
     )
     assert result.is_error
     assert "source missing" in result.content[0]["text"]
+
+
+def test_task_wait_for_state_reaches_target(monkeypatch):
+    class SeqAPI(DummyAPI):
+        def __init__(self):
+            super().__init__()
+            self.states = ["in_progress", "ready_for_review"]
+            self.calls_state = 0
+
+        def get_task_state(self, payload):  # type: ignore[override]
+            state = self.states[min(self.calls_state, len(self.states) - 1)]
+            self.calls_state += 1
+            return {"task": {"task_id": payload["task_id"], "state": state}}
+
+    handler = TaskRegistryMCPHandler(SeqAPI())
+    result = handler.call_tool(
+        "task_wait_for_state",
+        {"task_id": "task:7", "states": ["ready_for_review"], "interval_seconds": 0.01},
+    )
+    assert not result.is_error
+    assert "ready_for_review" in result.content[0]["text"]
+
+
+def test_task_wait_for_state_timeout(monkeypatch):
+    class StaticAPI(DummyAPI):
+        def get_task_state(self, payload):  # type: ignore[override]
+            return {"task": {"task_id": payload["task_id"], "state": "in_progress"}}
+
+    handler = TaskRegistryMCPHandler(StaticAPI())
+    result = handler.call_tool(
+        "task_wait_for_state",
+        {
+            "task_id": "task:8",
+            "states": ["done"],
+            "timeout_seconds": 0.02,
+            "interval_seconds": 0.01,
+        },
+    )
+    assert result.is_error
+    assert "timeout" in result.content[0]["text"]

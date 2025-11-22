@@ -10,6 +10,7 @@ import re
 import shlex
 import subprocess
 import sys
+import time
 import uuid
 from asyncio.subprocess import PIPE
 from contextlib import asynccontextmanager, suppress
@@ -1689,6 +1690,36 @@ async def api_task_registry_confirm(request: Request) -> JSONResponse:
     return JSONResponse({"task": task_payload})
 
 
+async def api_task_registry_stream(request: Request) -> StreamingResponse:
+    """
+    Server-sent events stream for task registry updates.
+
+    Emits lines in SSE format:
+      event: task
+      data: {"event":"updated","task":{...}}
+
+    Includes periodic comments as keep-alives.
+    """
+
+    async def event_source():
+        # Keep-alive every 25s to stop idle timeouts.
+        keepalive = 25.0
+        last_beat = time.perf_counter()
+        try:
+            async for evt in broadcast.stream(TASK_STREAM_ROOM):
+                now = time.perf_counter()
+                if now - last_beat >= keepalive:
+                    yield b": keep-alive\n\n"
+                    last_beat = now
+                payload = json.dumps(evt, separators=(",", ":")).encode("utf-8")
+                yield b"event: task\ndata: " + payload + b"\n\n"
+        except asyncio.CancelledError:
+            # Client disconnected; just exit.
+            return
+
+    return StreamingResponse(event_source(), media_type="text/event-stream")
+
+
 async def api_task_registry_list(request: Request) -> JSONResponse:
     states_raw = request.query_params.get("states")
     states = None
@@ -1820,6 +1851,21 @@ async def api_task_registry_get_state(request: Request) -> JSONResponse:
     task_id = _strip_or_none(payload.get("task_id"))
     if not task_id:
         return JSONResponse({"error": "task_id required"}, status_code=422)
+    # Simple per-task rate limit to discourage tight polling.
+    if "_LAST_TASK_STATE_CALL" not in globals():
+        globals()["_LAST_TASK_STATE_CALL"] = {}
+    last_calls = globals()["_LAST_TASK_STATE_CALL"]
+    now = time.time()
+    last = last_calls.get(task_id)
+    if last and now - last < 3.0:
+        return JSONResponse(
+            {
+                "error": "rate_limited",
+                "hint": "Use task_wait_for_state or wait a few seconds between polls.",
+            },
+            status_code=429,
+        )
+    last_calls[task_id] = now
     history_limit = _int_or_none(payload.get("history_limit")) or 3
     registry = get_task_registry()
     try:
@@ -3780,6 +3826,11 @@ routes = [
         api_task_registry_list_for_dev,
         methods=["POST"],
     ),
+    Route(
+        "/api/task_registry/stream",
+        api_task_registry_stream,
+        methods=["GET"],
+    ),
     Route("/api/task_registry/tasks", api_task_registry_list, methods=["GET"]),
     Route(
         "/api/task_registry/mcp.health",
@@ -3802,6 +3853,36 @@ middlewares = [
         allow_credentials=False,
     )
 ]
+
+
+async def _pm_task_stream_watch():
+    """
+    Background listener for task registry events; nudges PM when tasks hit
+    ready_for_review/done to reduce agent polling.
+    """
+
+    interesting = {TaskState.READY_FOR_REVIEW.value, TaskState.DONE.value}
+    try:
+        async for evt in broadcast.stream(TASK_STREAM_ROOM):
+            if not isinstance(evt, dict):
+                continue
+            if evt.get("type") != "task_registry":
+                continue
+            task = evt.get("task") or {}
+            state = str(task.get("state") or "").lower()
+            task_id = task.get("task_id") or task.get("id")
+            if state in interesting and task_id:
+                await _publish_event(
+                    "pm",
+                    {
+                        "type": "log",
+                        "text": (
+                            f"{task_id} is {state}; use task_wait_for_state to review."
+                        ),
+                    },
+                )
+    except asyncio.CancelledError:
+        return
 
 
 @asynccontextmanager
@@ -3834,13 +3915,16 @@ async def lifespan(app: Starlette):
     except Exception:
         pass
 
-    task = asyncio.create_task(_pm_watch_loop())
+    watch_task = asyncio.create_task(_pm_watch_loop())
+    task_stream_task = asyncio.create_task(_pm_task_stream_watch())
     try:
         yield
     finally:
-        task.cancel()
+        watch_task.cancel()
+        task_stream_task.cancel()
         with suppress(asyncio.CancelledError):
-            await task
+            await watch_task
+            await task_stream_task
         await shutdown_codex_mcp_server()
 
 

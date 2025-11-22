@@ -52,6 +52,10 @@
 - Keep patches small and reversible; only touch files in scope.
 - Use `apply_patch`; reference paths explicitly in discussions.
 - Prefer repository-wide utilities over ad‑hoc scripts; add missing Make targets when needed.
+- PM tool usage: prefer `task_wait_for_state` (targets: ready_for_review/done,
+  interval ≥5s, timeout generous) instead of tight `task_get_state` polling.
+  Use `task_get_state` only as a fallback. Always pull evidence via
+  `pm_copy_from_dev` with DEV-relative paths.
 
 ## Live Adapter/Backend For Local Tests
 - When we need to run smoke tests against the Codex local adapter or hit the

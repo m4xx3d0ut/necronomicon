@@ -14,7 +14,8 @@
 - Confirm `tasks/todo.md` still contains the unchecked item.
 - Copy evidence from DEV using `pm_copy_from_dev` with paths relative to the DEV
   workspace (e.g., `README.md`, not `repos/<repo>/README.md`).
-- Poll task state no more than once every 5 seconds; wait for DEV
-  `ready_for_review` before re-checking.
+- Use `task_wait_for_state` (target: `ready_for_review`, timeout 180s,
+  interval 5s) instead of tight polling. Fall back to `task_get_state` only if
+  the wait tool is unavailable.
 - Call pm_confirm_task with task_id='task:2' and decision='accepted' once both
   files exist.
