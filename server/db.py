@@ -2,6 +2,7 @@ from __future__ import annotations
 
 import os
 import sqlite3
+import tempfile
 from datetime import datetime, timezone
 from pathlib import Path
 from typing import List, Optional
@@ -12,8 +13,31 @@ from .workspaces import (
     slugify_workspace_name,
 )
 
-DB_PATH = Path(os.getenv("DB_PATH", "var/data.db")).resolve()
-DB_PATH.parent.mkdir(parents=True, exist_ok=True)
+
+def _fallback_db_path() -> Path:
+    root = Path(os.getenv("DB_FALLBACK_ROOT") or tempfile.gettempdir())
+    return (root / "core-dev-pm-chat-htmx" / "data.db").expanduser().resolve()
+
+
+def _ensure_writable(path: Path) -> Path:
+    """
+    Return a writable path; if the requested location isn't writable (common in
+    PM review sandboxes), fall back to a temp-owned directory.
+    """
+
+    try:
+        path.parent.mkdir(parents=True, exist_ok=True)
+        path.touch(exist_ok=True)
+        with path.open("a", encoding="utf-8") as fh:
+            fh.write("")
+        return path
+    except Exception:
+        fallback = _fallback_db_path()
+        fallback.parent.mkdir(parents=True, exist_ok=True)
+        return fallback
+
+
+DB_PATH = _ensure_writable(Path(os.getenv("DB_PATH", "var/data.db")).resolve())
 
 _conn: Optional[sqlite3.Connection] = None
 
@@ -644,6 +668,68 @@ def add_single_task(room: str, source_doc: str, title: str, detail: str) -> int:
             None,
             ts,
             ts,
+        ),
+    )
+    cur = cx.execute("SELECT last_insert_rowid()")
+    task_id = int(cur.fetchone()[0])
+    cx.commit()
+    return task_id
+
+
+def add_single_task_with_meta(
+    room: str,
+    source_doc: str,
+    title: str,
+    detail: str,
+    *,
+    agent_label: str | None = None,
+    target_room: str | None = None,
+    target_path: str | None = None,
+    status: str = "todo",
+    depends_on: list[str] | None = None,
+    source_schema: str | None = None,
+) -> int:
+    """Create a single task with metadata and return its id."""
+
+    cx = _get_conn()
+    cur = cx.execute(
+        "SELECT COALESCE(MAX(seq), 0) FROM tasks WHERE room=?",
+        (room,),
+    )
+    next_seq = int(cur.fetchone()[0]) + 1
+    ts = now_iso()
+    depends_val = None
+    if depends_on:
+        try:
+            import json as _json
+
+            depends_val = _json.dumps(depends_on)
+        except Exception:
+            depends_val = None
+    cx.execute(
+        (
+            "INSERT INTO tasks(room, source_doc, seq, title, detail, status, "
+            "last_error, retry_count, last_output, created_ts, updated_ts, "
+            "agent_label, target_room, target_path, source_schema, depends_on) "
+            "VALUES(?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?)"
+        ),
+        (
+            room,
+            source_doc,
+            next_seq,
+            title,
+            detail,
+            status,
+            None,
+            0,
+            None,
+            ts,
+            ts,
+            agent_label,
+            target_room,
+            target_path,
+            source_schema,
+            depends_val,
         ),
     )
     cur = cx.execute("SELECT last_insert_rowid()")

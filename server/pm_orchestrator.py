@@ -253,6 +253,55 @@ def _registry_metadata_from_task(row: dict[str, Any]) -> dict[str, Any]:
     return metadata
 
 
+def _ensure_required_test_files(dev_path: Path, files: list[str]) -> list[str]:
+    """Return a list of missing required test files under a DEV repo path."""
+
+    missing: list[str] = []
+    for rel in files:
+        candidate = dev_path / rel
+        if not candidate.exists():
+            missing.append(rel)
+    return missing
+
+
+def _missing_required_tests_warning(missing: list[str]) -> str:
+    return (
+        "Missing required test files in DEV workspace: "
+        + ", ".join(missing)
+        + ". Ask DEV to add/restore them before running integration tests."
+    )
+
+
+def _preflight_required_tests(
+    enqueue_message,
+    room: str,
+    dev_path: Path,
+    required: list[str],
+) -> bool:
+    """
+    Check for required test files before PM integration steps.
+
+    Returns True if all files are present, False if missing (and notifies PM).
+    """
+
+    missing = _ensure_required_test_files(dev_path, required)
+    if not missing:
+        return True
+    warning = _missing_required_tests_warning(missing)
+    if enqueue_message:
+        # Fire-and-forget; don't block dispatch flow.
+        asyncio.create_task(enqueue_message(room, warning, role="pm-agent"))
+    return False
+
+
+def _missing_required_tests_warning(missing: list[str]) -> str:
+    return (
+        "Missing required test files in DEV workspace: "
+        + ", ".join(missing)
+        + ". Ask DEV to add/restore them before running integration tests."
+    )
+
+
 def _registry_seed_room(room: str) -> None:
     try:
         registry = get_task_registry()
@@ -660,6 +709,10 @@ async def dispatch_ready_tasks(
         set_setting(room, "pm_active", "0")
         return []
 
+    # For integration tasks that expect specific tests, verify DEV has them
+    # before we proceed to assign/confirm; otherwise PM will spin on missing files.
+    required_tests = ["tests/test_task_registry_mcp.py"]
+
     schema = get_setting(room, "pm_run_schema") or "legacy"
     dispatched: list[dict] = []
 
@@ -673,6 +726,27 @@ async def dispatch_ready_tasks(
             return []
     if schema != SCHEMA_MULTI:
         t = pending[0]
+        target_room = t.get("target_room") or "dev"
+        # Check required tests presence in the DEV repo (best-effort)
+        ag = get_agent(target_room)
+        dev_path = (
+            Path(ag["path"]).expanduser().resolve() if ag and ag.get("path") else None
+        )
+        if dev_path:
+            ok = _preflight_required_tests(
+                enqueue_message,
+                room,
+                dev_path,
+                required_tests,
+            )
+            if not ok:
+                # Skip dispatch until DEV restores the files
+                logger.warning(
+                    "Skipping dispatch for %s: missing required test files %s",
+                    target_room,
+                    required_tests,
+                )
+                return []
         prev_active = get_setting(room, "pm_active_task")
         set_task_status(t["id"], "in_progress")
         set_setting(room, "pm_active", "1")
@@ -685,9 +759,9 @@ async def dispatch_ready_tasks(
                 f"[task:{prev_active}] is closed; stop work on it. "
                 f"New assignment: {detail_text}"
             )
-        await enqueue_message("dev", detail_text, role="pm-agent")
+        await enqueue_message(target_room, detail_text, role="pm-agent")
         await enqueue_message(
-            "dev",
+            target_room,
             _structured_status_reminder(task_ref),
             role="pm-agent",
         )

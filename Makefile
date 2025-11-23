@@ -11,6 +11,7 @@ BACKEND_HOST?=0.0.0.0
 .PHONY: setup dev dev-backend dev-backend-noreload dev-codex codex-ada test fmt lint smoke-codex smoke-codex-local hooks build clean kill reset-db
 .PHONY: smoke-codex-mcp
 .PHONY: smoke-codex-local-done
+.PHONY: mcp-task-registry mcp-task-registry-health mcp-task-registry-supervise
 .PHONY: task-log smoke-tasks
 
 setup:
@@ -31,6 +32,17 @@ dev-backend:
 dev-backend-noreload:
 	# Backend only, no autoreload (more stable for testing)
 	bash -lc 'set -a; source .env 2>/dev/null || true; set +a; exec "$(UVICORN)" server.app:app --host "$(BACKEND_HOST)" --port "$(BACKEND_PORT)"'
+
+mcp-task-registry:
+	# MCP stdio server for task registry tools (expects backend on :8800 by default)
+	bash -lc 'set -a; source .env 2>/dev/null || true; set +a; exec "$(PYTHON)" tools/task_registry_mcp_server.py'
+
+mcp-task-registry-health:
+	bash -lc 'set -a; source .env 2>/dev/null || true; set +a; exec "$(PYTHON)" tools/task_registry_mcp_server.py --health'
+
+mcp-task-registry-supervise:
+	# Keep MCP stdio server alive with auto-restart/backoff
+	bash -lc 'set -a; source .env 2>/dev/null || true; set +a; exec "$(PYTHON)" tools/task_registry_mcp_supervisor.py'
 
 dev-codex:
 	set -a; \

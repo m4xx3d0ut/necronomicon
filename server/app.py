@@ -64,7 +64,11 @@ from .fs import (
     safe_path,
 )
 from .pm_agent import PMAgent
-from .pm_orchestrator import SCHEMA_MULTI, _canonical_repo_path
+from .pm_orchestrator import (
+    SCHEMA_MULTI,
+    _canonical_repo_path,
+    _structured_status_reminder,
+)
 from .pm_orchestrator import dispatch_ready_tasks as pm_dispatch_ready
 from .pm_orchestrator import final_summary as pm_final_summary
 from .pm_orchestrator import next_and_dispatch as pm_next_and_dispatch
@@ -159,12 +163,10 @@ def _registry_task_id(value: Any) -> str | None:
         return None
 
 
-def _close_open_pm_tasks(registry) -> None:
+async def _maybe_dispatch_pm_tasks(registry) -> None:
     """
-    Mark PM-assigned tasks done only after all non-PM tasks are resolved.
-
-    This keeps the PM verification block as the final step: if any non-PM task
-    is still pending/in_progress/blocked/ready_for_review, do nothing.
+    When all non-PM tasks are resolved, kick off pending PM verification tasks
+    instead of auto-closing them.
     """
 
     try:
@@ -188,17 +190,9 @@ def _close_open_pm_tasks(registry) -> None:
             assignee_room="pm",
             limit=50,
         )
-        for rec in pm_tasks:
-            try:
-                registry.confirm_task(
-                    task_id=rec.task_id,
-                    decision="accepted",
-                    notes="Auto-closed after all non-PM tasks resolved",
-                    actor_room="pm",
-                    actor_kind="pm",
-                )
-            except Exception:
-                continue
+        if not pm_tasks:
+            return
+        await pm_dispatch_ready(_enqueue_message, "pm", on_dispatch=_on_task_dispatch)
     except Exception:
         return
 
@@ -244,7 +238,7 @@ async def _auto_pm_confirm(task_id: str, decision: str, notes: str | None) -> No
         payload = _serialize_task_payload(record, history=history)
         await _publish_task_registry_event("confirmed", payload)
         if decision == "accepted":
-            _close_open_pm_tasks(registry)
+            await _maybe_dispatch_pm_tasks(registry)
         if task_id.startswith("task:"):
             raw_num = task_id.split("task:", 1)[1]
             if raw_num.isdigit():
@@ -254,6 +248,56 @@ async def _auto_pm_confirm(task_id: str, decision: str, notes: str | None) -> No
                     int(raw_num),
                     "done" if decision == "accepted" else "in_progress",
                 )
+        # If a follow-up was accepted, prompt PM to retest the parent integration task.
+        if decision == "accepted":
+            await _maybe_retest_parent_after_followup(record)
+    except Exception:
+        pass
+
+
+async def _maybe_retest_parent_after_followup(record) -> None:
+    """
+    When a follow-up DEV task is accepted, ask the PM agent to re-run the
+    integration checks on the parent task so it doesn't stall in in_progress.
+    """
+
+    meta = record.metadata or {}
+    parent = meta.get("pm_test_parent")
+    if not parent:
+        return
+    try:
+        reg = get_task_registry()
+        parent_rec = reg._record_for(parent)  # type: ignore[attr-defined]
+    except Exception:
+        return
+    if parent_rec.state != TaskState.IN_PROGRESS:
+        return
+    # If PM agent was blocked earlier, unblock so it can act on the parent.
+    try:
+        from .db import get_setting as _get_setting
+        from .db import set_setting as _set_setting
+
+        if _get_setting("pm", "pm_block_agent") == "1":
+            _set_setting("pm", "pm_block_agent", "0")
+    except Exception:
+        pass
+    try:
+        await _enqueue_message(
+            "pm",
+            (
+                f"[auto] Follow-up {record.task_id} accepted; "
+                f"re-run integration checks for {parent}."
+            ),
+            role="pm-agent",
+        )
+        # Nudge with a simple integration reminder; PM script will pick the task.
+        if parent.startswith("task:"):
+            parent_num = parent.split("task:", 1)[1]
+            await _enqueue_message(
+                "pm",
+                f"[task:{parent_num}] integration: retry after follow-up acceptance",
+                role="pm-agent",
+            )
     except Exception:
         pass
 
@@ -1564,10 +1608,35 @@ async def api_task_registry_dev_update(request: Request) -> JSONResponse:
         return JSONResponse({"error": msg}, status_code=409)
     actor_room = expected_room
     if record.state == TaskState.DONE:
-        hint = await _active_task_hints(expected_room)
-        msg = f"task {task_id} is already done; no further updates accepted. {hint}"
-        await _notify_room(expected_room, msg)
-        return JSONResponse({"error": msg}, status_code=409)
+        auto_reopen = os.getenv("AUTO_REOPEN_ON_DONE", "1").strip().lower() in {
+            "1",
+            "true",
+            "on",
+            "yes",
+        }
+        if auto_reopen and status.lower() != TaskState.DONE:
+            try:
+                reopened = registry.record_update(
+                    task_id=task_id,
+                    status=TaskState.IN_PROGRESS,
+                    summary="Reopened after PM change request",
+                    details=None,
+                    actor_room="pm",
+                    actor_kind="pm",
+                    evidence=None,
+                )
+                history = registry.list_updates(task_id, limit=5)
+                await _publish_task_registry_event(
+                    "reopened", _serialize_task_payload(reopened, history=history)
+                )
+                record = reopened
+            except Exception:
+                pass
+        if record.state == TaskState.DONE:
+            hint = await _active_task_hints(expected_room)
+            msg = f"task {task_id} is already done; no further updates accepted. {hint}"
+            await _notify_room(expected_room, msg)
+            return JSONResponse({"error": msg}, status_code=409)
     try:
         record = registry.record_update(
             task_id=task_id,
@@ -1662,6 +1731,21 @@ async def api_task_registry_confirm(request: Request) -> JSONResponse:
         notes = str(notes_raw).strip() or None
     registry = get_task_registry()
     try:
+        # If task is BLOCKED due to iteration cap, require explicit reopen.
+        try:
+            current = registry._record_for(task_id)  # type: ignore[attr-defined]
+            if current.state == TaskState.BLOCKED:
+                return JSONResponse(
+                    {
+                        "error": (
+                            "Task is BLOCKED (iteration cap or manual block). "
+                            "Reopen to in_progress before confirming."
+                        )
+                    },
+                    status_code=409,
+                )
+        except Exception:
+            pass
         record = registry.confirm_task(
             task_id=task_id,
             decision=decision,
@@ -1687,6 +1771,15 @@ async def api_task_registry_confirm(request: Request) -> JSONResponse:
                 )
     except Exception:
         pass
+
+    # Auto-create a follow-up DEV task when PM marks integration changes_requested.
+    if decision == "changes_requested":
+        try:
+            asyncio.create_task(
+                _spawn_followup_dev_task(task_id, record, notes or record.detail)
+            )
+        except Exception:
+            pass
     return JSONResponse({"task": task_payload})
 
 
@@ -1788,6 +1881,9 @@ def reconcile_active_task_flags() -> list[int]:
 
     - For any UI task marked in_progress (or hinted by pm_active_task), mirror
       registry DONE/FAILED states into db.tasks.
+    - If an in_progress task's registry state moves to READY_FOR_REVIEW while
+      PM is idle, requeue it as retry so the PM loop can re-dispatch and avoid
+      getting stuck after a changes_requested cycle.
     - If no in-progress tasks remain, clear pm_active and pm_active_task so the
       PM loop can idle/dispatch correctly.
     """
@@ -1809,7 +1905,10 @@ def reconcile_active_task_flags() -> list[int]:
         except Exception:
             active_hint = None
 
-        in_progress = [t for t in list_tasks("pm") if t["status"] == "in_progress"]
+        tasks = list_tasks("pm")
+        tasks_by_id = {t["id"]: t for t in tasks}
+
+        in_progress = [t for t in tasks if t["status"] == "in_progress"]
         target_ids = {t["id"] for t in in_progress}
         if active_hint:
             target_ids.add(active_hint)
@@ -1826,6 +1925,13 @@ def reconcile_active_task_flags() -> list[int]:
             elif rec.state == TaskState.FAILED:
                 set_task_status(tid, "failed")
                 changed.append(tid)
+            elif rec.state == TaskState.READY_FOR_REVIEW:
+                row = tasks_by_id.get(tid)
+                actor = getattr(rec, "last_update_actor", None)
+                if row and row["status"] == "in_progress" and actor != "pm":
+                    # Requeue so dispatch_ready_tasks will pick it up again.
+                    set_task_status(tid, "retry")
+                    changed.append(tid)
 
         remaining = [t for t in list_tasks("pm") if t["status"] == "in_progress"]
         if not remaining:
@@ -1839,6 +1945,152 @@ def reconcile_active_task_flags() -> list[int]:
     except Exception:
         return changed
     return changed
+
+
+def _pm_test_limit() -> int:
+    try:
+        return max(1, int(os.getenv("PM_TEST_ITR_LIMIT", "3")))
+    except Exception:
+        return 3
+
+
+async def _spawn_followup_dev_task(
+    parent_task_id: str,
+    record,
+    reason: str | None,
+) -> None:
+    """
+    When PM integration confirms with changes_requested, spawn a DEV follow-up task
+    up to PM_TEST_ITR_LIMIT times. The new task is assigned immediately via the
+    registry and mirrored into the UI task list.
+    """
+
+    limit = _pm_test_limit()
+    meta = record.metadata or {}
+    current_itr = int(meta.get("pm_test_itr", 0) or 0)
+    if current_itr >= limit:
+        # Block the parent integration task and surface a clear PM notice.
+        try:
+            reg = get_task_registry()
+            blocked = reg.record_update(
+                task_id=parent_task_id,
+                status=TaskState.BLOCKED,
+                summary=(
+                    f"Iteration cap reached (PM_TEST_ITR_LIMIT={limit}); "
+                    "awaiting manual intervention."
+                ),
+                details=reason,
+                actor_room="pm",
+                actor_kind="pm",
+                evidence=None,
+            )
+            history = reg.list_updates(parent_task_id, limit=5)
+            await _publish_task_registry_event(
+                "updated", _serialize_task_payload(blocked, history=history)
+            )
+        except Exception:
+            pass
+        try:
+            # Mirror to UI tasks table if numeric id
+            if parent_task_id.startswith("task:"):
+                raw_num = parent_task_id.split("task:", 1)[1]
+                if raw_num.isdigit():
+                    from .db import set_task_status as _set_status
+
+                    _set_status(int(raw_num), "blocked")
+        except Exception:
+            pass
+        await _notify_room(
+            "pm",
+            f"Reached PM_TEST_ITR_LIMIT={limit} for {parent_task_id}; "
+            "parent task set to BLOCKED. No further auto follow-ups will be created.",
+        )
+        await _notify_room(
+            "pm",
+            (
+                "Iteration cap reached; PM/DEV generation halted for this task. "
+                "To proceed, reopen the task or create a new integration task."
+            ),
+        )
+        # Set a PM flag to suppress further PM generations for this task until reopened.
+        try:
+            from .db import set_setting as _set_setting
+
+            _set_setting("pm", "pm_block_agent", "1")
+        except Exception:
+            pass
+        return
+
+    next_itr = current_itr + 1
+    dev_room = meta.get("assignee_label") or meta.get("assignee_room") or "dev"
+    agent_label = meta.get("assignee_label") or "DEV"
+    title = f"Fix integration findings for {parent_task_id} (iter {next_itr}/{limit})"
+    detail_parts = [
+        "Resolve PM integration findings.",
+        f"Parent task: {parent_task_id}",
+    ]
+    if reason:
+        detail_parts.append(f"Latest PM notes: {reason}")
+    detail = " ".join(detail_parts)
+
+    try:
+        from .db import add_single_task_with_meta, set_task_status
+
+        new_id = add_single_task_with_meta(
+            "pm",
+            "pm-retest",
+            title,
+            detail,
+            agent_label=agent_label,
+            target_room=dev_room,
+            status="in_progress",
+        )
+        set_task_status(new_id, "in_progress")
+        new_task_id = f"task:{new_id}"
+    except Exception as exc:
+        await _notify_room("pm", f"Failed to create follow-up task: {exc}")
+        return
+
+    registry = get_task_registry()
+    try:
+        rec = registry.assign_task(
+            task_id=new_task_id,
+            dev_room=dev_room,
+            summary=title,
+            instructions=detail,
+            pm_room="pm",
+            assignee_label=agent_label,
+            title=title,
+            detail=detail,
+            metadata={
+                "pm_test_parent": parent_task_id,
+                "pm_test_itr": next_itr,
+            },
+        )
+        # Persist updated iteration on parent so we stop at the limit.
+        registry.create_or_update_task(
+            parent_task_id,
+            metadata={"pm_test_itr": next_itr},
+        )
+        history = registry.list_updates(new_task_id, limit=5)
+        task_payload = _serialize_task_payload(rec, history=history)
+        await _publish_task_registry_event("assigned", task_payload)
+    except Exception as exc:
+        await _notify_room("pm", f"Failed to assign follow-up task: {exc}")
+        return
+
+    # Nudge DEV with the new assignment and structured reminder.
+    try:
+        await _notify_room(
+            dev_room,
+            f"[{new_task_id}] {detail}",
+        )
+        await _enqueue_message(dev_room, f"[{new_task_id}] {detail}", role="pm-agent")
+        await _enqueue_message(
+            dev_room, _structured_status_reminder(new_task_id), role="pm-agent"
+        )
+    except Exception:
+        pass
 
 
 async def api_task_registry_get_state(request: Request) -> JSONResponse:
@@ -1922,6 +2174,44 @@ async def api_task_registry_list_for_dev(request: Request) -> JSONResponse:
 
 async def api_task_registry_mcp_health(request: Request) -> JSONResponse:
     return JSONResponse({"status": "ok"})
+
+
+async def api_task_registry_heartbeat(request: Request) -> JSONResponse:
+    try:
+        payload = await request.json()
+    except Exception:
+        return JSONResponse({"error": "invalid json"}, status_code=400)
+    if not isinstance(payload, dict):
+        return JSONResponse({"error": "invalid json"}, status_code=400)
+    task_id = _strip_or_none(payload.get("task_id"))
+    if not task_id:
+        return JSONResponse({"error": "task_id required"}, status_code=422)
+    history_limit = _int_or_none(payload.get("history_limit")) or 1
+    registry = get_task_registry()
+    try:
+        record = registry._record_for(task_id)  # type: ignore[attr-defined]
+    except Exception:
+        return JSONResponse({"error": f"unknown task '{task_id}'"}, status_code=404)
+    history = (
+        registry.list_updates(task_id, limit=history_limit) if history_limit else []
+    )
+    last_seq = history[-1].seq if history else 0
+    last_ts = (
+        history[-1].created_ts
+        if history
+        else record.last_update_ts or record.updated_ts
+    )
+    payload_task = _serialize_task_payload(
+        record,
+        history=history if history_limit else None,
+    )
+    resume = {
+        "last_seq": last_seq,
+        "last_update_ts": last_ts,
+        "state": record.state,
+        "server_time": datetime.now(UTC).isoformat(),
+    }
+    return JSONResponse({"task": payload_task, "resume": resume})
 
 
 async def api_copy_from_dev(request: Request) -> JSONResponse:
@@ -3822,6 +4112,11 @@ routes = [
         methods=["POST"],
     ),
     Route(
+        "/api/task_registry/task.heartbeat",
+        api_task_registry_heartbeat,
+        methods=["POST"],
+    ),
+    Route(
         "/api/task_registry/pm.list_tasks_for_dev",
         api_task_registry_list_for_dev,
         methods=["POST"],
@@ -3988,6 +4283,27 @@ async def _pm_watch_loop():
                             ),
                         },
                     )
+                    # If a PM-owned task was requeued (retry), dispatch it now so
+                    # integration checks resume without waiting for manual nudges.
+                    try:
+                        from .db import get_setting as _get_setting
+                        from .db import list_tasks as _list_tasks
+
+                        tasks = _list_tasks("pm")
+                        needs_dispatch = [
+                            t
+                            for t in tasks
+                            if t["status"] == "retry"
+                            and (t.get("target_room") or "dev") == "pm"
+                        ]
+                        if needs_dispatch and (
+                            (_get_setting("pm", "pm_active") or "0") != "1"
+                        ):
+                            await pm_next_and_dispatch(
+                                _enqueue_message, "pm", on_dispatch=_on_task_dispatch
+                            )
+                    except Exception:
+                        pass
             except Exception:
                 pass
             # auto-retry on error

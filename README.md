@@ -5,7 +5,8 @@ A minimal, streaming chat UI with two panes (PM and Dev), a file browser, and a 
 Quickstart
 - Local (simulation mode):
   - make setup
-  - make dev (backend on :8800, adapter on :8787)
+  - In separate shells: `make dev-backend`, `python tools/codex_local_adapter.py`,
+    and `make mcp-task-registry-supervise` (keeps MCP up for PM/DEV tools).
   - Open http://localhost:8800
 - Optional separate processes:
   - make dev-backend (backend only on :8800)
@@ -25,6 +26,10 @@ Make Targets
 - make dev — run backend (reload) and codex-adapter concurrently (ports :8800 and :8787)
 - make dev-backend — backend only (binds BACKEND_HOST, default 0.0.0.0) on :8800
 - make dev-codex — Node adapter only on :8787
+- make mcp-task-registry — start the MCP stdio server for PM/DEV tools (reads
+  TASK_REGISTRY_API_BASE, defaults to http://localhost:8800)
+- make mcp-task-registry-health — one-shot health probe for the MCP server
+- make mcp-task-registry-supervise — keep the MCP server running with restart/backoff
 - Local Codex adapter (Python, temporary):
   - The `codex-ada-local` make target is temporarily disabled because
     sourcing `.env` can set `CODEX_DEFAULT_MODEL`/`CODEX_FLAGS` in a way
@@ -54,10 +59,19 @@ Structured Task Registry
 - PM/DEV MCP tools map directly to HTTP endpoints:
   - `POST /api/task_registry/pm_assign_task` — payload `{task_id, dev_agent_id, instructions, summary}` seeds/updates a task and moves it to `in_progress`.
   - `POST /api/task_registry/dev_task_update` — payload `{task_id, status, summary, details?, evidence?}` records heartbeat/blocked/ready-for-review updates.
-  - `POST /api/task_registry/pm_confirm_task` — payload `{task_id, decision: accepted|changes_requested, notes?}` finalizes review.
-  - `POST /api/task_registry/copy_from_dev` — payload `{dev_room, source_path, dest_path, overwrite?}` copies files/dirs from a DEV workspace into the PM workspace (exposed via the `pm.copy_from_dev` MCP tool) so integration tasks can stage assets without hand-written rsync commands.
+- `POST /api/task_registry/pm_confirm_task` — payload `{task_id, decision: accepted|changes_requested, notes?}` finalizes review.
+- `POST /api/task_registry/copy_from_dev` — payload `{dev_room, source_path, dest_path, overwrite?}` copies files/dirs from a DEV workspace into the PM workspace (exposed via the `pm.copy_from_dev` MCP tool) so integration tasks can stage assets without hand-written rsync commands.
 - The MCP server wrapper at `tools/task_registry_mcp_server.py` exposes those endpoints as real MCP tools so Codex can invoke them natively. Launch Codex with the golden inline config (no config.toml) as follows:
 - Use the GOLDEN inline Codex launch (no config.toml) to enable MCP:
+  - The MCP stdio server is now async/non-blocking with per-call timeouts and a
+    shared SSE subscriber. Tune concurrency with
+    `TASK_REGISTRY_MCP_MAX_CONCURRENCY` (default 8) and per-call timeout with
+    `TASK_REGISTRY_MCP_CALL_TIMEOUT` (default 25s, always under the rmcp 60s cap).
+  - The task/state SQLite DB will auto-fall back to a writable temp location
+    (`/tmp/core-dev-pm-chat-htmx/data.db` by default) if `DB_PATH` points to a
+    read-only path in PM sandboxes. You can pin it explicitly via `DB_PATH`.
+  - The server will fall back from SSE to polling quickly; prefer shorter waits
+    (e.g., 20–30s) in loops instead of single long waits to avoid timeouts.
 
   ```
   RUST_LOG=rmcp=trace,codex_rmcp_client=trace,codex_core::mcp_connection_manager=trace \

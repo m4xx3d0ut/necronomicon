@@ -74,6 +74,9 @@ collect_process_matches " codex-adapter "
 collect_process_matches "node --watch ./src/index.js"
 collect_process_matches "node ./src/index.js"
 collect_process_matches "/codex-adapter/src/index.js"
+# Collect MCP supervisor/server processes
+collect_process_matches "task_registry_mcp_supervisor.py"
+collect_process_matches "task_registry_mcp_server.py"
 
 if [[ ${#TARGET_PIDS[@]} -eq 0 ]]; then
   log "Nothing to terminate."
