@@ -158,6 +158,30 @@ def _canonical_repo_path(path: str | None) -> str | None:
         return path
 
 
+def assert_dev_repo_scope(dev_room: str, target_repo: str | None) -> str:
+    """
+    Ensure PM operations stay within the DEV agent's repo.
+
+    Returns the canonical DEV repo path; raises if missing/mismatched.
+
+    NOTE: This does not change process CWD. Callers that execute shell commands
+    should also set cwd to the returned path to avoid accidental cross-repo ops.
+    """
+
+    from .db import get_agent as _get_agent
+
+    dev = _get_agent(dev_room)
+    dev_path = _canonical_repo_path(dev["path"] if dev else None)
+    if not dev_path:
+        raise RuntimeError(f"DEV room '{dev_room}' has no configured repo path")
+    canon_target = _canonical_repo_path(target_repo) if target_repo else None
+    if canon_target and canon_target != dev_path:
+        raise RuntimeError(
+            f"Repo scope mismatch: DEV={dev_path}, requested={canon_target}"
+        )
+    return dev_path
+
+
 def _mount_repo_for_pm(repo_path: str) -> str:
     repo_path = _canonical_repo_path(repo_path) or repo_path
     _ensure_repo_exists(repo_path)

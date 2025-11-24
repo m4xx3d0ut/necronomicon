@@ -130,7 +130,14 @@
         <button class="pill-stop" type="submit">Stop</button>
       </form>
     </div>
-    <div class="messages" id="msgs-{{ room }}">
+    <div
+      class="messages"
+      id="msgs-{{ room }}"
+      hx-get="/ui/history/{{ room }}/messages"
+      hx-trigger="every 10s"
+      hx-target="this"
+      hx-swap="innerHTML"
+    >
       {% for item in history.timeline %}
         {% if item['kind']=='msg' %}
           {% set ctx = item['context'] %}

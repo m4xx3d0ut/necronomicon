@@ -766,10 +766,28 @@ def next_pending_task(room: str) -> Optional[sqlite3.Row]:
 
 def set_task_status(task_id: int, status: str, err: Optional[str] = None) -> None:
     cx = _get_conn()
+    ts = now_iso()
     cx.execute(
         "UPDATE tasks SET status=?, last_error=?, updated_ts=? WHERE id=?",
-        (status, err, now_iso(), task_id),
+        (status, err, ts, task_id),
     )
+    try:
+        cur = cx.execute(
+            "SELECT room, title FROM tasks WHERE id=?",
+            (task_id,),
+        )
+        row = cur.fetchone()
+        if row:
+            room = row["room"]
+            title = row["title"] or f"task:{task_id}"
+            text = f"[task:{task_id}] {title} → {status}"
+            cx.execute(
+                "INSERT INTO events(ts, room, type, text) VALUES(?,?,?,?)",
+                (ts, room, "status", text),
+            )
+    except Exception:
+        # Best effort; do not block status writes on event logging.
+        pass
     cx.commit()
 
 

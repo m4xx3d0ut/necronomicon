@@ -68,6 +68,7 @@ from .pm_orchestrator import (
     SCHEMA_MULTI,
     _canonical_repo_path,
     _structured_status_reminder,
+    assert_dev_repo_scope,
 )
 from .pm_orchestrator import dispatch_ready_tasks as pm_dispatch_ready
 from .pm_orchestrator import final_summary as pm_final_summary
@@ -126,6 +127,12 @@ if SEED_DEV_FROM_CONFIG:
 logger = logging.getLogger(__name__)
 TASK_STREAM_ROOM = "_task_registry"
 AUTO_REVIEW_DEBOUNCE_SEC = float(os.getenv("AUTO_REVIEW_DEBOUNCE_SEC", "6"))
+STALE_DEV_HEARTBEAT_MIN = int(os.getenv("STALE_DEV_HEARTBEAT_MIN", "10"))
+STALE_DEV_HEARTBEAT_CHECK_SEC = int(os.getenv("STALE_DEV_HEARTBEAT_CHECK_SEC", "60"))
+_LAST_STALE_HEARTBEAT_CHECK: float = 0.0
+RFR_RETRY_MIN = float(os.getenv("RFR_RETRY_MIN", "5"))
+RFR_WATCH_INTERVAL_SEC = float(os.getenv("RFR_WATCH_INTERVAL_SEC", "60"))
+_RFR_REVIEW_CACHE: dict[str, str] = {}
 
 
 def _strip_or_none(value: Any) -> str | None:
@@ -144,6 +151,15 @@ def _int_or_none(value: Any) -> int | None:
             return None
         return int(text)
     except (ValueError, TypeError):
+        return None
+
+
+def _parse_iso_ts(value: str | None) -> datetime | None:
+    if not value:
+        return None
+    try:
+        return datetime.fromisoformat(value.replace("Z", "+00:00"))
+    except Exception:
         return None
 
 
@@ -219,12 +235,16 @@ async def _notify_room(room_name: str, text: str) -> None:
         await _publish_event(
             room_name,
             {
-                "type": "error",
+                "type": "log",
                 "text": text,
             },
         )
     except Exception:
         pass
+
+
+async def _log_pm(msg: str) -> None:
+    await _notify_room("pm", msg)
 
 
 async def _auto_pm_confirm(task_id: str, decision: str, notes: str | None) -> None:
@@ -251,6 +271,9 @@ async def _auto_pm_confirm(task_id: str, decision: str, notes: str | None) -> No
         # If a follow-up was accepted, prompt PM to retest the parent integration task.
         if decision == "accepted":
             await _maybe_retest_parent_after_followup(record)
+        await _log_pm(
+            f"PM confirm {decision} for {task_id}" + (f": {notes}" if notes else "")
+        )
     except Exception:
         pass
 
@@ -309,6 +332,8 @@ async def _auto_pm_review(task_payload: dict[str, Any]) -> None:
     - If copies succeed, pm_confirm_task(accepted); otherwise changes_requested.
     """
 
+    await _log_pm(f"Auto-review start for {task_payload.get('task_id')}")
+
     task_id = task_payload.get("task_id") or task_payload.get("id")
     if not task_id:
         return
@@ -353,6 +378,7 @@ async def _auto_pm_review(task_payload: dict[str, Any]) -> None:
             )
             return
     except Exception:
+        await _log_pm(f"Auto-review skipped for {task_id}: exception during guard")
         return
     finally:
         async with lock:
@@ -369,6 +395,12 @@ async def _auto_pm_review(task_payload: dict[str, Any]) -> None:
             "pm",
             f"Auto-review for {task_id} skipped: PM workspace unavailable.",
         )
+        return
+    # Repo scope guard: ensure PM operates on the DEV repo, not a fallback.
+    try:
+        assert_dev_repo_scope(record.assignee_room or "dev", None)
+    except Exception as exc:
+        await _notify_room("pm", f"Auto-review skipped for {task_id}: {exc}")
         return
 
     evidence = task_payload.get("history", []) or task_payload.get("updates") or []
@@ -446,6 +478,7 @@ async def _auto_pm_review(task_payload: dict[str, Any]) -> None:
         )
         await _notify_room("pm", note)
         await _auto_pm_confirm(task_id, "changes_requested", note)
+        await _log_pm(f"Auto-review failed for {task_id}: {note}")
         return
 
     await _notify_room(
@@ -453,6 +486,7 @@ async def _auto_pm_review(task_payload: dict[str, Any]) -> None:
         f"Auto-review copied evidence for {task_id} to {dest_root}. "
         "Proceeding to accept.",
     )
+    await _log_pm(f"Auto-review accepting {task_id}")
     await _auto_pm_confirm(task_id, "accepted", "Auto-review copy succeeded.")
 
 
@@ -814,6 +848,25 @@ def _default_codex_network_access() -> bool:
     if raw is None:
         return False
     return raw.strip().lower() in {"1", "true", "on", "yes"}
+
+
+def _pm_repo_workspace_for_dev(dev_room: str) -> Path | None:
+    """Return the PM-mounted path to the DEV repo, creating the symlink if needed."""
+
+    from .db import get_agent as _get_agent
+
+    dev = _get_agent(dev_room)
+    dev_path = _canonical_repo_path(dev["path"] if dev else None)
+    if not dev_path:
+        return None
+    pm_ws_raw = _pm_workspace_path() or ensure_pm_workspace("pm", "PM Agent")
+    pm_ws = Path(pm_ws_raw).resolve()
+    alias = slugify_workspace_name(Path(dev_path).name)
+    try:
+        mount = link_repo_into_workspace(pm_ws, dev_path, alias=alias)
+    except Exception:
+        return None
+    return mount
 
 
 def _codex_retry_config() -> tuple[int, float, float]:
@@ -1947,6 +2000,78 @@ def reconcile_active_task_flags() -> list[int]:
     return changed
 
 
+async def _maybe_nag_stale_dev_tasks() -> list[str]:
+    """
+    Nudge DEV when an in-progress task has no DEV heartbeat for too long.
+
+    Triggers when last update came from PM (or non-DEV) and age exceeds
+    STALE_DEV_HEARTBEAT_MIN. Marks the task BLOCKED and sends a reminder to the
+    assignee room.
+    """
+
+    global _LAST_STALE_HEARTBEAT_CHECK
+    now_sec = time.time()
+    if now_sec - _LAST_STALE_HEARTBEAT_CHECK < STALE_DEV_HEARTBEAT_CHECK_SEC:
+        return []
+    _LAST_STALE_HEARTBEAT_CHECK = now_sec
+
+    try:
+        reg = get_task_registry()
+    except Exception:
+        return []
+
+    stale: list[str] = []
+    now_dt = datetime.now(UTC)
+    for rec in reg.list_tasks(states=[TaskState.IN_PROGRESS]):
+        assignee = (rec.assignee_room or "").strip().lower()
+        if assignee == "pm":
+            continue
+        actor = (getattr(rec, "last_update_actor", "") or "").strip().lower()
+        if actor == "dev":
+            continue
+        ts = getattr(rec, "last_update_ts", None) or rec.updated_ts
+        dt = _parse_iso_ts(ts)
+        if not dt:
+            continue
+        age_min = (now_dt - dt).total_seconds() / 60
+        if age_min < STALE_DEV_HEARTBEAT_MIN:
+            continue
+        summary = (
+            "Awaiting DEV heartbeat; last update was "
+            f"{age_min:.1f} minutes ago from PM."
+        )
+        try:
+            reg.record_update(
+                task_id=rec.task_id,
+                status=TaskState.BLOCKED,
+                summary=summary,
+                details=None,
+                actor_room="pm",
+                actor_kind="pm",
+            )
+        except Exception:
+            pass
+        try:
+            if rec.task_id.startswith("task:"):
+                raw = rec.task_id.split("task:", 1)[1]
+                if raw.isdigit():
+                    set_task_status(int(raw), "blocked")
+        except Exception:
+            pass
+        msg = (
+            f"[{rec.task_id}] Waiting for dev_task_update: last PM update was "
+            f"{age_min:.1f} minutes ago. Please send status or "
+            "ready_for_review with evidence."
+        )
+        try:
+            target_room = assignee or "dev"
+            await _enqueue_message(target_room, msg, role="pm-agent")
+        except Exception:
+            pass
+        stale.append(rec.task_id)
+    return stale
+
+
 def _pm_test_limit() -> int:
     try:
         return max(1, int(os.getenv("PM_TEST_ITR_LIMIT", "3")))
@@ -2245,6 +2370,10 @@ async def api_copy_from_dev(request: Request) -> JSONResponse:
             {"error": f"Unknown dev agent '{dev_room}'"}, status_code=404
         )
     dev_base = Path(agent["path"]).expanduser().resolve()
+    try:
+        assert_dev_repo_scope(dev_room, str(dev_base))
+    except Exception as exc:
+        return JSONResponse({"error": str(exc)}, status_code=403)
     src_path = (dev_base / source).resolve()
     if not str(src_path).startswith(str(dev_base)):
         return JSONResponse(
@@ -3774,11 +3903,17 @@ async def _enqueue_message(
                     had_useful_event = False
                     retry_reason: str | None = None
                     try:
+                        workspace_path = agent_path
+                        if role == "pm-agent":
+                            # Constrain PM commands to the DEV repo mount
+                            pm_repo = _pm_repo_workspace_for_dev("dev")
+                            if pm_repo:
+                                workspace_path = str(pm_repo)
                         async for evt in client.stream_chat(
                             room=room,
                             message=patched_message,
                             thread_id=thread_id,
-                            workspace=agent_path,
+                            workspace=workspace_path,
                             sandbox_mode=codex_sandbox,
                             approval_policy=codex_approval,
                             model=codex_model,
@@ -4304,6 +4439,10 @@ async def _pm_watch_loop():
                             )
                     except Exception:
                         pass
+                try:
+                    await _maybe_nag_stale_dev_tasks()
+                except Exception:
+                    pass
             except Exception:
                 pass
             # auto-retry on error
@@ -5055,7 +5194,10 @@ async def ui_prompts_save(request: Request) -> HTMLResponse:
 
 
 # Custom security middlewares loaded after routes to keep things simple
-from .security import BasicAuthMiddleware, RateLimitMiddleware  # noqa: E402
+from .security import (  # noqa: E402
+    BasicAuthMiddleware,
+    RateLimitMiddleware,
+)
 
 app.add_middleware(BasicAuthMiddleware)
 app.add_middleware(RateLimitMiddleware)
@@ -5063,6 +5205,7 @@ app.add_middleware(RateLimitMiddleware)
 
 async def ui_history_messages(request: Request) -> HTMLResponse:
     room = request.path_params.get("room", "default")
+    # Clamp PM timeline pulls to the room workspace so other repos stay hidden.
     try:
         skip = int(request.query_params.get("skip", "0"))
     except ValueError:

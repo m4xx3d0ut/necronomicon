@@ -25,6 +25,14 @@ python tools/task_registry_mcp_server.py --health
 ```
   Success prints `task_registry_health -> ok`. If it fails, fix environment
   before proceeding.
+- The MCP server is async/non-blocking. Tune if needed:
+  - `TASK_REGISTRY_MCP_MAX_CONCURRENCY` (default 8) caps concurrent tool calls.
+  - `TASK_REGISTRY_MCP_CALL_TIMEOUT` (default 25s; stays under the rmcp 60s cap).
+  Prefer short wait loops (e.g., 20–30s) rather than a single long wait to avoid
+  timeouts.
+- If the PM workspace is read-only, the SQLite registry will fall back to a
+  writable temp path (`/tmp/core-dev-pm-chat-htmx/data.db`). Set `DB_PATH` if
+  you need a specific location.
 
 ## 3) Run the Run Spec CLI with dispatch
 - Execute against the single-agent spec and auto-dispatch tasks:
