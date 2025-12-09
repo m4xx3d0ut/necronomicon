@@ -14,10 +14,16 @@ class RoomBroker:
 
     def __init__(self) -> None:
         self._subs: Dict[str, Set[asyncio.Queue]] = defaultdict(set)
+        self._backlog: Dict[str, list[dict]] = defaultdict(list)
 
     async def publish(self, room: str, event: dict) -> None:
         # Snapshot current subscribers to avoid mutation during iteration
-        for q in list(self._subs.get(room, ())):
+        subs = list(self._subs.get(room, ()))
+        if not subs:
+            # No subscribers yet; stash in backlog for the next subscriber.
+            self._backlog[room].append(event)
+            return
+        for q in subs:
             try:
                 q.put_nowait(event)
             except asyncio.QueueFull:
@@ -32,6 +38,15 @@ class RoomBroker:
     async def stream(self, room: str) -> AsyncIterator[dict]:
         q: asyncio.Queue = asyncio.Queue(maxsize=100)
         self._subs[room].add(q)
+        # Flush any backlog for this room to the new subscriber
+        backlog = self._backlog.get(room)
+        if backlog:
+            for evt in backlog:
+                try:
+                    q.put_nowait(evt)
+                except asyncio.QueueFull:
+                    break
+            self._backlog[room].clear()
         try:
             while True:
                 item = await q.get()

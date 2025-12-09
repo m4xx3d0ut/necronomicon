@@ -13,6 +13,7 @@ BACKEND_HOST?=0.0.0.0
 .PHONY: smoke-codex-local-done
 .PHONY: mcp-task-registry mcp-task-registry-health mcp-task-registry-supervise
 .PHONY: task-log smoke-tasks
+.PHONY: compose-dev-up compose-dev-down
 
 setup:
 	$(PY) -m venv $(VENV)
@@ -144,3 +145,9 @@ compose-up:
 
 compose-down:
 	cd infra && docker compose down
+
+compose-dev-up:
+	cd infra && docker compose -f docker-compose.dev.yml up --build
+
+compose-dev-down:
+	cd infra && docker compose -f docker-compose.dev.yml down -v

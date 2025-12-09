@@ -3,12 +3,30 @@ from __future__ import annotations
 import json
 import os
 import re
-import sqlite3
 import threading
 from dataclasses import asdict, dataclass
 from datetime import datetime, timezone
 from pathlib import Path
 from typing import Any, Mapping, Sequence
+
+from sqlalchemy import (
+    Column,
+    ForeignKey,
+    Integer,
+    MetaData,
+    String,
+    Table,
+    Text,
+    UniqueConstraint,
+    create_engine,
+    func,
+    select,
+    text,
+    update,
+)
+from sqlalchemy.engine import Engine, Row
+
+from .db_engine import get_task_registry_engine
 
 
 class TaskRegistryError(RuntimeError):
@@ -102,12 +120,56 @@ class TaskUpdate:
         return asdict(self)
 
 
-_DEFAULT_DB = Path(os.getenv("TASK_REGISTRY_DB_PATH", "var/task_registry.db")).resolve()
-_DEFAULT_DB.parent.mkdir(parents=True, exist_ok=True)
+metadata = MetaData()
+
+task_entries = Table(
+    "task_entries",
+    metadata,
+    Column("id", Integer, primary_key=True, autoincrement=True),
+    Column("task_id", String, nullable=False, unique=True),
+    Column("title", Text),
+    Column("detail", Text),
+    Column("state", String, nullable=False),
+    Column("assignee_room", String),
+    Column("assignee_label", String),
+    Column("spec_snippet", Text),
+    Column("source_doc", Text),
+    Column("ordinal", Integer),
+    Column("metadata", Text),
+    Column("created_ts", String, nullable=False),
+    Column("updated_ts", String, nullable=False),
+    Column("created_by", String),
+    Column("last_update_summary", Text),
+    Column("last_update_details", Text),
+    Column("last_update_status", String),
+    Column("last_update_actor", String),
+    Column("last_update_ts", String),
+)
+
+task_updates = Table(
+    "task_updates",
+    metadata,
+    Column("id", Integer, primary_key=True, autoincrement=True),
+    Column(
+        "task_id",
+        String,
+        ForeignKey("task_entries.task_id", ondelete="CASCADE"),
+        nullable=False,
+    ),
+    Column("seq", Integer, nullable=False),
+    Column("status", String, nullable=False),
+    Column("summary", Text, nullable=False),
+    Column("details", Text),
+    Column("actor_room", String),
+    Column("actor_kind", String),
+    Column("evidence", Text),
+    Column("created_ts", String, nullable=False),
+    UniqueConstraint("task_id", "seq", name="uq_task_updates_task_seq"),
+)
 
 
 class TaskRegistry:
-    """SQLite-backed registry for PM/DEV structured task state."""
+    """PostgreSQL/SQLite-backed registry for PM/DEV structured task state."""
 
     _ALLOWED: Mapping[str, set[str]] = {
         TaskState.PENDING: {TaskState.IN_PROGRESS, TaskState.BLOCKED},
@@ -138,26 +200,48 @@ class TaskRegistry:
     _TASK_ID_RE = re.compile(r"^task:[A-Za-z0-9][A-Za-z0-9._-]*$")
 
     def __init__(self, path: Path | str | None = None) -> None:
-        self._path = Path(path or _DEFAULT_DB).resolve()
-        self._path.parent.mkdir(parents=True, exist_ok=True)
-        self._conn = sqlite3.connect(self._path, check_same_thread=False)
-        self._conn.row_factory = sqlite3.Row
-        self._conn.execute("PRAGMA foreign_keys = ON")
         self._lock = threading.RLock()
-        self._ensure_schema()
+        self._path = Path(path).resolve() if path else None
+        self._engine = self._create_engine()
+        metadata.create_all(self._engine)
+
+    def _create_engine(self) -> Engine:
+        # Explicit path forces sqlite; otherwise prefer env-provided URL
+        if self._path is not None:
+            url = f"sqlite:///{self._path}"
+            return create_engine(
+                url,
+                echo=False,
+                future=True,
+                pool_pre_ping=True,
+                connect_args={"check_same_thread": False},
+            )
+        if os.getenv("TASK_REGISTRY_DATABASE_URL"):
+            return get_task_registry_engine()
+        default_path = Path(
+            os.getenv("TASK_REGISTRY_DB_PATH", "var/task_registry.db")
+        ).resolve()
+        default_path.parent.mkdir(parents=True, exist_ok=True)
+        url = f"sqlite:///{default_path}"
+        return create_engine(
+            url,
+            echo=False,
+            future=True,
+            pool_pre_ping=True,
+            connect_args={"check_same_thread": False},
+        )
 
     def close(self) -> None:
-        with self._lock:
-            try:
-                self._conn.close()
-            except Exception:
-                pass
+        try:
+            self._engine.dispose()
+        except Exception:
+            pass
 
     def health(self) -> dict[str, str]:
         """Lightweight health probe that simply confirms DB accessibility."""
         try:
-            with self._lock:
-                self._conn.execute("SELECT 1")
+            with self._engine.connect() as cx:
+                cx.execute(text("SELECT 1"))
         except Exception as exc:
             raise TaskRegistryError(f"task registry db not accessible: {exc}")
         return {"status": "ok"}
@@ -187,12 +271,12 @@ class TaskRegistry:
         created_by: str | None = None,
         metadata: Mapping[str, Any] | None = None,
     ) -> TaskRecord:
-        """Ensure a task shell exists (status defaults to pending)."""
-
         task_id = self._validate_task_id(task_id)
-        with self._lock:
+        with self._lock, self._engine.begin() as cx:
             ts = _utcnow()
-            row = self._fetch_task(task_id)
+            row = cx.execute(
+                select(task_entries).where(task_entries.c.task_id == task_id)
+            ).fetchone()
             if row is None:
                 payload = {
                     "task_id": task_id,
@@ -209,19 +293,10 @@ class TaskRegistry:
                     "updated_ts": ts,
                     "created_by": created_by,
                 }
-                self._conn.execute(
-                    (
-                        "INSERT INTO task_entries("
-                        + ",".join(payload.keys())
-                        + ") VALUES("
-                        + ",".join(["?"] * len(payload))
-                        + ")"
-                    ),
-                    tuple(payload.values()),
-                )
+                cx.execute(task_entries.insert().values(**payload))
             else:
-                updates: list[str] = []
-                values: list[Any] = []
+                data = row._mapping if hasattr(row, "_mapping") else row
+                updates: dict[str, Any] = {}
                 for column, value in (
                     ("title", title),
                     ("detail", detail),
@@ -229,28 +304,24 @@ class TaskRegistry:
                     ("source_doc", source_doc),
                     ("ordinal", ordinal),
                 ):
-                    if value is not None and value != row[column]:
-                        updates.append(f"{column}=?")
-                        values.append(value)
+                    if value is not None and value != data[column]:
+                        updates[column] = value
                 if metadata:
-                    merged = row["metadata"] or "{}"
+                    merged = data["metadata"] or "{}"
                     existing = _loads(merged) or {}
                     if isinstance(existing, dict):
                         merged_meta = {**existing, **metadata}
                     else:
                         merged_meta = dict(metadata)
-                    updates.append("metadata=?")
-                    values.append(_dumps(merged_meta))
+                    updates["metadata"] = _dumps(merged_meta)
                 if updates:
-                    updates.append("updated_ts=?")
-                    values.append(ts)
-                    values.append(task_id)
-                    self._conn.execute(
-                        f"UPDATE task_entries SET {','.join(updates)} WHERE task_id=?",
-                        tuple(values),
+                    updates["updated_ts"] = ts
+                    cx.execute(
+                        update(task_entries)
+                        .where(task_entries.c.task_id == task_id)
+                        .values(**updates)
                     )
-            self._conn.commit()
-            return self._record_for(task_id)
+        return self._record_for(task_id)
 
     def assign_task(
         self,
@@ -370,33 +441,17 @@ class TaskRegistry:
         limit: int | None = None,
         order_by: str = "updated_ts DESC",
     ) -> list[TaskRecord]:
-        clauses: list[str] = []
-        params: list[Any] = []
+        stmt = select(task_entries)
         if states:
             normalized = [TaskState.normalize(s) for s in states]
-            placeholders = ",".join(["?"] * len(normalized))
-            clauses.append(f"state IN ({placeholders})")
-            params.extend(normalized)
+            stmt = stmt.where(task_entries.c.state.in_(normalized))
         if assignee_room:
-            clauses.append("assignee_room=?")
-            params.append(assignee_room)
-        where = f"WHERE {' AND '.join(clauses)}" if clauses else ""
-        limit_sql = ""
+            stmt = stmt.where(task_entries.c.assignee_room == assignee_room)
+        stmt = stmt.order_by(text(order_by))
         if limit is not None:
-            limit_sql = " LIMIT ?"
-            params.append(int(limit))
-        query = (
-            "SELECT task_id,title,detail,state,assignee_room,assignee_label,"
-            "spec_snippet,source_doc,ordinal,metadata,created_ts,updated_ts,"
-            "created_by,last_update_summary,last_update_details,last_update_status,"
-            "last_update_actor,last_update_ts FROM task_entries "
-            + where
-            + f" ORDER BY {order_by}"
-            + limit_sql
-        )
-        with self._lock:
-            cur = self._conn.execute(query, tuple(params))
-            rows = cur.fetchall()
+            stmt = stmt.limit(int(limit))
+        with self._lock, self._engine.connect() as cx:
+            rows = cx.execute(stmt).fetchall()
         return [self._row_to_record(row) for row in rows]
 
     def list_updates(
@@ -411,157 +466,93 @@ class TaskRegistry:
     ) -> dict[str, list[TaskUpdate]]:
         if not task_ids:
             return {}
-        placeholders = ",".join(["?"] * len(task_ids))
-        query = (
-            "SELECT id,task_id,seq,status,summary,details,actor_room,actor_kind,"
-            "evidence,created_ts FROM task_updates WHERE task_id IN ("
-            + placeholders
-            + ") ORDER BY task_id, seq DESC"
+        stmt = (
+            select(task_updates)
+            .where(task_updates.c.task_id.in_(task_ids))
+            .order_by(task_updates.c.task_id, task_updates.c.seq.desc())
         )
-        with self._lock:
-            cur = self._conn.execute(query, tuple(task_ids))
-            rows = cur.fetchall()
+        with self._lock, self._engine.connect() as cx:
+            rows = cx.execute(stmt).fetchall()
         buckets: dict[str, list[TaskUpdate]] = {tid: [] for tid in task_ids}
         for row in rows:
-            tid = row["task_id"]
+            data = row._mapping if hasattr(row, "_mapping") else row
+            tid = data["task_id"]
             bucket = buckets.setdefault(tid, [])
             if len(bucket) >= per_task_limit:
                 continue
             bucket.append(self._row_to_update(row))
         for tid, items in buckets.items():
-            items.reverse()  # earliest-first for readability
+            items.reverse()
         return buckets
 
     # ----- internals ---------------------------------------------------
 
-    def _ensure_schema(self) -> None:
-        with self._lock:
-            self._conn.execute(
-                """
-                CREATE TABLE IF NOT EXISTS task_entries (
-                  id INTEGER PRIMARY KEY AUTOINCREMENT,
-                  task_id TEXT NOT NULL UNIQUE,
-                  title TEXT,
-                  detail TEXT,
-                  state TEXT NOT NULL,
-                  assignee_room TEXT,
-                  assignee_label TEXT,
-                  spec_snippet TEXT,
-                  source_doc TEXT,
-                  ordinal INTEGER,
-                  metadata TEXT,
-                  created_ts TEXT NOT NULL,
-                  updated_ts TEXT NOT NULL,
-                  created_by TEXT,
-                  last_update_summary TEXT,
-                  last_update_details TEXT,
-                  last_update_status TEXT,
-                  last_update_actor TEXT,
-                  last_update_ts TEXT
-                )
-                """
-            )
-            self._conn.execute(
-                """
-                CREATE TABLE IF NOT EXISTS task_updates (
-                  id INTEGER PRIMARY KEY AUTOINCREMENT,
-                  task_id TEXT NOT NULL,
-                  seq INTEGER NOT NULL,
-                  status TEXT NOT NULL,
-                  summary TEXT NOT NULL,
-                  details TEXT,
-                  actor_room TEXT,
-                  actor_kind TEXT,
-                  evidence TEXT,
-                  created_ts TEXT NOT NULL,
-                  UNIQUE(task_id, seq),
-                  FOREIGN KEY(task_id)
-                    REFERENCES task_entries(task_id)
-                    ON DELETE CASCADE
-                )
-                """
-            )
-            self._conn.execute(
-                (
-                    "CREATE INDEX IF NOT EXISTS idx_task_updates_task "
-                    "ON task_updates(task_id)"
-                )
-            )
-            self._conn.commit()
-
-    def _fetch_task(self, task_id: str) -> sqlite3.Row | None:
-        cur = self._conn.execute(
-            (
-                "SELECT task_id,title,detail,state,assignee_room,assignee_label,"
-                "spec_snippet,source_doc,ordinal,metadata,created_ts,updated_ts,"
-                "created_by,last_update_summary,last_update_details,last_update_status,"
-                "last_update_actor,last_update_ts FROM task_entries WHERE task_id=?"
-            ),
-            (task_id,),
-        )
-        return cur.fetchone()
-
     def _record_for(self, task_id: str) -> TaskRecord:
-        with self._lock:
-            row = self._fetch_task(task_id)
+        with self._lock, self._engine.connect() as cx:
+            row = cx.execute(
+                select(task_entries).where(task_entries.c.task_id == task_id)
+            ).fetchone()
         if not row:
             raise TaskRegistryError(f"Unknown task '{task_id}'")
         return self._row_to_record(row)
 
-    def _row_to_record(self, row: sqlite3.Row) -> TaskRecord:
-        metadata = _loads(row["metadata"]) or {}
-        if not isinstance(metadata, dict):
-            metadata = {}
+    def _row_to_record(self, row: Row) -> TaskRecord:
+        data = row._mapping if hasattr(row, "_mapping") else row
+        metadata_val = _loads(data["metadata"]) or {}
+        if not isinstance(metadata_val, dict):
+            metadata_val = {}
         return TaskRecord(
-            task_id=row["task_id"],
-            title=row["title"],
-            detail=row["detail"],
-            state=row["state"],
-            assignee_room=row["assignee_room"],
-            assignee_label=row["assignee_label"],
-            spec_snippet=row["spec_snippet"],
-            source_doc=row["source_doc"],
-            ordinal=row["ordinal"],
-            metadata=metadata,
-            created_ts=row["created_ts"],
-            updated_ts=row["updated_ts"],
-            created_by=row["created_by"],
-            last_update_summary=row["last_update_summary"],
-            last_update_details=row["last_update_details"],
-            last_update_status=row["last_update_status"],
-            last_update_actor=row["last_update_actor"],
-            last_update_ts=row["last_update_ts"],
+            task_id=data["task_id"],
+            title=data["title"],
+            detail=data["detail"],
+            state=data["state"],
+            assignee_room=data["assignee_room"],
+            assignee_label=data["assignee_label"],
+            spec_snippet=data["spec_snippet"],
+            source_doc=data["source_doc"],
+            ordinal=data["ordinal"],
+            metadata=metadata_val,
+            created_ts=data["created_ts"],
+            updated_ts=data["updated_ts"],
+            created_by=data["created_by"],
+            last_update_summary=data["last_update_summary"],
+            last_update_details=data["last_update_details"],
+            last_update_status=data["last_update_status"],
+            last_update_actor=data["last_update_actor"],
+            last_update_ts=data["last_update_ts"],
         )
 
-    def _row_to_update(self, row: sqlite3.Row) -> TaskUpdate:
-        evidence = _loads(row["evidence"]) or []
-        if not isinstance(evidence, list):
-            evidence = []
+    def _row_to_update(self, row: Row) -> TaskUpdate:
+        data = row._mapping if hasattr(row, "_mapping") else row
+        evidence_val = _loads(data["evidence"]) or []
+        if not isinstance(evidence_val, list):
+            evidence_val = []
         parsed: list[dict[str, Any]] = []
-        for item in evidence:
+        for item in evidence_val:
             if isinstance(item, Mapping):
                 parsed.append(
                     {"type": item.get("type"), "content": item.get("content")}
                 )
         return TaskUpdate(
-            id=row["id"],
-            task_id=row["task_id"],
-            seq=row["seq"],
-            status=TaskState.normalize(row["status"]),
-            summary=row["summary"],
-            details=row["details"],
-            actor_room=row["actor_room"],
-            actor_kind=row["actor_kind"],
+            id=data["id"],
+            task_id=data["task_id"],
+            seq=data["seq"],
+            status=TaskState.normalize(data["status"]),
+            summary=data["summary"],
+            details=data["details"],
+            actor_room=data["actor_room"],
+            actor_kind=data["actor_kind"],
             evidence=parsed,
-            created_ts=row["created_ts"],
+            created_ts=data["created_ts"],
         )
 
-    def _next_seq(self, task_id: str) -> int:
-        cur = self._conn.execute(
-            "SELECT COALESCE(MAX(seq), 0) FROM task_updates WHERE task_id=?",
-            (task_id,),
+    def _next_seq(self, cx, task_id: str) -> int:
+        cur = cx.execute(
+            select(func.coalesce(func.max(task_updates.c.seq), 0)).where(
+                task_updates.c.task_id == task_id
+            )
         )
-        return int(cur.fetchone()[0]) + 1
+        return int(cur.scalar_one() or 0) + 1
 
     def _validate_transition(self, current: str, new: str) -> None:
         if current == new:
@@ -585,68 +576,53 @@ class TaskRegistry:
         assignee_room: str | None = None,
         assignee_label: str | None = None,
     ) -> TaskRecord:
-        with self._lock:
-            row = self._fetch_task(task_id)
+        with self._lock, self._engine.begin() as cx:
+            row = cx.execute(
+                select(task_entries).where(task_entries.c.task_id == task_id)
+            ).fetchone()
             if row is None:
                 raise TaskRegistryError(f"Unknown task '{task_id}'")
+            data = row._mapping if hasattr(row, "_mapping") else row
             new_state = TaskState.normalize(status)
-            self._validate_transition(row["state"], new_state)
-            seq = self._next_seq(task_id)
+            self._validate_transition(data["state"], new_state)
+            seq = self._next_seq(cx, task_id)
             ts = _utcnow()
-            payload = {
-                "task_id": task_id,
-                "seq": seq,
-                "status": new_state,
-                "summary": summary,
-                "details": details,
-                "actor_room": actor_room,
-                "actor_kind": actor_kind,
-                "evidence": _dumps(list(evidence)) if evidence else None,
-                "created_ts": ts,
+            evidence_text = _dumps(list(evidence)) if evidence else None
+            cx.execute(
+                task_updates.insert().values(
+                    task_id=task_id,
+                    seq=seq,
+                    status=new_state,
+                    summary=summary,
+                    details=details,
+                    actor_room=actor_room,
+                    actor_kind=actor_kind,
+                    evidence=evidence_text,
+                    created_ts=ts,
+                )
+            )
+            updates: dict[str, Any] = {
+                "state": new_state,
+                "updated_ts": ts,
+                "last_update_summary": summary,
+                "last_update_details": details,
+                "last_update_status": new_state,
+                "last_update_actor": actor_room,
+                "last_update_ts": ts,
             }
-            self._conn.execute(
-                (
-                    "INSERT INTO task_updates("
-                    + ",".join(payload.keys())
-                    + ") VALUES("
-                    + ",".join(["?"] * len(payload))
-                    + ")"
-                ),
-                tuple(payload.values()),
-            )
-            updates = [
-                "state=?",
-                "updated_ts=?",
-                "last_update_summary=?",
-                "last_update_details=?",
-                "last_update_status=?",
-                "last_update_actor=?",
-                "last_update_ts=?",
-            ]
-            values: list[Any] = [
-                new_state,
-                ts,
-                summary,
-                details,
-                new_state,
-                actor_room,
-                ts,
-            ]
             if assignee_room:
-                updates.append("assignee_room=?")
-                values.append(assignee_room)
+                updates["assignee_room"] = assignee_room
             if assignee_label is not None:
-                updates.append("assignee_label=?")
-                values.append(assignee_label)
-            values.append(task_id)
-            self._conn.execute(
-                f"UPDATE task_entries SET {','.join(updates)} WHERE task_id=?",
-                tuple(values),
+                updates["assignee_label"] = assignee_label
+            cx.execute(
+                update(task_entries)
+                .where(task_entries.c.task_id == task_id)
+                .values(**updates)
             )
-            self._conn.commit()
         return self._record_for(task_id)
 
 
+_DEFAULT_DB = Path(os.getenv("TASK_REGISTRY_DB_PATH", "var/task_registry.db")).resolve()
 _REGISTRY_PATH = _DEFAULT_DB
 _REGISTRY: TaskRegistry | None = None
 _REGISTRY_LOCK = threading.Lock()
@@ -657,6 +633,8 @@ def configure_task_registry(path: str | Path) -> None:
     with _REGISTRY_LOCK:
         _REGISTRY_PATH = Path(path).resolve()
         _REGISTRY_PATH.parent.mkdir(parents=True, exist_ok=True)
+        # Force sqlite override when a path is provided for tests.
+        os.environ.pop("TASK_REGISTRY_DATABASE_URL", None)
         if _REGISTRY is not None:
             _REGISTRY.close()
             _REGISTRY = None
@@ -666,7 +644,11 @@ def get_task_registry() -> TaskRegistry:
     global _REGISTRY
     with _REGISTRY_LOCK:
         if _REGISTRY is None:
-            _REGISTRY = TaskRegistry(_REGISTRY_PATH)
+            # path override forces sqlite; otherwise env/database url
+            path_override = (
+                None if os.getenv("TASK_REGISTRY_DATABASE_URL") else _REGISTRY_PATH
+            )
+            _REGISTRY = TaskRegistry(path_override)
         return _REGISTRY
 
 

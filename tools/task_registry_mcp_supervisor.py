@@ -29,8 +29,11 @@ def main() -> None:
             ret = proc.wait()
             runtime = time.time() - start
             if ret == 0:
+                # Normal stop; keep it down to avoid tight restarts
                 print(
-                    "[mcp-supervisor] server exited cleanly; stopping", file=sys.stderr
+                    f"[mcp-supervisor] server exited cleanly after {runtime:.1f}s; "
+                    "stopping",
+                    file=sys.stderr,
                 )
                 break
             print(

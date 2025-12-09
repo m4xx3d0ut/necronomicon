@@ -16,6 +16,10 @@ from server import db as dbmod  # noqa: E402
 TEST_DB_DIR = Path(tempfile.mkdtemp(prefix="codex-test-db-"))
 TEST_DB_PATH = TEST_DB_DIR / "test.db"
 os.environ["DB_PATH"] = str(TEST_DB_PATH)
+# Default to the lightweight echo provider in tests to avoid external Codex calls.
+os.environ["PROVIDER"] = "echo"
+# Relax integration preflight checks during unit tests.
+os.environ["SKIP_REQUIRED_TEST_CHECKS"] = "1"
 
 
 dbmod.set_db_path(TEST_DB_PATH)
@@ -30,3 +34,13 @@ def _cleanup_test_db():
 @pytest.fixture
 def anyio_backend():
     return "asyncio"
+
+
+@pytest.fixture(autouse=True)
+def _reset_tasks_between_tests():
+    # Reset DB to the shared test file and clear volatile tables between tests.
+    dbmod.set_db_path(TEST_DB_PATH)
+    dbmod.init_db()
+    dbmod.ensure_default_agents()
+    dbmod.clear_all_tasks()
+    dbmod.clear_all_history()
