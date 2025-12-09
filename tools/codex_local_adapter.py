@@ -90,7 +90,8 @@ def _detect_codex_version() -> Optional[tuple[int, int, int]]:
 
 
 _CODEX_VERSION = _detect_codex_version()
-_INCLUDE_PLAN_SUPPORTED = True
+# include-plan-tool flag landed after 0.60; older CLIs reject it and exit early.
+_INCLUDE_PLAN_SUPPORTED = bool(_CODEX_VERSION and _CODEX_VERSION >= (0, 61, 0))
 _STDERR_LEVEL_RE = re.compile(
     r"^\d{4}-\d{2}-\d{2}T\d{2}:\d{2}:\d{2}\.\d+Z\s+(?P<level>[A-Z]+)\s"
 )
@@ -576,9 +577,26 @@ async def _run_codex(
         produced_any = False
         retry_reason: Optional[str] = None
 
+        async def _iter_lines(stream: asyncio.StreamReader) -> AsyncIterator[bytes]:
+            buf = b""
+            chunk = await stream.read(8192)
+            while chunk:
+                buf += chunk
+                while b"\n" in buf:
+                    line, buf = buf.split(b"\n", 1)
+                    yield line
+                chunk = await stream.read(8192)
+            if buf:
+                yield buf
+
+        # stdout
         assert proc.stdout
-        async for raw in proc.stdout:
-            line = raw.decode().rstrip("\n")
+        async for raw in _iter_lines(proc.stdout):
+            try:
+                line = raw.decode()
+            except Exception:
+                line = raw.decode(errors="replace")
+            line = line.rstrip("\r\n")
             if not line:
                 continue
             print("[codex-local json]", line)
@@ -644,8 +662,12 @@ async def _run_codex(
 
         # Drain stderr best-effort
         assert proc.stderr
-        async for raw in proc.stderr:
-            text = raw.decode().rstrip()
+        async for raw in _iter_lines(proc.stderr):
+            try:
+                text = raw.decode()
+            except Exception:
+                text = raw.decode(errors="replace")
+            text = text.rstrip()
             if not text:
                 continue
             if "--json" in text and "deprecated" in text:
@@ -818,7 +840,8 @@ async def codex_local_cancel(body: Dict):
         raise HTTPException(status_code=422, detail="threadId or requestId required")
     proc = RUNNING.get(key)
     if not proc:
-        return {"cancelled": False, "reason": "not found"}
+        # Idempotent cancel: treat missing as already-stopped.
+        return {"cancelled": True, "reason": "not found"}
     try:
         proc.terminate()
         await asyncio.wait_for(proc.wait(), timeout=1)

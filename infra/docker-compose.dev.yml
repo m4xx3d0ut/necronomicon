@@ -1,0 +1,118 @@
+version: "3.9"
+
+services:
+  postgres:
+    image: postgres:16-alpine
+    environment:
+      POSTGRES_DB: app
+      POSTGRES_USER: coredev
+      POSTGRES_PASSWORD: coredev
+    healthcheck:
+      test: ["CMD-SHELL", "pg_isready -U coredev -d app"]
+      interval: 5s
+      timeout: 5s
+      retries: 5
+    volumes:
+      - pgdata:/var/lib/postgresql/data
+
+  dev-backend:
+    image: python:3.13-slim
+    working_dir: /workspace
+    depends_on:
+      postgres:
+        condition: service_healthy
+    environment:
+      APP_DATABASE_URL: postgresql+psycopg://coredev:coredev@postgres:5432/app
+      TASK_REGISTRY_DATABASE_URL: postgresql+psycopg://coredev:coredev@postgres:5432/app
+      CODEX_ADAPTER_URL: http://codex-local:8790
+      CODEX_LOCAL_URL: http://codex-local:8790
+      DEBUG: ${DEBUG:-1}
+      PYTHONUNBUFFERED: ${PYTHONUNBUFFERED:-1}
+    command: >
+      bash -lc "apt-get update &&
+      apt-get install -y git make &&
+      pip install -U pip &&
+      pip install -e . &&
+      uvicorn server.app:app --host 0.0.0.0 --port 8800 --log-level debug --access-log"
+    volumes:
+      - ../:/workspace
+      - /home/m4xx3d0ut/git:/home/m4xx3d0ut/git
+      - ../local_pm_workdirs:/workspace/local_pm_workdirs
+      - ../var:/workspace/var
+    ports:
+      - "8800:8800"
+
+  codex-local:
+    image: python:3.13-slim
+    working_dir: /workspace
+    depends_on:
+      dev-backend:
+        condition: service_started
+    environment:
+      CODEX_LOCAL_PORT: ${CODEX_LOCAL_PORT:-8790}
+      REPO_ROOT: /workspace
+      CODEX_LOCAL_WORKSPACE: /workspace
+      TASK_REGISTRY_API_BASE: ${TASK_REGISTRY_API_BASE:-http://dev-backend:8800}
+      CODEX_HOME: /workspace/.codex
+      CODEX_BIN: ${CODEX_BIN:-/usr/local/bin/codex}
+      CODEX_VENDOR_DIR: ${CODEX_VENDOR_DIR:-/usr/local/vendor}
+      CODEX_LOCAL_DEBUG_RAW: ${CODEX_LOCAL_DEBUG_RAW:-1}
+      CODEX_LOCAL_LOG_FILE: ${CODEX_LOCAL_LOG_FILE:-/workspace/var/logs/codex-local.log}
+      PYTHONUNBUFFERED: ${PYTHONUNBUFFERED:-1}
+    command: >
+      bash -lc "apt-get update &&
+      apt-get install -y git make nodejs &&
+      pip install -U pip &&
+      pip install -e . &&
+      python tools/codex_local_adapter.py"
+    volumes:
+      - ../:/workspace
+      - /home/m4xx3d0ut/git:/home/m4xx3d0ut/git
+      - ../local_pm_workdirs:/workspace/local_pm_workdirs
+      - ../var:/workspace/var
+      # Required: bind-mount host Codex CLI into container
+      - ${CODEX_BIN_HOST:?set CODEX_BIN_HOST to host codex binary}:/usr/local/bin/codex:ro
+      # Required: bind-mount Codex package (vendor binary + assets)
+      - ${CODEX_PACKAGE_HOST:?set CODEX_PACKAGE_HOST to host codex package}:/usr/local/lib/node_modules/@openai/codex:ro
+      # Required: bind-mount platform vendor binaries (codex executable)
+      - ${CODEX_VENDOR_HOST:?set CODEX_VENDOR_HOST to host codex vendor}/x86_64-unknown-linux-musl:/usr/local/vendor/x86_64-unknown-linux-musl:ro
+      # Mount Codex home writable so sessions/rollouts can be recorded
+      - ${CODEX_HOME_HOST:-/home/m4xx3d0ut/.codex}:/workspace/.codex
+    ports:
+      - "8790:8790"
+
+  task-registry-mcp:
+    image: python:3.13-slim
+    working_dir: /workspace
+    depends_on:
+      dev-backend:
+        condition: service_started
+    stdin_open: true
+    tty: true
+    environment:
+      TASK_REGISTRY_API_BASE: http://dev-backend:8800
+    command: >
+      bash -lc "apt-get update &&
+      apt-get install -y git make &&
+      pip install -U pip &&
+      pip install -e . &&
+      python tools/task_registry_mcp_supervisor.py"
+    volumes:
+      - ../:/workspace
+      - /home/m4xx3d0ut/git:/home/m4xx3d0ut/git
+      - ../local_pm_workdirs:/workspace/local_pm_workdirs
+      - ../var:/workspace/var
+
+  pgweb:
+    image: sosedoff/pgweb
+    profiles: ["pgweb"]
+    depends_on:
+      postgres:
+        condition: service_healthy
+    environment:
+      DATABASE_URL: ${APP_DATABASE_URL:-postgresql://coredev:coredev@postgres:5432/app}
+    ports:
+      - "8081:8081"
+
+volumes:
+  pgdata:
