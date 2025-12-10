@@ -375,7 +375,6 @@ function appendLogBubble(container, room, text, kind = 'log') {
   ts.textContent = `${room} • ${kind}`;
   div.appendChild(ts);
   // Keep agent reply as the last bubble: insert logs above it if present
-  const reply = __roomAgentReplies.get(room);
   if (reply && reply.el && reply.el.parentNode === container) {
     container.insertBefore(div, reply.el);
   } else {
@@ -449,6 +448,28 @@ function mergeStreamText(existing, incoming, status) {
     return current;
   }
   return current + chunk;
+}
+
+function markLastAgentBubbleDone(room) {
+  const container = document.getElementById(`msgs-${room}`);
+  if (!container) return;
+  const kindClass = getRoomBubbleClass(room);
+  const bubbles = Array.from(container.querySelectorAll('.msg')).filter((el) => {
+    if (!el.classList.contains(kindClass)) return false;
+    if (el.classList.contains('from-user')) return false;
+    if (el.classList.contains('msg-log') || el.classList.contains('msg-status') || el.classList.contains('msg-error') || el.classList.contains('msg-patch')) return false;
+    return true;
+  });
+  const last = bubbles.pop();
+  if (!last) return;
+  last.classList.add('msg-done');
+  const ts = last.querySelector('.timestamp');
+  if (!ts) return;
+  const text = ts.textContent || `${room}`;
+  const parts = text.split('•').map((t) => t.trim()).filter(Boolean);
+  const role = parts.shift() || room;
+  const time = parts.pop() || new Date().toLocaleTimeString([], { hour: '2-digit', minute: '2-digit' });
+  ts.textContent = `${role} • done • ${time}`;
 }
 
 function clearAgentReply(room) {
@@ -882,6 +903,7 @@ function handleStreamPayload(room, payload) {
     }
     case 'done':
       clearPendingCodexAuth(room, true);
+      markLastAgentBubbleDone(room);
       setRoomStatus(room, 'idle');
       __roomBubbles.delete(room);
       clearAgentReply(room);

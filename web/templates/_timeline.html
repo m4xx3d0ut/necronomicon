@@ -1,4 +1,5 @@
 {% for item in timeline %}
+  {% if item.render is not defined or item.render %}
   {% if item['kind']=='msg' %}
     {% set ctx = item['context'] %}
     {% set has_files = ctx and ctx.files %}
@@ -10,7 +11,7 @@
     {% elif room == 'dev' and display_role == 'assistant' %}
       {% set display_role = 'dev' %}
     {% endif %}
-    <div class="msg {% if item['role']=='you' %}from-user{% elif room=='dev' %}from-dev{% else %}from-pm{% endif %}">
+    <div class="msg {% if item['role']=='you' %}from-user{% elif room=='dev' %}from-dev{% else %}from-pm{% endif %}{% if item.get('done') %} msg-done{% endif %}">
       {% if display_text %}
         <div class="msg-text">{{ display_text | e }}</div>
       {% endif %}
@@ -24,7 +25,13 @@
           </div>
         </div>
       {% endif %}
-      <div class="timestamp">{{ display_role or room }} • {{ item['ts']|time_hm }}</div>
+      <div class="timestamp">
+        {% if item.get('done') %}
+          {{ display_role or room }} • done • {{ item['ts']|time_hm }}
+        {% else %}
+          {{ display_role or room }} • {{ item['ts']|time_hm }}
+        {% endif %}
+      </div>
     </div>
   {% elif item['kind']=='evt' %}
     {% if item['type'] == 'patch' %}
@@ -45,6 +52,7 @@
         <div class="timestamp">{{ room }} • {{ item['type'] }} • {{ item['ts']|time_hm }}</div>
       </div>
     {% endif %}
+  {% endif %}
   {% endif %}
 {% endfor %}
 <input id="mcount-{{ room }}" name="skip" value="{{ skip + timeline|length }}" hx-swap-oob="true" hidden />

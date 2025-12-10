@@ -1477,6 +1477,7 @@ def _merge_message_with_context(
 
 def _prepare_timeline(rows: Iterable[Any]) -> list[dict[str, Any]]:
     prepared: list[dict[str, Any]] = []
+    last_agent_idx: int | None = None
     for row in rows:
         if hasattr(row, "_mapping"):
             item = dict(row._mapping)
@@ -1506,6 +1507,14 @@ def _prepare_timeline(rows: Iterable[Any]) -> list[dict[str, Any]]:
             item["text"] = _format_timeline_event_text(
                 item.get("type"), item.get("text")
             )
+            if (item.get("type") or "").lower() == "done":
+                # Mark the most recent agent message as done and hide this event in UI
+                if last_agent_idx is not None and last_agent_idx < len(prepared):
+                    prepared[last_agent_idx]["done"] = True
+                item["render"] = False
+        if item.get("kind") == "msg":
+            if item.get("role") not in {"you", "user"}:
+                last_agent_idx = len(prepared)
         prepared.append(item)
     return prepared
 
