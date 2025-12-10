@@ -472,6 +472,44 @@ function markLastAgentBubbleDone(room) {
   ts.textContent = `${role} • done • ${time}`;
 }
 
+function finalizeAgentBubble(room) {
+  const entry = __roomAgentReplies.get(room);
+  const container = document.getElementById(`msgs-${room}`);
+  const kindClass = getRoomBubbleClass(room);
+  let bubble = entry && entry.el;
+  if (!bubble || !bubble.isConnected) {
+    const candidates = container
+      ? Array.from(container.querySelectorAll(`.msg.${kindClass}`)).filter(
+          (el) =>
+            !el.classList.contains('from-user') &&
+            !el.classList.contains('msg-log') &&
+            !el.classList.contains('msg-status') &&
+            !el.classList.contains('msg-error') &&
+            !el.classList.contains('msg-patch')
+        )
+      : [];
+    bubble = candidates.pop();
+  }
+  if (!bubble) return;
+  const reasoningEl = bubble.querySelector('.msg-reasoning');
+  if (reasoningEl && reasoningEl.textContent.trim()) {
+    if (reasoningEl.tagName.toLowerCase() === 'details') {
+      const summary = reasoningEl.querySelector('summary');
+      if (summary && !summary.textContent.trim()) summary.textContent = 'Thinking';
+    } else {
+      const details = document.createElement('details');
+      details.className = 'msg-reasoning msg-reasoning-details';
+      const summary = document.createElement('summary');
+      summary.textContent = 'Thinking';
+      const body = document.createElement('div');
+      body.className = 'msg-reasoning-body';
+      body.textContent = reasoningEl.textContent;
+      details.append(summary, body);
+      reasoningEl.replaceWith(details);
+    }
+  }
+}
+
 function clearAgentReply(room) {
   __roomAgentReplies.delete(room);
 }
@@ -904,6 +942,7 @@ function handleStreamPayload(room, payload) {
     case 'done':
       clearPendingCodexAuth(room, true);
       markLastAgentBubbleDone(room);
+      finalizeAgentBubble(room);
       setRoomStatus(room, 'idle');
       __roomBubbles.delete(room);
       clearAgentReply(room);
