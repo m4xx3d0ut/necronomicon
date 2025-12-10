@@ -4,6 +4,12 @@
     {% set has_files = ctx and ctx.files %}
     {% set files = ctx.files if has_files else [] %}
     {% set display_text = ctx.original if has_files and ctx.original is not none else item['text'] %}
+    {% set display_role = item['role'] %}
+    {% if room == 'pm' and display_role in ['assistant','pm-agent','pm', None] %}
+      {% set display_role = 'pm' %}
+    {% elif room == 'dev' and display_role == 'assistant' %}
+      {% set display_role = 'dev' %}
+    {% endif %}
     <div class="msg {% if item['role']=='you' %}from-user{% elif room=='dev' %}from-dev{% else %}from-pm{% endif %}">
       {% if display_text %}
         <div class="msg-text">{{ display_text | e }}</div>
@@ -18,7 +24,7 @@
           </div>
         </div>
       {% endif %}
-      <div class="timestamp">{{ item['role'] or room }} • {{ item['ts']|time_hm }}</div>
+      <div class="timestamp">{{ display_role or room }} • {{ item['ts']|time_hm }}</div>
     </div>
   {% elif item['kind']=='evt' %}
     {% if item['type'] == 'patch' %}

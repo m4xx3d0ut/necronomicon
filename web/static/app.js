@@ -351,6 +351,18 @@ function describePayloadText(payload) {
 
 function appendLogBubble(container, room, text, kind = 'log') {
   if (!container || !text) return;
+  // Avoid rendering duplicate consecutive log/status entries (common on initial connect)
+  const reply = __roomAgentReplies.get(room);
+  const last = reply && reply.el && reply.el.previousElementSibling
+    ? reply.el.previousElementSibling
+    : container.lastElementChild;
+  if (last) {
+    const sameKind = kind === 'status' ? last.classList.contains('msg-status') : last.classList.contains('msg-log');
+    const body = last.querySelector('.msg-text');
+    if (sameKind && body && body.textContent.trim() === text.trim()) {
+      return;
+    }
+  }
   const div = document.createElement('div');
   const extraClass = kind === 'status' ? 'msg-status' : 'msg-log';
   div.className = `msg ${getRoomBubbleClass(room)} ${extraClass}`.trim();
