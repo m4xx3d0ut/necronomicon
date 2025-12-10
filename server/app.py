@@ -3695,12 +3695,13 @@ async def _maybe_handle_local_codex_command(
     return False
 
 
-async def _enqueue_message(
+def _persist_message(
     room: str,
     message: str,
     role: str = "user",
     context: dict[str, Any] | None = None,
 ) -> None:
+    """Persist a message to transcript/history without triggering agent work."""
     rec = {
         "ts": datetime.now(UTC).isoformat(),
         "room": room,
@@ -3716,6 +3717,17 @@ async def _enqueue_message(
             context_json = None
     _append_transcript(room, rec)
     add_message(room, role, message, context=context_json)
+
+
+async def _enqueue_message(
+    room: str,
+    message: str,
+    role: str = "user",
+    context: dict[str, Any] | None = None,
+    already_persisted: bool = False,
+) -> None:
+    if not already_persisted:
+        _persist_message(room, message, role=role, context=context)
 
     # PM agent: optionally forward to another agent based on PM message
     # Accept human-sent roles: 'user' (API) and 'you' (UI path)
@@ -4991,7 +5003,18 @@ async def ui_send(request: Request) -> HTMLResponse:
     merged, context_meta = _merge_message_with_context(message, context_obj)
     if not merged:
         return HTMLResponse("", status_code=204)
-    await _enqueue_message(room, merged, role="you", context=context_meta)
+    # Persist immediately so the UI can render the bubble and clear the input
+    _persist_message(room, merged, role="you", context=context_meta)
+    # Kick off agent handling asynchronously to avoid blocking the HTMX response
+    asyncio.create_task(
+        _enqueue_message(
+            room,
+            merged,
+            role="you",
+            context=context_meta,
+            already_persisted=True,
+        )
+    )
     return TEMPLATES.TemplateResponse(
         request,
         "_message.html",
