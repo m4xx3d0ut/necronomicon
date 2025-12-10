@@ -10,7 +10,8 @@ services:
       - CODEX_ADAPTER_URL=http://codex-adapter:8787
     command: bash -lc "pip install -U pip && pip install -e . && uvicorn server.app:app --host 0.0.0.0 --port 8000"
     ports:
-      - "8000:8000"
+      # Bind to all interfaces so the app is reachable on the local LAN
+      - "0.0.0.0:8000:8000"
     depends_on:
       - codex-adapter
 
@@ -25,4 +26,5 @@ services:
       # - CODEX_API_KEY=...
     command: sh -lc "npm install && node src/index.js"
     ports:
-      - "8787:8787"
+      # Bind to all interfaces for LAN access to the adapter
+      - "0.0.0.0:8787:8787"

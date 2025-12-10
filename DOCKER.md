@@ -76,6 +76,7 @@ Docker Compose for dev/test
   - `docker compose -f infra/docker-compose.dev.yml --profile pgweb up --build` (omit
     profile if pgweb not needed).
   - `docker compose exec dev-backend alembic upgrade head` after first boot.
+  - Ports are bound to `0.0.0.0` for LAN access; reach the UI at `http://<host-ip>:8800`.
   - `docker compose logs -f dev-backend task-registry-mcp` to watch health.
   - Smoke: `docker compose exec dev-backend make smoke-tasks` and
     `docker compose exec codex-local python tools/smoke_codex_local.py --mode mcp-health`.

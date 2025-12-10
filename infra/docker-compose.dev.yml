@@ -40,7 +40,8 @@ services:
       - ../local_pm_workdirs:/workspace/local_pm_workdirs
       - ../var:/workspace/var
     ports:
-      - "8800:8800"
+      # Bind to all interfaces so the dev UI is reachable on the local LAN
+      - "0.0.0.0:8800:8800"
 
   codex-local:
     image: python:3.13-slim
@@ -79,7 +80,8 @@ services:
       # Mount Codex home writable so sessions/rollouts can be recorded
       - ${CODEX_HOME_HOST:-/home/m4xx3d0ut/.codex}:/workspace/.codex
     ports:
-      - "8790:8790"
+      # Bind to all interfaces for LAN access to the local adapter
+      - "0.0.0.0:8790:8790"
 
   task-registry-mcp:
     image: python:3.13-slim
@@ -112,7 +114,8 @@ services:
     environment:
       DATABASE_URL: ${APP_DATABASE_URL:-postgresql://coredev:coredev@postgres:5432/app}
     ports:
-      - "8081:8081"
+      # Bind pgweb publicly only in dev profile
+      - "0.0.0.0:8081:8081"
 
 volumes:
   pgdata:

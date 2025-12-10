@@ -209,8 +209,8 @@
               <div class="timestamp">{{ room }} • patch • {{ item['ts']|time_hm }}</div>
             </div>
           {% elif item['type'] in ['error','log','done','status'] %}
-            <div class="msg {{ 'from-dev' if pane_kind == 'dev' else 'from-pm' }}">
-              {{ item['text'] }}
+            <div class="msg {{ 'from-dev' if pane_kind == 'dev' else 'from-pm' }} msg-{{ item['type'] }}">
+              <div class="msg-text">{{ item['text'] }}</div>
               <div class="timestamp">{{ room }} • {{ item['type'] }} • {{ item['ts']|time_hm }}</div>
             </div>
           {% endif %}

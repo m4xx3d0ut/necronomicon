@@ -1,6 +1,6 @@
 {% for m in messages %}
   <div class="msg {% if m['role']=='you' %}from-user{% elif room=='dev' %}from-dev{% else %}from-pm{% endif %}">
-    {{ m['message'] }}
+    <div class="msg-text">{{ m['message'] }}</div>
     <div class="timestamp">{{ m['role'] }} • earlier</div>
   </div>
 {% endfor %}
