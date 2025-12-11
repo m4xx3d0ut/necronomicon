@@ -296,7 +296,9 @@ def get_agent_by_label(label: str) -> Optional[Row]:
             )
             .limit(1)
         ).fetchone()
-        return row
+        if row is None:
+            return None
+        return row._mapping if hasattr(row, "_mapping") else row
 
 
 def ensure_dev_agents_for_paths(paths: list[str | Path]) -> int:

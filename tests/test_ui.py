@@ -44,8 +44,23 @@ async def test_pm_pane_renders_run_spec_for_each_pm_room():
     ) as ac:
         r = await ac.get(f"/ui/pane/{room}")
     assert r.status_code == 200
-    assert "<summary>Run Spec</summary>" in r.text
     assert f'id="tasks-{room}"' in r.text
+    assert "<summary>Run Spec</summary>" not in r.text
+
+
+@pytest.mark.anyio("asyncio")
+async def test_pm_tasks_fragment_includes_run_spec_controls():
+    from server import db as dbmod
+
+    room = dbmod.add_agent(kind="pm")
+    transport = httpx.ASGITransport(app=app)
+    async with httpx.AsyncClient(
+        transport=transport, base_url="http://testserver"
+    ) as ac:
+        r = await ac.get(f"/ui/tasks/{room}")
+    assert r.status_code == 200
+    assert "data-run-spec-form" in r.text
+    assert "<strong>Run Spec</strong>" in r.text
 
 
 @pytest.mark.anyio("asyncio")

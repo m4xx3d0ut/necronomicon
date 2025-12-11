@@ -12,41 +12,44 @@
       </form>
     </div>
     {% if room.startswith('pm') %}
-    <div class="msg" style="margin:10px; display:flex; flex-direction:column; gap:8px;">
-      <div style="display:flex; justify-content:space-between; align-items:center; gap:8px;">
-        <strong>Run Spec</strong>
-        <span class="timestamp">Upload a Markdown spec to queue tasks.</span>
+    <details class="collapsible" id="run-spec-{{ room }}">
+      <summary>Run Spec</summary>
+      <div class="msg" style="margin:10px; display:flex; flex-direction:column; gap:8px;">
+        <div style="display:flex; justify-content:space-between; align-items:center; gap:8px;">
+          <strong>Run Spec</strong>
+          <span class="timestamp">Upload a Markdown spec to queue tasks.</span>
+        </div>
+        <form
+          data-run-spec-form
+          data-room="{{ room }}"
+          hx-post="/ui/upload/{{ room }}"
+          hx-target="#tasks-{{ room }}-inner"
+          hx-swap="innerHTML"
+          enctype="multipart/form-data"
+          style="display:flex; gap:8px; flex-wrap:wrap; align-items:center;"
+        >
+          <input type="hidden" name="path" value="" data-run-spec-path />
+          <label class="icon-btn" style="margin:0; white-space:nowrap;">
+            Choose file
+            <input
+              type="file"
+              name="file"
+              accept=".md,text/markdown"
+              style="display:none;"
+              data-run-spec-file
+              hx-post="/ui/upload/{{ room }}?preview=1"
+              hx-trigger="change"
+              hx-target="#tasks-{{ room }}-inner"
+              hx-include="[data-run-spec-form][data-room='{{ room }}']"
+              hx-encoding="multipart/form-data"
+              hx-swap="innerHTML"
+            />
+          </label>
+          <span class="run-spec-selection" data-run-spec-label style="font-size:12px; color:var(--color-muted); flex:1; min-width:200px;">No file selected</span>
+          <button class="btn" type="button" data-run-spec-start style="margin-left:auto;">Run Spec</button>
+        </form>
       </div>
-      <form
-        data-run-spec-form
-        data-room="{{ room }}"
-        hx-post="/ui/upload/{{ room }}"
-        hx-target="#tasks-{{ room }}-inner"
-        hx-swap="innerHTML"
-        enctype="multipart/form-data"
-        style="display:flex; gap:8px; flex-wrap:wrap; align-items:center;"
-      >
-        <input type="hidden" name="path" value="" data-run-spec-path />
-        <label class="icon-btn" style="margin:0; white-space:nowrap;">
-          Choose file
-          <input
-            type="file"
-            name="file"
-            accept=".md,text/markdown"
-            style="display:none;"
-            data-run-spec-file
-            hx-post="/ui/upload/{{ room }}?preview=1"
-            hx-trigger="change"
-            hx-target="#tasks-{{ room }}-inner"
-            hx-include="[data-run-spec-form][data-room='{{ room }}']"
-            hx-encoding="multipart/form-data"
-            hx-swap="innerHTML"
-          />
-        </label>
-        <span class="run-spec-selection" data-run-spec-label style="font-size:12px; color:var(--color-muted); flex:1; min-width:200px;">No file selected</span>
-        <button class="btn" type="button" data-run-spec-start style="margin-left:auto;">Run Spec</button>
-      </form>
-    </div>
+    </details>
     {% endif %}
   <div style="padding:10px;">
     <div style="font-size:12px; color:var(--color-muted); margin-bottom:6px;">Progress {{ done }}/{{ total }}</div>
@@ -54,77 +57,80 @@
       <div style="height:100%; background: var(--color-primary); width: {{ (100*done/total)|int if total>0 else 0 }}%;"></div>
     </div>
   </div>
-  <div class="messages" style="height:auto; max-height:60vh; overflow-y:auto; scrollbar-width:none;">
-    <style>
-      .messages::-webkit-scrollbar { width: 0; height: 0; }
-    </style>
-    <form hx-get="/ui/tasks/{{ room }}" hx-target="#tasks-{{ room }}-inner" hx-swap="innerHTML" style="display:flex; gap:8px; align-items:center;">
-      <label style="font-size:12px; color:var(--color-muted);">Filter</label>
-      <select name="filter" class="icon-btn" onchange="this.form.requestSubmit()">
-        <option value="all">All</option>
-        <option value="pending">Pending</option>
-        <option value="failed">Failed</option>
-      </select>
-    </form>
-    {% if tasks|length == 0 %}
-      <div class="msg">No tasks. Upload a Markdown spec to start.</div>
-    {% else %}
-      {% for t in tasks %}
-        <div class="msg {% if t['status']=='failed' %}task-failed{% endif %}" style="display:flex; flex-direction:column; gap:6px;">
-          <div><strong>[{{ t['seq'] }}]</strong> {{ t['title'] }}
-            {% if t['agent_label'] %}<span class="chip" style="margin-left:6px;">{{ t['agent_label'] }}</span>{% endif %}
-            {% if t['target_room'] and t['target_room']!='dev' %}<span class="chip" style="margin-left:6px; background:var(--color-fg-soft); color:var(--color-bg);">to {{ t['target_room'] }}</span>{% endif %}
-            {% if t['status']=='in_progress' %}
-            <span class="chip" style="margin-left:6px;"><span class="dot"></span> running…</span>
+  <details class="collapsible" id="tasks-body-{{ room }}">
+    <summary>View tasks</summary>
+    <div class="messages" style="height:auto; max-height:60vh; overflow-y:auto; scrollbar-width:none;">
+      <style>
+        .messages::-webkit-scrollbar { width: 0; height: 0; }
+      </style>
+      <form hx-get="/ui/tasks/{{ room }}" hx-target="#tasks-{{ room }}-inner" hx-swap="innerHTML" style="display:flex; gap:8px; align-items:center;">
+        <label style="font-size:12px; color:var(--color-muted);">Filter</label>
+        <select name="filter" class="icon-btn" onchange="this.form.requestSubmit()">
+          <option value="all">All</option>
+          <option value="pending">Pending</option>
+          <option value="failed">Failed</option>
+        </select>
+      </form>
+      {% if tasks|length == 0 %}
+        <div class="msg">No tasks. Upload a Markdown spec to start.</div>
+      {% else %}
+        {% for t in tasks %}
+          <div class="msg {% if t['status']=='failed' %}task-failed{% endif %}" style="display:flex; flex-direction:column; gap:6px;">
+            <div><strong>[{{ t['seq'] }}]</strong> {{ t['title'] }}
+              {% if t['agent_label'] %}<span class="chip" style="margin-left:6px;">{{ t['agent_label'] }}</span>{% endif %}
+              {% if t['target_room'] and t['target_room']!='dev' %}<span class="chip" style="margin-left:6px; background:var(--color-fg-soft); color:var(--color-bg);">to {{ t['target_room'] }}</span>{% endif %}
+              {% if t['status']=='in_progress' %}
+              <span class="chip" style="margin-left:6px;"><span class="dot"></span> running…</span>
+              {% endif %}
+            </div>
+            <div class="timestamp">{{ t['status'] }}{% if t['retry_count'] %} • retry {{ t['retry_count'] }}{% endif %}{% if t['last_error'] %} • {{ t['last_error'] }}{% endif %}</div>
+            {% if t['target_path'] %}
+            <div class="timestamp">target: {{ t['target_path'] }}</div>
             {% endif %}
+            {% if t['last_output'] %}
+            <details class="tool">
+              <summary>View last output</summary>
+              <pre class="diff" style="white-space:pre-wrap;">{{ t['last_output'] }}</pre>
+            </details>
+            {% endif %}
+            <div style="display:flex; gap:6px;">
+              {% if t['status'] in ['todo','retry'] %}
+              <form hx-post="/ui/task/dispatch_one/{{ room }}" hx-target="#tasks-{{ room }}-inner" hx-swap="innerHTML">
+                <input type="hidden" name="task_id" value="{{ t['id'] }}" />
+                <button class="icon-btn" type="submit">Dispatch</button>
+              </form>
+              {% endif %}
+              <form hx-post="/ui/task/status" hx-swap="none" hx-on:htmx:afterRequest="showToast('Marked done')">
+                <input type="hidden" name="task_id" value="{{ t['id'] }}" />
+                <input type="hidden" name="action" value="done" />
+                <button class="icon-btn" type="submit">Mark Done</button>
+              </form>
+              <form hx-post="/ui/task/status" hx-swap="none" hx-on:htmx:afterRequest="showToast('Set to retry')">
+                <input type="hidden" name="task_id" value="{{ t['id'] }}" />
+                <input type="hidden" name="action" value="retry" />
+                <button class="icon-btn" type="submit">Retry</button>
+              </form>
+              <form hx-post="/ui/task/status" hx-swap="none" hx-on:htmx:afterRequest="showToast('Marked failed')" onsubmit="return confirm('Mark this task as failed?')">
+                <input type="hidden" name="task_id" value="{{ t['id'] }}" />
+                <input type="hidden" name="action" value="failed" />
+                <button class="icon-btn" type="submit">Mark Failed</button>
+              </form>
+              {% if t['status'] in ['failed','done'] %}
+              <form hx-post="/ui/task/status" hx-swap="none" hx-on:htmx:afterRequest="showToast('Reopened')">
+                <input type="hidden" name="task_id" value="{{ t['id'] }}" />
+                <input type="hidden" name="action" value="todo" />
+                <button class="icon-btn" type="submit">Reopen</button>
+              </form>
+              {% endif %}
+            </div>
           </div>
-          <div class="timestamp">{{ t['status'] }}{% if t['retry_count'] %} • retry {{ t['retry_count'] }}{% endif %}{% if t['last_error'] %} • {{ t['last_error'] }}{% endif %}</div>
-          {% if t['target_path'] %}
-          <div class="timestamp">target: {{ t['target_path'] }}</div>
-          {% endif %}
-          {% if t['last_output'] %}
-          <details class="tool">
-            <summary>View last output</summary>
-            <pre class="diff" style="white-space:pre-wrap;">{{ t['last_output'] }}</pre>
-          </details>
-          {% endif %}
-          <div style="display:flex; gap:6px;">
-            {% if t['status'] in ['todo','retry'] %}
-            <form hx-post="/ui/task/dispatch_one/{{ room }}" hx-target="#tasks-{{ room }}-inner" hx-swap="innerHTML">
-              <input type="hidden" name="task_id" value="{{ t['id'] }}" />
-              <button class="icon-btn" type="submit">Dispatch</button>
-            </form>
-            {% endif %}
-            <form hx-post="/ui/task/status" hx-swap="none" hx-on:htmx:afterRequest="showToast('Marked done')">
-              <input type="hidden" name="task_id" value="{{ t['id'] }}" />
-              <input type="hidden" name="action" value="done" />
-              <button class="icon-btn" type="submit">Mark Done</button>
-            </form>
-            <form hx-post="/ui/task/status" hx-swap="none" hx-on:htmx:afterRequest="showToast('Set to retry')">
-              <input type="hidden" name="task_id" value="{{ t['id'] }}" />
-              <input type="hidden" name="action" value="retry" />
-              <button class="icon-btn" type="submit">Retry</button>
-            </form>
-            <form hx-post="/ui/task/status" hx-swap="none" hx-on:htmx:afterRequest="showToast('Marked failed')" onsubmit="return confirm('Mark this task as failed?')">
-              <input type="hidden" name="task_id" value="{{ t['id'] }}" />
-              <input type="hidden" name="action" value="failed" />
-              <button class="icon-btn" type="submit">Mark Failed</button>
-            </form>
-            {% if t['status'] in ['failed','done'] %}
-            <form hx-post="/ui/task/status" hx-swap="none" hx-on:htmx:afterRequest="showToast('Reopened')">
-              <input type="hidden" name="task_id" value="{{ t['id'] }}" />
-              <input type="hidden" name="action" value="todo" />
-              <button class="icon-btn" type="submit">Reopen</button>
-            </form>
-            {% endif %}
-          </div>
-        </div>
-      {% endfor %}
-      {% endif %}
-  </div>
-  <div style="padding:10px; display:flex; gap:8px; align-items:center;">
-    <a class="icon-btn" href="/ui/tasks/{{ room }}/export?filter=all">Export CSV (All)</a>
-    <a class="icon-btn" href="/ui/tasks/{{ room }}/export?filter=pending">Export CSV (Pending)</a>
-    <a class="icon-btn" href="/ui/tasks/{{ room }}/export?filter=failed">Export CSV (Failed)</a>
-  </div>
+        {% endfor %}
+        {% endif %}
+    </div>
+    <div style="padding:10px; display:flex; gap:8px; align-items:center;">
+      <a class="icon-btn" href="/ui/tasks/{{ room }}/export?filter=all">Export CSV (All)</a>
+      <a class="icon-btn" href="/ui/tasks/{{ room }}/export?filter=pending">Export CSV (Pending)</a>
+      <a class="icon-btn" href="/ui/tasks/{{ room }}/export?filter=failed">Export CSV (Failed)</a>
+    </div>
+  </details>
 </div>

@@ -584,6 +584,16 @@ class TaskRegistry:
                 raise TaskRegistryError(f"Unknown task '{task_id}'")
             data = row._mapping if hasattr(row, "_mapping") else row
             new_state = TaskState.normalize(status)
+            # Prevent non-PM actors from reopening tasks that are already DONE.
+            if (
+                data["state"] == TaskState.DONE
+                and new_state != TaskState.DONE
+                and actor_kind.lower() != "pm"
+            ):
+                raise TaskRegistryError(
+                    "Cannot transition a completed task back to in_progress/blocked "
+                    "unless the PM explicitly reopens it."
+                )
             self._validate_transition(data["state"], new_state)
             seq = self._next_seq(cx, task_id)
             ts = _utcnow()

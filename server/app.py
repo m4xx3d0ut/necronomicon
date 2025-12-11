@@ -133,6 +133,13 @@ _LAST_STALE_HEARTBEAT_CHECK: float = 0.0
 RFR_RETRY_MIN = float(os.getenv("RFR_RETRY_MIN", "5"))
 RFR_WATCH_INTERVAL_SEC = float(os.getenv("RFR_WATCH_INTERVAL_SEC", "60"))
 _RFR_REVIEW_CACHE: dict[str, str] = {}
+MIN_INSTRUCTION_CHARS = int(os.getenv("MIN_INSTRUCTION_CHARS", "40"))
+_INSTRUCTION_GAP_PATTERNS = (
+    "no concrete task requirements",
+    "missing requirements",
+    "need clarification before proceeding",
+    "no requirements provided",
+)
 
 
 def _strip_or_none(value: Any) -> str | None:
@@ -152,6 +159,30 @@ def _int_or_none(value: Any) -> int | None:
         return int(text)
     except (ValueError, TypeError):
         return None
+
+
+def _instructions_are_concrete(text: str) -> bool:
+    """Heuristic: minimum length plus some structure keywords."""
+
+    normalized = (text or "").strip()
+    if len(normalized) < MIN_INSTRUCTION_CHARS:
+        return False
+    lower = normalized.lower()
+    has_structure = any(token in normalized for token in ("-", "*", "\n", ":"))
+    has_acceptance = "accept" in lower or "deliverable" in lower or "goal" in lower
+    return has_structure or has_acceptance
+
+
+def _instructions_template_hint() -> str:
+    return (
+        "Include Goal, Deliverable, Acceptance, Evidence, and explicit commands. "
+        "Example:\n"
+        "Goal: implement X\n"
+        "Deliverable: updated file(s)\n"
+        "Steps: 1) ... 2) ...\n"
+        "Acceptance: tests pass, checklist\n"
+        "Evidence: paths/logs to copy"
+    )
 
 
 def _parse_iso_ts(value: str | None) -> datetime | None:
@@ -229,6 +260,148 @@ def _active_task_ids_for_dev(dev_room: str) -> list[str]:
         return []
 
 
+async def _flag_missing_requirements(
+    task_id: str,
+    *,
+    summary: str,
+    details: str | None,
+    record,
+) -> None:
+    """
+    Mark a task as needing clearer requirements and nudge PM+DEV with a template.
+    """
+
+    try:
+        reg = get_task_registry()
+        reg.create_or_update_task(
+            task_id,
+            metadata={**(record.metadata or {}), "needs_instructions": True},
+        )
+    except Exception:
+        pass
+
+    hint = _instructions_template_hint()
+    pm_msg = (
+        f"{task_id} blocked: DEV reports missing requirements. "
+        "Please resend via pm_assign_task with concrete Goal/Deliverable/Acceptance. "
+        f"DEV summary: {summary}"
+    )
+    if details:
+        pm_msg += f" | details: {details}"
+    try:
+        await _notify_room("pm", pm_msg)
+    except Exception:
+        pass
+    try:
+        await _notify_room(
+            record.assignee_room or "dev",
+            (
+                f"{task_id} flagged as missing requirements. "
+                "PM has been asked to resend clearer instructions. "
+                f"Template:\n{hint}"
+            ),
+        )
+    except Exception:
+        pass
+
+
+async def _ensure_git_safe_directory(repo_path: Path) -> None:
+    """
+    Add both the literal path and its resolved target to git.safe.directory so
+    git status can run even when the workspace is symlinked or mounted.
+    """
+
+    candidates: set[str] = set()
+    try:
+        candidates.add(str(repo_path))
+        candidates.add(str(repo_path.resolve()))
+    except Exception:
+        candidates.add(str(repo_path))
+
+    for candidate in candidates:
+        if not candidate:
+            continue
+
+        def _git_check() -> subprocess.CompletedProcess[str]:
+            return subprocess.run(
+                ["git", "config", "--global", "--get", "safe.directory", candidate],
+                check=False,
+                capture_output=True,
+                text=True,
+            )
+
+        def _git_add() -> subprocess.CompletedProcess[str]:
+            return subprocess.run(
+                ["git", "config", "--global", "--add", "safe.directory", candidate],
+                check=False,
+                capture_output=True,
+                text=True,
+            )
+
+        try:
+            checked = await run_in_threadpool(_git_check)
+            if checked.returncode == 0:
+                continue
+            await run_in_threadpool(_git_add)
+        except FileNotFoundError:
+            # git not installed; nothing we can do.
+            return
+        except Exception:
+            # best-effort; continue with other candidates
+            continue
+
+
+async def _infer_workspace_paths_from_git(repo_path: Path) -> list[str]:
+    """
+    Best-effort inference of changed paths when DEV forgot to include
+    workspace_path evidence. Returns a list of relative paths.
+    """
+
+    try:
+        await _ensure_git_safe_directory(repo_path)
+    except Exception:
+        # keep going; git may still succeed
+        pass
+
+    def _git_status() -> subprocess.CompletedProcess[str]:
+        return subprocess.run(
+            ["git", "-C", str(repo_path), "status", "--porcelain"],
+            check=False,
+            capture_output=True,
+            text=True,
+        )
+
+    try:
+        result = await run_in_threadpool(_git_status)
+    except FileNotFoundError:
+        return []
+    except Exception:
+        return []
+
+    if result.returncode != 0 or not result.stdout:
+        return []
+
+    paths: list[str] = []
+    for line in result.stdout.splitlines():
+        if not line or len(line) < 4:
+            continue
+        entry = line[3:].strip()
+        if " -> " in entry:
+            entry = entry.split(" -> ", 1)[-1].strip()
+        if entry:
+            paths.append(entry)
+
+    # Deduplicate while preserving order.
+    seen: set[str] = set()
+    unique_paths = []
+    for p in paths:
+        if p not in seen:
+            unique_paths.append(p)
+            seen.add(p)
+
+    return unique_paths
+
+
 async def _notify_room(room_name: str, text: str) -> None:
     """Send a lightweight event to a room; failures are ignored."""
     try:
@@ -268,9 +441,31 @@ async def _auto_pm_confirm(task_id: str, decision: str, notes: str | None) -> No
                     int(raw_num),
                     "done" if decision == "accepted" else "in_progress",
                 )
+                # Clear active flags so the PM loop will advance.
+                try:
+                    from .db import set_setting as _set_setting
+
+                    _set_setting("pm", "pm_active_task", "")
+                    _set_setting("pm", "pm_active", "0")
+                except Exception:
+                    pass
         # If a follow-up was accepted, prompt PM to retest the parent integration task.
         if decision == "accepted":
             await _maybe_retest_parent_after_followup(record)
+            # Immediately dispatch the next pending task (fallback if PM loop
+            # isn’t already active). Best-effort; failures are ignored.
+            try:
+                await pm_next_and_dispatch(
+                    _enqueue_message, "pm", on_dispatch=_on_task_dispatch
+                )
+            except Exception:
+                # Set a flag so the PM loop can pick this up on the next tick.
+                try:
+                    from .db import set_setting as _set_setting
+
+                    _set_setting("pm", "pm_dispatch_pending", "1")
+                except Exception:
+                    pass
         await _log_pm(
             f"PM confirm {decision} for {task_id}" + (f": {notes}" if notes else "")
         )
@@ -425,6 +620,33 @@ async def _auto_pm_review(task_payload: dict[str, Any]) -> None:
                 if content:
                     paths.append(content)
 
+    # Resolve the DEV workspace path before any git-status inference so the
+    # fallback can actually run. Previously this was done later, which left
+    # dev_path undefined during the inference check.
+    try:
+        dev_agent = get_agent(dev_room)  # type: ignore[attr-defined]
+        dev_path = (
+            _canonical_repo_path(Path(dev_agent["path"]).resolve())
+            if dev_agent
+            else None
+        )
+    except Exception:
+        dev_path = None
+
+    # Fallback: infer changed files via git status if evidence is missing.
+    if not paths and dev_path:
+        inferred = await _infer_workspace_paths_from_git(dev_path)
+        if inferred:
+            paths = inferred
+            await _notify_room(
+                "pm",
+                (
+                    f"Auto-review: no workspace_path evidence supplied for {task_id}; "
+                    f"inferred from git status: {', '.join(paths[:5])}"
+                    f"{'…' if len(paths) > 5 else ''}"
+                ),
+            )
+
     if not paths:
         await _notify_room(
             "pm",
@@ -435,16 +657,6 @@ async def _auto_pm_review(task_payload: dict[str, Any]) -> None:
     dest_root = Path(pm_ws) / "review" / task_id
     copied_ok = False
     errors: list[str] = []
-
-    try:
-        dev_agent = get_agent(dev_room)  # type: ignore[attr-defined]
-        dev_path = (
-            _canonical_repo_path(Path(dev_agent["path"]).resolve())
-            if dev_agent
-            else None
-        )
-    except Exception:
-        dev_path = None
 
     for rel in paths:
         if not dev_path:
@@ -1599,12 +1811,36 @@ async def api_task_registry_assign(request: Request) -> JSONResponse:
         return JSONResponse({"error": "dev_agent_id required"}, status_code=422)
     if not instructions:
         return JSONResponse({"error": "instructions required"}, status_code=422)
+    if not _instructions_are_concrete(instructions):
+        return JSONResponse(
+            {
+                "error": (
+                    f"instructions too short or vague "
+                    f"(min {MIN_INSTRUCTION_CHARS} chars with structure). "
+                    f"{_instructions_template_hint()}"
+                )
+            },
+            status_code=422,
+        )
     if not summary:
         first_line = instructions.splitlines()[0] if instructions else ""
         summary = first_line[:160] if first_line else instructions[:160]
     metadata = payload.get("metadata")
     if metadata is not None and not isinstance(metadata, dict):
         return JSONResponse({"error": "metadata must be an object"}, status_code=422)
+    if metadata is None:
+        metadata = {}
+    workspace_path = _strip_or_none(metadata.get("workspace_path"))
+    if not workspace_path:
+        return JSONResponse(
+            {
+                "error": (
+                    "metadata.workspace_path required for evidence copy/review "
+                    "(e.g., review/task:3)."
+                )
+            },
+            status_code=422,
+        )
     try:
         from .db import get_agent as _get_agent
 
@@ -1812,6 +2048,15 @@ async def api_task_registry_dev_update(request: Request) -> JSONResponse:
                 pass
             return JSONResponse({"error": err_text, "stop": True}, status_code=404)
         return JSONResponse({"error": err_text}, status_code=400)
+    if status.lower() == TaskState.BLOCKED:
+        lower_summary = summary.lower()
+        if any(pat in lower_summary for pat in _INSTRUCTION_GAP_PATTERNS):
+            try:
+                await _flag_missing_requirements(
+                    task_id, summary=summary, details=details, record=record
+                )
+            except Exception:
+                pass
     history = registry.list_updates(task_id, limit=5)
     task_payload = _serialize_task_payload(record, history=history)
     await _publish_task_registry_event("updated", task_payload)

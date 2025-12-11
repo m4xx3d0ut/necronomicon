@@ -26,11 +26,15 @@ services:
       TASK_REGISTRY_DATABASE_URL: postgresql+psycopg://coredev:coredev@postgres:5432/app
       CODEX_ADAPTER_URL: http://codex-local:8790
       CODEX_LOCAL_URL: http://codex-local:8790
+      CODEX_BIN: ${CODEX_BIN:-/usr/local/bin/codex}
+      CODEX_VENDOR_DIR: ${CODEX_VENDOR_DIR:-/usr/local/vendor}
+      LOG_EVENTS: ${LOG_EVENTS:-1}
+      EVENTS_DIR: ${EVENTS_DIR:-/workspace/var/logs}
       DEBUG: ${DEBUG:-1}
       PYTHONUNBUFFERED: ${PYTHONUNBUFFERED:-1}
     command: >
       bash -lc "apt-get update &&
-      apt-get install -y git make &&
+      apt-get install -y git make nodejs &&
       pip install -U pip &&
       pip install -e . &&
       uvicorn server.app:app --host 0.0.0.0 --port 8800 --log-level debug --access-log"
@@ -39,6 +43,11 @@ services:
       - /home/m4xx3d0ut/git:/home/m4xx3d0ut/git
       - ../local_pm_workdirs:/workspace/local_pm_workdirs
       - ../var:/workspace/var
+      # Provide Codex CLI + vendor bits to the backend for MCP health probes
+      - ${CODEX_BIN_HOST:?set CODEX_BIN_HOST to host codex binary}:/usr/local/bin/codex:ro
+      - ${CODEX_PACKAGE_HOST:?set CODEX_PACKAGE_HOST to host codex package}:/usr/local/lib/node_modules/@openai/codex:ro
+      - ${CODEX_VENDOR_HOST:?set CODEX_VENDOR_HOST to host codex vendor}/x86_64-unknown-linux-musl:/usr/local/vendor/x86_64-unknown-linux-musl:ro
+      - ${CODEX_HOME_HOST:-/home/m4xx3d0ut/.codex}:/workspace/.codex
     ports:
       # Bind to all interfaces so the dev UI is reachable on the local LAN
       - "0.0.0.0:8800:8800"

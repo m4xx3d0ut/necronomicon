@@ -110,9 +110,14 @@ def test_task_registry_api_flow(tmp_path):
             json={
                 "task_id": task_id,
                 "dev_agent_id": dev_room,
-                "instructions": "touch foo",
+                "instructions": (
+                    "Goal: create placeholder file.\n"
+                    "Steps: touch foo && echo hello > foo\n"
+                    "Acceptance: foo exists with content."
+                ),
                 "summary": "Create foo",
                 "title": "Foo",
+                "metadata": {"workspace_path": "review/demo"},
             },
         )
         assert resp.status_code == 200, resp.text
@@ -190,6 +195,70 @@ def test_task_registry_api_flow(tmp_path):
         listed = resp.json()["tasks"]
         assert any(t["task_id"] == task_id for t in listed)
     assert any(t["task_id"] == task_id for t in payload)
+
+
+def test_pm_assign_rejects_vague_instructions(tmp_path):
+    repo = tmp_path / "repo-short"
+    repo.mkdir()
+    dev_room = dbmod.add_agent(kind="dev", label="Short", path=str(repo))
+    from server.app import app
+
+    task_id = f"task:{uuid.uuid4().hex[:6]}"
+    with TestClient(app) as client:
+        resp = client.post(
+            "/api/task_registry/pm.assign_task",
+            json={
+                "task_id": task_id,
+                "dev_agent_id": dev_room,
+                "instructions": "do it",
+                "summary": "too short",
+                "metadata": {"workspace_path": "review/short"},
+            },
+        )
+        assert resp.status_code == 422
+        assert "instructions too short" in resp.json()["error"]
+
+
+def test_blocked_missing_requirements_sets_metadata(tmp_path):
+    repo = tmp_path / "repo-missing"
+    repo.mkdir()
+    dev_room = dbmod.add_agent(kind="dev", label="Needs", path=str(repo))
+    from server.app import app
+
+    task_id = f"task:{uuid.uuid4().hex[:6]}"
+    with TestClient(app) as client:
+        resp = client.post(
+            "/api/task_registry/pm.assign_task",
+            json={
+                "task_id": task_id,
+                "dev_agent_id": dev_room,
+                "instructions": (
+                    "Goal: investigate\n"
+                    "Steps: read logs\n"
+                    "Acceptance: summarize findings."
+                ),
+                "summary": "Investigate logs",
+                "metadata": {"workspace_path": "review/missing"},
+            },
+        )
+        assert resp.status_code == 200
+
+        resp = client.post(
+            "/api/task_registry/dev.task_update",
+            json={
+                "task_id": task_id,
+                "status": "blocked",
+                "summary": (
+                    "No concrete task requirements were provided in the repo or "
+                    "task registry, so I need clarification before proceeding."
+                ),
+                "actor_room": dev_room,
+            },
+        )
+        assert resp.status_code == 200
+
+    record = tr.get_task_registry()._record_for(task_id)  # type: ignore[attr-defined]
+    assert record.metadata.get("needs_instructions") is True
 
 
 def test_ui_task_status_confirms_registry(tmp_path):
