@@ -5,6 +5,9 @@ A minimal, streaming chat UI with two panes (PM and Dev), a file browser, and a 
 Quickstart
 - Local (simulation mode):
   - make setup
+  - Ensure approvals/network/sandbox defaults allow installs: export
+    `CODEX_APPROVAL_POLICY=on-request`, `CODEX_SANDBOX_MODE=danger-full-access`,
+    and `CODEX_NETWORK_ACCESS=1` (these are already set in `.env`; avoid `never`).
   - In separate shells: `make dev-backend`, `python tools/codex_local_adapter.py`,
     and `make mcp-task-registry-supervise` (keeps MCP up for PM/DEV tools).
   - Open http://localhost:8800
