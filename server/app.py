@@ -2734,26 +2734,43 @@ async def _spawn_followup_dev_task(
         return
 
     next_itr = current_itr + 1
-    dev_room = (
-        record.assignee_room
-        or meta.get("assignee_room")
-        or meta.get("target_room")
-        or "dev"
+    # Prefer an explicit DEV target if present; fall back to default "dev" when
+    # the parent was an integration task assigned to PM (assignee_room == "pm").
+    dev_room_candidates: Sequence[str | None] = (
+        meta.get("target_room"),
+        meta.get("assignee_room"),
+        record.assignee_room,
+    )
+    dev_room = next(
+        (room for room in dev_room_candidates if room and room.strip().lower() != "pm"),
+        "dev",
     )
     agent_label = record.assignee_label or meta.get("assignee_label") or "DEV"
     title = f"Fix integration findings for {parent_task_id} (iter {next_itr}/{limit})"
     detail_parts = [
-        "Resolve PM integration findings.",
-        f"Parent task: {parent_task_id}",
+        f"Goal: resolve PM integration findings for {parent_task_id}.",
+        f"Assignee: {dev_room}",
     ]
     if reason:
-        detail_parts.append(f"Latest PM notes: {reason}")
-    detail = " ".join(detail_parts)
+        detail_parts.append(f"PM notes: {reason}")
+    detail_parts.extend(
+        [
+            "Steps:",
+            "1) Reproduce the reported integration issue(s).",
+            "2) Apply fixes and rerun relevant checks "
+            "(pytest tests/test_task_registry_mcp.py if available).",
+            "3) Update the task via dev_task_update with status ready_for_review, "
+            "a concise summary, and evidence (workspace_path).",
+            "Acceptance: tests pass and PM confirms the fix.",
+        ]
+    )
+    detail = "\n".join(detail_parts)
     parent_meta = record.metadata or {}
     followup_meta = {
         "pm_test_parent": parent_task_id,
         "parent_task": parent_task_id,
         "pm_test_itr": next_itr,
+        "assignee_room": dev_room,
     }
     for key in ("workspace_path", "checks"):
         if key in parent_meta:
@@ -6319,9 +6336,11 @@ async def ui_agents_list(request: Request) -> HTMLResponse:
             "kind": row["kind"],
             "label": row["label"],
             "path": row["path"],
-            "archived": (str(row["archived"]).strip() == "1")
-            if "archived" in row.keys()
-            else False,
+            "archived": (
+                (str(row["archived"]).strip() == "1")
+                if "archived" in row.keys()
+                else False
+            ),
         }
         for row in rows
     ]
