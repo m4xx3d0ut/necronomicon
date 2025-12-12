@@ -32,9 +32,12 @@ from datetime import datetime, timezone
 from pathlib import Path
 from typing import AsyncIterator, Dict, List, Optional
 
+from env_loader import load_dotenv
 from fastapi import FastAPI, HTTPException
 from fastapi.responses import StreamingResponse
 from pydantic import BaseModel
+
+load_dotenv()
 
 
 class StreamRequest(BaseModel):
@@ -711,6 +714,17 @@ async def health():
 @app.get("/codex/version")
 async def codex_version():
     return {"version": "codex-local"}
+
+
+@app.get("/codex/info")
+async def codex_info():
+    """Mirror the minimal shape expected by backend health checks."""
+
+    return {
+        "executablePath": str(Path(CODEX_BIN).resolve()),
+        "version": "codex-local",
+        "cwd": str(REPO_ROOT),
+    }
 
 
 @app.post("/codex-local/stream")

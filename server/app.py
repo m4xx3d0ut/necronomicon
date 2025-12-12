@@ -16,7 +16,16 @@ from asyncio.subprocess import PIPE
 from contextlib import asynccontextmanager, suppress
 from datetime import UTC, datetime
 from pathlib import Path
-from typing import Any, AsyncIterator, Dict, Iterable, Mapping, Optional, Tuple
+from typing import (
+    Any,
+    AsyncIterator,
+    Dict,
+    Iterable,
+    Mapping,
+    Optional,
+    Sequence,
+    Tuple,
+)
 
 import httpx
 from starlette.applications import Starlette
@@ -140,6 +149,8 @@ _INSTRUCTION_GAP_PATTERNS = (
     "need clarification before proceeding",
     "no requirements provided",
 )
+# Generic auto-check settings
+AUTO_CHECK_MAX_FAIL_REASONS = 10
 
 
 def _strip_or_none(value: Any) -> str | None:
@@ -185,6 +196,13 @@ def _instructions_template_hint() -> str:
     )
 
 
+def _pm_workspace_or_default() -> Path:
+    pm_ws = _pm_workspace_path()
+    if pm_ws:
+        return Path(pm_ws).resolve()
+    return Path(ensure_pm_workspace("pm", "PM Agent")).resolve()
+
+
 def _parse_iso_ts(value: str | None) -> datetime | None:
     if not value:
         return None
@@ -208,6 +226,99 @@ def _registry_task_id(value: Any) -> str | None:
         return f"task:{int(value)}"
     except Exception:
         return None
+
+
+async def _auto_verify_task(task_payload: Mapping[str, Any]) -> None:
+    """
+    Auto-evaluate task checks defined in metadata.checks and confirm/return to DEV.
+    """
+
+    try:
+        await _auto_verify_task_sync(task_payload)
+    except Exception:
+        # fail silently; auto-verify is best-effort
+        return
+
+
+async def _auto_verify_task_sync(task_payload: Mapping[str, Any]):
+    """
+    Non-suppressing variant used by tests; returns record after verification.
+    """
+
+    task_id = task_payload.get("task_id") or task_payload.get("task", {}).get("id")
+    if not task_id:
+        return None
+    registry = get_task_registry()
+    record = registry._record_for(task_id)  # type: ignore[attr-defined]
+    meta = record.metadata or {}
+    checks = meta.get("checks")
+    workspace_rel = meta.get("workspace_path")
+    if not checks or not workspace_rel:
+        return record
+    if not isinstance(checks, (list, tuple)):
+        return record
+    dev_room = record.assignee_room or meta.get("assignee_room") or "dev"
+    dest_base = _pm_workspace_or_default() / workspace_rel
+    sources = _collect_check_paths(checks)
+    _copy_from_dev_paths(dev_room, sources, dest_base, overwrite=True)
+    passed, failures, warnings = _evaluate_checks(dest_base, checks)
+    detail_lines: list[str] = []
+    if warnings:
+        detail_lines.append("Warnings: " + "; ".join(warnings))
+    if failures:
+        detail_lines.append("Failures: " + "; ".join(failures))
+    details = "\n".join(detail_lines) or None
+    parent_task = (
+        meta.get("parent_task")
+        or meta.get("pm_test_parent")
+        or meta.get("pm_test_parent_task")
+    )
+    if parent_task == task_id:
+        parent_task = None
+    if passed:
+        record = registry.confirm_task(
+            task_id=task_id,
+            decision="accepted",
+            notes=details or "Auto-verified checks passed",
+            actor_room="pm",
+            actor_kind="pm",
+        )
+    else:
+        record = registry.confirm_task(
+            task_id=task_id,
+            decision="changes_requested",
+            notes=details or "Auto-verify failed; see checks.",
+            actor_room="pm",
+            actor_kind="pm",
+        )
+    history = registry.list_updates(task_id, limit=5)
+    await _publish_task_registry_event(
+        "confirmed", _serialize_task_payload(record, history=history)
+    )
+    if passed:
+        await _notify_room(
+            record.assignee_room or "dev",
+            f"{task_id} auto-accepted (checks passed).",
+        )
+        await _notify_room("pm", f"{task_id} auto-accepted (checks passed).")
+    else:
+        await _notify_room(
+            record.assignee_room or "dev",
+            f"{task_id} needs changes: {'; '.join(failures)}",
+        )
+        await _notify_room(
+            "pm",
+            f"{task_id} auto-verify failed: {'; '.join(failures)}",
+        )
+    # If this task is a follow-up, attempt to re-verify its parent inline so the
+    # chain can complete without manual PM intervention.
+    if passed and parent_task:
+        try:
+            await _auto_verify_task_sync({"task_id": parent_task})
+        except Exception:
+            # best-effort; parent can still be reviewed manually
+            pass
+    return record
 
 
 async def _maybe_dispatch_pm_tasks(registry) -> None:
@@ -279,7 +390,6 @@ async def _flag_missing_requirements(
         )
     except Exception:
         pass
-
     hint = _instructions_template_hint()
     pm_msg = (
         f"{task_id} blocked: DEV reports missing requirements. "
@@ -303,6 +413,168 @@ async def _flag_missing_requirements(
         )
     except Exception:
         pass
+    # Ensure the PM loop is not paused so a clarification can be issued.
+    try:
+        from .db import set_setting as _set_setting
+
+        _set_setting("pm", "pm_block_agent", "0")
+    except Exception:
+        pass
+
+
+def _collect_check_paths(checks: Sequence[Mapping[str, Any]]) -> list[str]:
+    paths: list[str] = []
+    for check in checks:
+        path = _strip_or_none(check.get("path"))
+        if path:
+            paths.append(path.lstrip("/").lstrip("./"))
+    return list(dict.fromkeys(paths))
+
+
+def _copy_from_dev_paths(
+    dev_room: str, sources: Sequence[str], dest_base: Path, overwrite: bool = True
+) -> list[dict[str, str]]:
+    """
+    Copy a set of files/dirs from the DEV workspace to the PM workspace.
+    Mirrors api_copy_from_dev but supports batch use for auto-checks.
+    """
+
+    if not sources:
+        return []
+    try:
+        from .db import get_agent as _get_agent
+
+        agent_row = _get_agent(dev_room)
+        if agent_row is None:
+            raise TaskRegistryError(f"Unknown dev agent '{dev_room}'")
+        if hasattr(agent_row, "_mapping"):
+            agent = agent_row._mapping
+        elif isinstance(agent_row, Mapping):
+            agent = agent_row
+        else:
+            agent = None
+    except Exception as exc:  # pragma: no cover - defensive
+        raise TaskRegistryError(str(exc))
+    if not agent or not agent.get("path"):
+        raise TaskRegistryError(f"Unknown dev agent '{dev_room}'")
+    dev_base = Path(agent["path"]).expanduser().resolve()
+    assert_dev_repo_scope(dev_room, str(dev_base))
+
+    pm_workspace = _pm_workspace_or_default()
+    results: list[dict[str, str]] = []
+    for src_rel in sources:
+        source = src_rel
+        parts = source.split("/")
+        if len(parts) >= 3 and parts[0] == "repos":
+            source = "/".join(parts[2:])
+        src_path = (dev_base / source).resolve()
+        if not str(src_path).startswith(str(dev_base)):
+            raise TaskRegistryError("source_path escapes dev workspace")
+        dest_path = (dest_base / source).resolve()
+        if not str(dest_path).startswith(str(pm_workspace)):
+            raise TaskRegistryError("dest_path escapes PM workspace")
+        import shutil
+
+        dest_path.parent.mkdir(parents=True, exist_ok=True)
+        if src_path.is_dir():
+            if dest_path.exists() and not overwrite:
+                raise FileExistsError("destination exists")
+            shutil.copytree(src_path, dest_path, dirs_exist_ok=True)
+            results.append(
+                {
+                    "copied": "directory",
+                    "source": str(src_path),
+                    "destination": str(dest_path),
+                }
+            )
+            continue
+        target = dest_path if not dest_path.is_dir() else dest_path / src_path.name
+        target.parent.mkdir(parents=True, exist_ok=True)
+        shutil.copy2(src_path, target)
+        results.append(
+            {
+                "copied": "file",
+                "source": str(src_path),
+                "destination": str(target),
+            }
+        )
+    return results
+
+
+def _evaluate_checks(
+    base: Path, checks: Sequence[Mapping[str, Any]]
+) -> tuple[bool, list[str], list[str]]:
+    failures: list[str] = []
+    warnings: list[str] = []
+
+    for check in checks:
+        ctype = _strip_or_none(check.get("type")) or ""
+        path = _strip_or_none(check.get("path"))
+        if (
+            ctype in {"file_contains", "todo_unchecked_exact", "file_exists"}
+            and not path
+        ):
+            failures.append("check missing path")
+            continue
+        if ctype == "file_exists":
+            target = base / path  # type: ignore[arg-type]
+            if not target.exists():
+                failures.append(f"{path} missing")
+        elif ctype == "file_contains":
+            target = base / path  # type: ignore[arg-type]
+            pattern = check.get("pattern") or ""
+            if not target.exists():
+                failures.append(f"{path} missing for file_contains")
+                continue
+            text = target.read_text(encoding="utf-8", errors="ignore")
+            if str(pattern) not in text:
+                failures.append(f"{path} missing pattern '{pattern}'")
+        elif ctype == "todo_unchecked_exact":
+            target = base / path  # type: ignore[arg-type]
+            expect = int(check.get("count") or 1)
+            if not target.exists():
+                failures.append(f"{path} missing for todo check")
+                continue
+            content = target.read_text(encoding="utf-8", errors="ignore").splitlines()
+            unchecked = [ln for ln in content if "[ ]" in ln]
+            checked = [ln for ln in content if "[x]" in ln.lower()]
+            if len(unchecked) != expect or checked:
+                failures.append(
+                    f"{path} expected {expect} unchecked items and 0 checked; "
+                    f"got unchecked={len(unchecked)}, checked={len(checked)}"
+                )
+        elif ctype == "optional_cmd":
+            cmd = _strip_or_none(check.get("cmd"))
+            if not cmd:
+                warnings.append("optional_cmd missing cmd")
+                continue
+            try:
+                import subprocess
+
+                result = subprocess.run(
+                    cmd,
+                    shell=True,
+                    cwd=base,
+                    stdout=subprocess.PIPE,
+                    stderr=subprocess.PIPE,
+                    timeout=int(check.get("timeout_sec") or 60),
+                    check=False,
+                )
+                if result.returncode != 0:
+                    warnings.append(
+                        f"optional_cmd failed (rc={result.returncode}): {cmd}"
+                    )
+            except FileNotFoundError:
+                warnings.append(f"optional_cmd skipped (tool missing): {cmd}")
+            except Exception as exc:  # pragma: no cover - defensive
+                warnings.append(f"optional_cmd error: {exc}")
+        else:
+            warnings.append(f"unknown check type '{ctype}'")
+
+    passed = not failures
+    if len(failures) > AUTO_CHECK_MAX_FAIL_REASONS:
+        failures = failures[:AUTO_CHECK_MAX_FAIL_REASONS]
+    return passed, failures, warnings
 
 
 async def _ensure_git_safe_directory(repo_path: Path) -> None:
@@ -2063,6 +2335,7 @@ async def api_task_registry_dev_update(request: Request) -> JSONResponse:
     if status == TaskState.READY_FOR_REVIEW:
         try:
             asyncio.create_task(_auto_pm_review(task_payload))
+            asyncio.create_task(_auto_verify_task(task_payload))
         except Exception:
             pass
     return JSONResponse({"task": task_payload})
@@ -2136,6 +2409,15 @@ async def api_task_registry_confirm(request: Request) -> JSONResponse:
             asyncio.create_task(
                 _spawn_followup_dev_task(task_id, record, notes or record.detail)
             )
+        except Exception:
+            pass
+    else:
+        # When a follow-up is accepted, re-run parent task checks if metadata links it.
+        try:
+            meta = record.metadata or {}
+            parent = meta.get("parent_task")
+            if parent:
+                asyncio.create_task(_auto_verify_task({"task_id": parent}))
         except Exception:
             pass
     return JSONResponse({"task": task_payload})
@@ -2452,8 +2734,13 @@ async def _spawn_followup_dev_task(
         return
 
     next_itr = current_itr + 1
-    dev_room = meta.get("assignee_label") or meta.get("assignee_room") or "dev"
-    agent_label = meta.get("assignee_label") or "DEV"
+    dev_room = (
+        record.assignee_room
+        or meta.get("assignee_room")
+        or meta.get("target_room")
+        or "dev"
+    )
+    agent_label = record.assignee_label or meta.get("assignee_label") or "DEV"
     title = f"Fix integration findings for {parent_task_id} (iter {next_itr}/{limit})"
     detail_parts = [
         "Resolve PM integration findings.",
@@ -2462,6 +2749,15 @@ async def _spawn_followup_dev_task(
     if reason:
         detail_parts.append(f"Latest PM notes: {reason}")
     detail = " ".join(detail_parts)
+    parent_meta = record.metadata or {}
+    followup_meta = {
+        "pm_test_parent": parent_task_id,
+        "parent_task": parent_task_id,
+        "pm_test_itr": next_itr,
+    }
+    for key in ("workspace_path", "checks"):
+        if key in parent_meta:
+            followup_meta[key] = parent_meta[key]
 
     try:
         from .db import add_single_task_with_meta, set_task_status
@@ -2492,10 +2788,7 @@ async def _spawn_followup_dev_task(
             assignee_label=agent_label,
             title=title,
             detail=detail,
-            metadata={
-                "pm_test_parent": parent_task_id,
-                "pm_test_itr": next_itr,
-            },
+            metadata=followup_meta,
         )
         # Persist updated iteration on parent so we stop at the limit.
         registry.create_or_update_task(
@@ -2521,6 +2814,7 @@ async def _spawn_followup_dev_task(
         )
     except Exception:
         pass
+    return new_task_id
 
 
 async def api_task_registry_get_state(request: Request) -> JSONResponse:

@@ -8,7 +8,7 @@ from server import db as dbmod
 from server import pm_orchestrator
 from server import task_registry as tr
 from server.pm_orchestrator import SCHEMA_MULTI, dispatch_ready_tasks
-from server.task_registry import TaskRegistryError
+from server.task_registry import TaskRegistryError, TaskState
 from server.workspaces import ensure_pm_workspace
 
 
@@ -197,6 +197,155 @@ def test_task_registry_api_flow(tmp_path):
     assert any(t["task_id"] == task_id for t in payload)
 
 
+@pytest.mark.anyio("asyncio")
+async def test_auto_verify_accepts_when_checks_pass(tmp_path, monkeypatch):
+    from server.app import app
+
+    monkeypatch.setenv("PM_WORKDIRS", str(tmp_path / "pm-ws"))
+
+    dev_repo = tmp_path / "devrepo"
+    dev_repo.mkdir()
+    (dev_repo / "README.md").write_text(
+        "hello Run Spec agent fixture\n", encoding="utf-8"
+    )
+    (dev_repo / "tasks").mkdir()
+    (dev_repo / "tasks" / "todo.md").write_text("[ ] item\n", encoding="utf-8")
+    dev_room = dbmod.add_agent(kind="dev", label="DEV", path=str(dev_repo))
+
+    transport = httpx.ASGITransport(app=app)
+    async with httpx.AsyncClient(
+        transport=transport, base_url="http://testserver"
+    ) as ac:
+        task_id = f"task:{uuid.uuid4().hex[:6]}"
+        resp = await ac.post(
+            "/api/task_registry/pm.assign_task",
+            json={
+                "task_id": task_id,
+                "dev_agent_id": dev_room,
+                "instructions": (
+                    "Goal: finish doc.\nSteps: copy files.\nAcceptance: checks pass."
+                ),
+                "summary": "auto verify",
+                "metadata": {
+                    "workspace_path": f"review/{task_id}",
+                    "checks": [
+                        {
+                            "type": "file_contains",
+                            "path": "README.md",
+                            "pattern": "Run Spec agent fixture",
+                        },
+                        {
+                            "type": "todo_unchecked_exact",
+                            "path": "tasks/todo.md",
+                            "count": 1,
+                        },
+                    ],
+                },
+            },
+        )
+        assert resp.status_code == 200
+
+        record_before = tr.get_task_registry()._record_for(task_id)  # type: ignore[attr-defined]
+        assert "checks" in (record_before.metadata or {})
+
+        resp = await ac.post(
+            "/api/task_registry/dev.task_update",
+            json={
+                "task_id": task_id,
+                "status": "ready_for_review",
+                "summary": "done",
+                "actor_room": dev_room,
+            },
+        )
+        assert resp.status_code == 200
+        # run auto-verify directly (background is best-effort)
+        from server.app import _auto_verify_task_sync
+
+        record = await _auto_verify_task_sync({"task_id": task_id})
+        assert record.state == "done"
+        resp = await ac.post(
+            "/api/task_registry/task.get_state",
+            json={"task_id": task_id, "history_limit": 5},
+        )
+        assert resp.status_code == 200
+        data = resp.json()["task"]
+        assert data["state"] == "done"
+        history = data.get("history", [])
+        assert any(h["status"] == "done" for h in history)
+
+
+@pytest.mark.anyio("asyncio")
+async def test_followup_auto_verify_rechecks_parent(tmp_path, monkeypatch):
+    from server.app import _auto_verify_task_sync, _spawn_followup_dev_task
+
+    monkeypatch.setenv("PM_WORKDIRS", str(tmp_path / "pm-root"))
+    monkeypatch.setenv("CODEX_HOME", str(tmp_path / "pm-root"))
+
+    dev_repo = tmp_path / "dev-followup"
+    dev_repo.mkdir()
+    (dev_repo / "README.md").write_text(
+        "Run Spec agent fixture documentation\n", encoding="utf-8"
+    )
+    (dev_repo / "tasks").mkdir()
+    (dev_repo / "tasks" / "todo.md").write_text("[ ] item\n", encoding="utf-8")
+    dev_room = dbmod.add_agent(kind="dev", label="DEV", path=str(dev_repo))
+
+    registry = tr.get_task_registry()
+    parent_task_id = "task:parent"
+    meta = {
+        "workspace_path": f"review/{parent_task_id}",
+        "checks": [
+            {
+                "type": "file_contains",
+                "path": "README.md",
+                "pattern": "Run Spec agent fixture",
+            },
+            {
+                "type": "todo_unchecked_exact",
+                "path": "tasks/todo.md",
+                "count": 1,
+            },
+        ],
+    }
+    registry.create_or_update_task(
+        parent_task_id,
+        title="Parent integ",
+        detail="check files",
+        metadata=meta,
+    )
+    registry.assign_task(
+        task_id=parent_task_id,
+        dev_room=dev_room,
+        summary="Parent integ",
+        instructions="check files",
+        pm_room="pm",
+        metadata=meta,
+    )
+    parent_record = registry.confirm_task(
+        task_id=parent_task_id,
+        decision="changes_requested",
+        notes="Fix checks",
+    )
+    followup_id = await _spawn_followup_dev_task(
+        parent_task_id, parent_record, "Fix checks"
+    )
+    assert followup_id
+
+    registry.record_update(
+        task_id=followup_id,
+        status=TaskState.READY_FOR_REVIEW,
+        summary="ready",
+        details=None,
+        actor_room=dev_room,
+        actor_kind="dev",
+    )
+
+    child_record = await _auto_verify_task_sync({"task_id": followup_id})
+    assert child_record.state == TaskState.DONE
+    parent_after = registry._record_for(parent_task_id)  # type: ignore[attr-defined]
+    assert parent_after.state == TaskState.DONE
+
+
 def test_pm_assign_rejects_vague_instructions(tmp_path):
     repo = tmp_path / "repo-short"
     repo.mkdir()
@@ -259,6 +408,37 @@ def test_blocked_missing_requirements_sets_metadata(tmp_path):
 
     record = tr.get_task_registry()._record_for(task_id)  # type: ignore[attr-defined]
     assert record.metadata.get("needs_instructions") is True
+
+
+@pytest.mark.anyio("asyncio")
+async def test_flag_missing_requirements_notifies(monkeypatch):
+    from server import app as appmod
+
+    calls: list[tuple[str, str]] = []
+
+    async def fake_notify(room, msg):
+        calls.append((room, msg))
+
+    monkeypatch.setattr(appmod, "_notify_room", fake_notify)
+
+    class DummyRegistry:
+        def __init__(self):
+            self.meta = None
+
+        def create_or_update_task(self, task_id, metadata=None, **_kwargs):
+            self.meta = metadata
+
+    dummy_reg = DummyRegistry()
+    monkeypatch.setattr(appmod, "get_task_registry", lambda: dummy_reg)
+    monkeypatch.setattr(dbmod, "set_setting", lambda *_, **__: None)
+
+    record = type("Rec", (), {"metadata": {}, "assignee_room": "dev99"})
+    await appmod._flag_missing_requirements(
+        "task:test", summary="missing", details=None, record=record
+    )
+    assert dummy_reg.meta and dummy_reg.meta.get("needs_instructions") is True
+    assert any(room == "pm" for room, _msg in calls)
+    assert any(room == "dev99" for room, _msg in calls)
 
 
 def test_ui_task_status_confirms_registry(tmp_path):

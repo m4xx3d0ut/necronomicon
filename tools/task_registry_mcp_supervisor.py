@@ -15,6 +15,15 @@ from pathlib import Path
 
 
 def main() -> None:
+    # Load env from repo root while keeping imports local to avoid lint E402.
+    root_dir = Path(__file__).resolve().parent.parent
+    if str(root_dir) not in sys.path:
+        sys.path.insert(0, str(root_dir))
+
+    from env_loader import load_dotenv
+
+    load_dotenv()
+
     cmd = [sys.executable, "tools/task_registry_mcp_server.py"]
     log_path = Path(Path.cwd() / "var" / "logs" / "task_registry_mcp.log").expanduser()
     print(

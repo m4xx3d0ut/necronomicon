@@ -26,8 +26,20 @@ services:
       TASK_REGISTRY_DATABASE_URL: postgresql+psycopg://coredev:coredev@postgres:5432/app
       CODEX_ADAPTER_URL: http://codex-local:8790
       CODEX_LOCAL_URL: http://codex-local:8790
-      CODEX_BIN: ${CODEX_BIN:-/usr/local/bin/codex}
-      CODEX_VENDOR_DIR: ${CODEX_VENDOR_DIR:-/usr/local/vendor}
+      SKIP_DOTENV: "1"
+      # Point backend to the same mounted Codex home used by the adapter so device auth works
+      CODEX_HOME: /workspace/.codex
+      HOME: /workspace
+      XDG_CONFIG_HOME: /workspace/.codex
+      # Use the container-mounted Codex CLI binary and vendor assets
+      CODEX_BIN: /usr/local/bin/codex
+      CODEX_VENDOR_DIR: /usr/local/vendor
+      # Codex CLI defaults (kept in env now that .env is skipped in-container)
+      CODEX_DEFAULT_MODEL: ${CODEX_DEFAULT_MODEL:-gpt-5-max-mini}
+      CODEX_SANDBOX_MODE: ${CODEX_SANDBOX_MODE:-danger-full-access}
+      CODEX_APPROVAL_POLICY: ${CODEX_APPROVAL_POLICY:-on-request}
+      CODEX_NETWORK_ACCESS: ${CODEX_NETWORK_ACCESS:-1}
+      CODEX_MCP_ALLOW_NETWORK: ${CODEX_MCP_ALLOW_NETWORK:-1}
       LOG_EVENTS: ${LOG_EVENTS:-1}
       EVENTS_DIR: ${EVENTS_DIR:-/workspace/var/logs}
       DEBUG: ${DEBUG:-1}
@@ -62,10 +74,20 @@ services:
       CODEX_LOCAL_PORT: ${CODEX_LOCAL_PORT:-8790}
       REPO_ROOT: /workspace
       CODEX_LOCAL_WORKSPACE: /workspace
-      TASK_REGISTRY_API_BASE: ${TASK_REGISTRY_API_BASE:-http://dev-backend:8800}
+      SKIP_DOTENV: "1"
+      # Keep adapter and backend aligned on Codex home for auth tokens
       CODEX_HOME: /workspace/.codex
-      CODEX_BIN: ${CODEX_BIN:-/usr/local/bin/codex}
-      CODEX_VENDOR_DIR: ${CODEX_VENDOR_DIR:-/usr/local/vendor}
+      HOME: /workspace
+      XDG_CONFIG_HOME: /workspace/.codex
+      TASK_REGISTRY_API_BASE: ${TASK_REGISTRY_API_BASE:-http://dev-backend:8800}
+      CODEX_BIN: /usr/local/bin/codex
+      CODEX_VENDOR_DIR: /usr/local/vendor
+      # Codex CLI defaults (kept in env now that .env is skipped in-container)
+      CODEX_DEFAULT_MODEL: ${CODEX_DEFAULT_MODEL:-gpt-5-max-mini}
+      CODEX_SANDBOX_MODE: ${CODEX_SANDBOX_MODE:-danger-full-access}
+      CODEX_APPROVAL_POLICY: ${CODEX_APPROVAL_POLICY:-on-request}
+      CODEX_NETWORK_ACCESS: ${CODEX_NETWORK_ACCESS:-1}
+      CODEX_MCP_ALLOW_NETWORK: ${CODEX_MCP_ALLOW_NETWORK:-1}
       CODEX_LOCAL_DEBUG_RAW: ${CODEX_LOCAL_DEBUG_RAW:-1}
       CODEX_LOCAL_LOG_FILE: ${CODEX_LOCAL_LOG_FILE:-/workspace/var/logs/codex-local.log}
       PYTHONUNBUFFERED: ${PYTHONUNBUFFERED:-1}
@@ -86,7 +108,7 @@ services:
       - ${CODEX_PACKAGE_HOST:?set CODEX_PACKAGE_HOST to host codex package}:/usr/local/lib/node_modules/@openai/codex:ro
       # Required: bind-mount platform vendor binaries (codex executable)
       - ${CODEX_VENDOR_HOST:?set CODEX_VENDOR_HOST to host codex vendor}/x86_64-unknown-linux-musl:/usr/local/vendor/x86_64-unknown-linux-musl:ro
-      # Mount Codex home writable so sessions/rollouts can be recorded
+      # Mount Codex home writable so sessions/rollouts can be recorded (and used as HOME)
       - ${CODEX_HOME_HOST:-/home/m4xx3d0ut/.codex}:/workspace/.codex
     ports:
       # Bind to all interfaces for LAN access to the local adapter
@@ -102,6 +124,7 @@ services:
     tty: true
     environment:
       TASK_REGISTRY_API_BASE: http://dev-backend:8800
+      SKIP_DOTENV: "1"
     command: >
       bash -lc "apt-get update &&
       apt-get install -y git make &&

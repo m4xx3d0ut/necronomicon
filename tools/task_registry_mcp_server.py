@@ -5,11 +5,22 @@ from __future__ import annotations
 
 import argparse
 import sys
-
-from server.mcp.task_registry import TaskRegistryAPI, run_stdio_server
+from pathlib import Path
 
 
 def main() -> None:
+    # Keep helper imports inside main to avoid import-order lint issues while
+    # still allowing absolute imports when executed as a script.
+    root_dir = Path(__file__).resolve().parent.parent
+    if str(root_dir) not in sys.path:
+        sys.path.insert(0, str(root_dir))
+
+    from env_loader import load_dotenv
+
+    from server.mcp.task_registry import TaskRegistryAPI, run_stdio_server
+
+    load_dotenv()
+
     parser = argparse.ArgumentParser(
         description="MCP STDIO server for task registry tools"
     )

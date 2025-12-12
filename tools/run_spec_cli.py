@@ -14,6 +14,10 @@ from typing import Any
 
 sys.path.append(str(Path(__file__).resolve().parent.parent))
 
+from tools.env_loader import load_dotenv  # noqa: E402
+
+load_dotenv()
+
 from server.codex_cli import codex_mcp_list_entries  # type: ignore  # noqa: E402
 from server.db import clear_tasks, list_tasks, set_setting  # type: ignore  # noqa: E402
 from server.pm_orchestrator import (  # type: ignore  # noqa: E402
