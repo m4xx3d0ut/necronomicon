@@ -321,6 +321,78 @@ async def _auto_verify_task_sync(task_payload: Mapping[str, Any]):
     return record
 
 
+async def _auto_accept_if_checks_pass(task_id: str):
+    """
+    Opportunistically accept tasks with metadata.checks even when the DEV
+    forgot to send a ready_for_review update. This prevents integration
+    loops from hanging in_progress forever when the repo already satisfies
+    the required checks.
+    """
+
+    registry = get_task_registry()
+    try:
+        record = registry._record_for(task_id)  # type: ignore[attr-defined]
+    except Exception:
+        return None
+    if record.state == TaskState.DONE:
+        return record
+    meta = record.metadata or {}
+    checks = meta.get("checks")
+    workspace_rel = meta.get("workspace_path")
+    if not checks or not workspace_rel or not isinstance(checks, (list, tuple)):
+        return record
+
+    try:
+        dev_room = meta.get("source_dev_room") or record.assignee_room or "dev"
+        dest_base = _pm_workspace_or_default() / workspace_rel
+        sources = _collect_check_paths(checks)
+        _copy_from_dev_paths(dev_room, sources, dest_base, overwrite=True)
+        passed, failures, _warnings = _evaluate_checks(dest_base, checks)
+    except Exception:
+        # Non-fatal: just leave the task as-is
+        return record
+
+    if not passed:
+        return record
+
+    # Accept the task even if it never reached READY_FOR_REVIEW
+    record = registry.confirm_task(
+        task_id=task_id,
+        decision="accepted",
+        notes="Auto-accepted: checks pass; no ready_for_review heartbeat received.",
+        actor_room="pm",
+        actor_kind="pm",
+    )
+    history = registry.list_updates(task_id, limit=5)
+    await _publish_task_registry_event(
+        "confirmed", _serialize_task_payload(record, history=history)
+    )
+    try:
+        await _notify_room(
+            record.assignee_room or "dev",
+            f"{task_id} auto-accepted (checks passed without DEV heartbeat).",
+        )
+    except Exception:
+        pass
+    try:
+        await _notify_room("pm", f"{task_id} auto-accepted after passive checks.")
+    except Exception:
+        pass
+
+    # If this task was a follow-up, opportunistically retry the parent as well.
+    parent_task = (
+        meta.get("parent_task")
+        or meta.get("pm_test_parent")
+        or meta.get("pm_test_parent_task")
+    )
+    if parent_task and parent_task != task_id:
+        try:
+            await _auto_accept_if_checks_pass(parent_task)
+        except Exception:
+            pass
+    return record
+
+
 async def _maybe_dispatch_pm_tasks(registry) -> None:
     """
     When all non-PM tasks are resolved, kick off pending PM verification tasks
@@ -1460,11 +1532,17 @@ PM_SYSTEM_PROMPT = (
     "`pm_assign_task` with clarified instructions. When status='ready_for_review', "
     "copy every `workspace_path` evidence into your workspace via "
     "`pm_copy_from_dev`, run tests, then call `pm_confirm_task` with accepted or "
-    "changes_requested. You may use `task_get_state` or `pm_list_tasks_for_dev` to "
-    "triage workloads. The backend pre-verifies the task_registry MCP server, so "
-    "do not run `/mcp list` or related shell commands; just proceed. If MCP tools "
-    "vanish, log once, ask the user to start `tools/task_registry_mcp_server.py`, "
-    "then fall back to textual status tokens. Keep instructions concise."
+    "changes_requested. Integration tasks should follow a default loop: copy from "
+    "the source DEV room (metadata `source_dev_room` or fallback 'dev') into "
+    "review/task:{id} with `pm_copy_from_dev`, perform the checks described in the "
+    "task detail/spec snippet, then `pm_confirm_task` with a decision even if "
+    "optional tests are unavailable—never stall waiting on installs. Do NOT invent "
+    "new tasks or specs unless the Run Spec explicitly asks. You may use "
+    "`task_get_state` or `pm_list_tasks_for_dev` to triage workloads. The backend "
+    "pre-verifies the task_registry MCP server, so do not run `/mcp list` or "
+    "related shell commands; just proceed. If MCP tools vanish, log once, ask the "
+    "user to start `tools/task_registry_mcp_server.py`, then fall back to textual "
+    "status tokens. Keep instructions concise."
 )
 PM_USER_PREFIX = "PM: "
 
@@ -2746,13 +2824,14 @@ async def _spawn_followup_dev_task(
         "dev",
     )
     agent_label = record.assignee_label or meta.get("assignee_label") or "DEV"
+    followup_reason = reason or record.detail or record.spec_snippet
     title = f"Fix integration findings for {parent_task_id} (iter {next_itr}/{limit})"
     detail_parts = [
         f"Goal: resolve PM integration findings for {parent_task_id}.",
         f"Assignee: {dev_room}",
     ]
-    if reason:
-        detail_parts.append(f"PM notes: {reason}")
+    if followup_reason:
+        detail_parts.append(f"PM notes: {followup_reason}")
     detail_parts.extend(
         [
             "Steps:",
@@ -2772,7 +2851,13 @@ async def _spawn_followup_dev_task(
         "pm_test_itr": next_itr,
         "assignee_room": dev_room,
     }
-    for key in ("workspace_path", "checks"):
+    for key in (
+        "workspace_path",
+        "checks",
+        "source_dev_room",
+        "depends_on",
+        "depends_on_rooms",
+    ):
         if key in parent_meta:
             followup_meta[key] = parent_meta[key]
 
@@ -2865,6 +2950,12 @@ async def api_task_registry_get_state(request: Request) -> JSONResponse:
         record = registry._record_for(task_id)  # type: ignore[attr-defined]
     except Exception:
         return JSONResponse({"error": f"unknown task '{task_id}'"}, status_code=404)
+    try:
+        maybe_record = await _auto_accept_if_checks_pass(task_id)
+        if maybe_record:
+            record = maybe_record
+    except Exception:
+        pass
     history = None
     if history_limit:
         history = registry.list_updates(task_id, limit=history_limit)

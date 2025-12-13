@@ -276,6 +276,24 @@ def _registry_metadata_from_task(row: dict[str, Any]) -> dict[str, Any]:
     depends = _parse_depends(row.get("depends_on"))
     if depends:
         metadata["depends_on"] = depends
+        # Record resolved DEV rooms (if any) for downstream copy/verify helpers.
+        dev_rooms: list[str] = []
+        for label in depends:
+            ag = _resolve_agent_for_label(label)
+            if ag and ag.get("room"):
+                dev_rooms.append(str(ag["room"]))
+        if dev_rooms:
+            metadata["depends_on_rooms"] = dev_rooms
+            metadata.setdefault("source_dev_room", dev_rooms[0])
+    # For integration (PM-owned) tasks, surface a canonical review workspace path
+    # so downstream follow-ups and auto-notifications have a stable target.
+    try:
+        if (row.get("target_room") or "").strip().lower() == "pm":
+            task_id_val = row.get("id")
+            if task_id_val is not None:
+                metadata.setdefault("workspace_path", f"review/task:{task_id_val}")
+    except Exception:
+        pass
     return metadata
 
 
@@ -845,11 +863,25 @@ async def dispatch_ready_tasks(
         _registry_assign_task(t, room)
         task_ref = _registry_task_id(t.get("id")) or f"task:{t['id']}"
         if target_room == "pm":
-            await enqueue_message(
-                room,
-                f"[task:{t['id']}] integration: {t['detail']}",
-                role="pm-agent",
+            depends = _parse_depends(t.get("depends_on"))
+            source_dev = None
+            if depends:
+                for lbl in depends:
+                    ag = _resolve_agent_for_label(lbl)
+                    if ag and ag.get("room"):
+                        source_dev = ag["room"]
+                        break
+            source_dev = source_dev or "dev"
+            review_path = f"review/task:{t['id']}"
+            integration_hint = (
+                f"[task:{t['id']}] integration: {t['detail']}\n"
+                f"- Default DEV source: {source_dev}\n"
+                f"- Copy evidence from DEV with pm_copy_from_dev into {review_path}\n"
+                "- Then pm_confirm_task (accepted or changes_requested) based on "
+                "the checks in the task detail. Skip optional tests if deps are "
+                "missing; do not stall waiting for installs."
             )
+            await enqueue_message(room, integration_hint, role="pm-agent")
         else:
             detail_text = f"[task:{t['id']}] {t['detail']}"
             if prev_active and prev_active != str(t["id"]):

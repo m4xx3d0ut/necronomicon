@@ -35,7 +35,7 @@ services:
       CODEX_BIN: /usr/local/bin/codex
       CODEX_VENDOR_DIR: /usr/local/vendor
       # Codex CLI defaults (kept in env now that .env is skipped in-container)
-      CODEX_DEFAULT_MODEL: ${CODEX_DEFAULT_MODEL:-gpt-5-max-mini}
+      CODEX_DEFAULT_MODEL: ${CODEX_DEFAULT_MODEL:-gpt-5.1-codex-max}
       CODEX_SANDBOX_MODE: ${CODEX_SANDBOX_MODE:-danger-full-access}
       CODEX_APPROVAL_POLICY: ${CODEX_APPROVAL_POLICY:-on-request}
       CODEX_NETWORK_ACCESS: ${CODEX_NETWORK_ACCESS:-1}
@@ -83,7 +83,7 @@ services:
       CODEX_BIN: /usr/local/bin/codex
       CODEX_VENDOR_DIR: /usr/local/vendor
       # Codex CLI defaults (kept in env now that .env is skipped in-container)
-      CODEX_DEFAULT_MODEL: ${CODEX_DEFAULT_MODEL:-gpt-5-max-mini}
+      CODEX_DEFAULT_MODEL: ${CODEX_DEFAULT_MODEL:-gpt-5.1-codex-max}
       CODEX_SANDBOX_MODE: ${CODEX_SANDBOX_MODE:-danger-full-access}
       CODEX_APPROVAL_POLICY: ${CODEX_APPROVAL_POLICY:-on-request}
       CODEX_NETWORK_ACCESS: ${CODEX_NETWORK_ACCESS:-1}
