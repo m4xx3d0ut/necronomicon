@@ -144,6 +144,9 @@ async def test_pbx_home_renders_without_token_leak(monkeypatch):
 
     assert resp.status_code == 200
     assert "Necronomicon PBX" in resp.text
+    assert 'id="first-run-overlay"' in resp.text
+    assert "The switchboard is awake." in resp.text
+    assert "Operator Field Guide" in resp.text
     assert "Codex Necronomicon" in resp.text
     assert "super-secret-token" not in resp.text
 

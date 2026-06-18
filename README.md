@@ -1,5 +1,9 @@
 # Necronomicon Agent PBX Web UI
 
+<p align="center">
+  <img src="docs/assets/necronomicon-pbx-web-ui.gif" alt="Necronomicon Agent PBX web UI showing agent roster, latest thread, delivery composer, campaigns, forks, queue, Joplin, PR and health panels" width="1200">
+</p>
+
 Necronomicon is now a host-served Agent PBX web UI. The active runtime is a
 Starlette + HTMX backend-for-frontend that serves browser-safe PBX panels from
 `server/app.py` through `server/pbx_app.py`, `server/pbx_client.py`, and

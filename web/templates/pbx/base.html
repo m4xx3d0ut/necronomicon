@@ -33,13 +33,22 @@
       {% else %}
         <div
           class="chip"
-          style="border-color:#7f1d1d;color:#fca5a5;background:#1f0f0f"
+          style="border-color:var(--color-primary);color:var(--color-primary);background:var(--color-surface-elevated)"
         >
           PBX: Degraded
         </div>
       {% endif %}
       <div class="chip">Token: {{ "server-side" if health.token_configured else "missing" }}</div>
       <div style="margin-left:auto; display:flex; gap:8px; align-items:center;">
+        <button
+          class="icon-btn"
+          type="button"
+          id="first-run-toggle"
+          aria-haspopup="dialog"
+          aria-controls="first-run-overlay"
+        >
+          First Run
+        </button>
         <a class="icon-btn" href="/health">Health</a>
         <form action="/logout" method="post">
           <button class="icon-btn" type="submit">Logout</button>
@@ -47,6 +56,41 @@
       </div>
     </header>
     {% block content %}{% endblock %}
+    <div
+      id="first-run-overlay"
+      class="first-run-overlay"
+      role="dialog"
+      aria-modal="true"
+      aria-labelledby="first-run-title"
+      aria-describedby="first-run-subtext"
+      aria-hidden="true"
+    >
+      <div class="first-run-overlay__panel">
+        <div class="first-run-overlay__logo" aria-hidden="true">
+          <img src="/brand/necronomicon_icon_1024.png" alt="" />
+        </div>
+        <div class="first-run-overlay__text">
+          <div class="first-run-overlay__title" id="first-run-title">Necronomicon PBX</div>
+          <div class="first-run-overlay__incantation">The switchboard is awake.</div>
+          <div class="first-run-overlay__subtext" id="first-run-subtext">
+            A local operator console for Agent PBX callers, campaigns, forks, queues, notes, and pull-request context.
+          </div>
+        </div>
+        <div class="first-run-overlay__quickstart">
+          <div class="first-run-overlay__quickstart-title">Operator Field Guide</div>
+          <ol>
+            <li><strong>Roster.</strong> Select callers from Agent PBX Agents; report-mode forks can be reached directly through tmux when pane metadata is present.</li>
+            <li><strong>Thread.</strong> Latest / Thread shows reports, plan options, and operator follow-up history for the selected caller.</li>
+            <li><strong>Delivery.</strong> Auto delivery uses direct tmux on this host, then falls back to the PBX command queue when needed.</li>
+            <li><strong>Operations.</strong> Campaigns, Forks, Joplin, and PR / Issue panels mirror the PBX TUI workflows while keeping tokens server-side.</li>
+          </ol>
+        </div>
+        <div class="first-run-overlay__actions">
+          <button type="button" class="btn" data-first-run-action="accept-disable">Enter Console</button>
+          <button type="button" class="icon-btn" data-first-run-action="accept-keep">Show Next Launch</button>
+        </div>
+      </div>
+    </div>
     <script src="/static/pbx.js"></script>
   </body>
 </html>

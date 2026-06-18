@@ -5,16 +5,34 @@
 }
 
 :root {
+  /* Source: style/necronomicon_brand_pack/necronomicon.theme.css dark tokens. */
+  color-scheme: dark;
+  --nc-bg: #0B1214;
+  --nc-bg-elevated: #0F171A;
+  --nc-text: #DAE2E5;
+  --nc-muted: #8A9AA3;
+  --nc-accent: #FF8A3D;
+  --nc-accent-alt: #FFB066;
+  --nc-icon: #2D8D82;
+  --nc-surface: #11181A;
+  --nc-border: #203036;
+
   /* Map brand tokens to app variables */
-  --color-surface: var(--nc-bg, #121212);
-  --color-surface-container: var(--nc-bg-elevated, #1e1e1e);
-  --color-surface-elevated: var(--nc-surface, #232323);
-  --color-outline: var(--nc-border, #2e2e2e);
-  --color-primary: var(--nc-accent, #8ab4f8);
-  --color-secondary: var(--nc-icon, #03dac6);
-  --color-error: #cf6679;
-  --color-on-surface: var(--nc-text, #e6e6e6);
-  --color-on-surface-variant: var(--nc-muted, #b3b3b3);
+  --color-surface: var(--nc-bg);
+  --color-surface-container: var(--nc-bg-elevated);
+  --color-surface-elevated: var(--nc-surface);
+  --color-outline: var(--nc-border);
+  --color-primary: var(--nc-accent);
+  --color-secondary: var(--nc-icon);
+  --color-error: #FCA5A5;
+  --color-on-surface: var(--nc-text);
+  --color-on-surface-variant: var(--nc-muted);
+  --color-muted: var(--nc-muted);
+  --color-accent: var(--nc-accent);
+  --color-bg: var(--nc-bg);
+  --color-bg-soft: var(--nc-surface);
+  --color-fg: var(--nc-text);
+  --color-danger: var(--color-error);
 }
 
 .chip .dot { background: var(--color-secondary); }
