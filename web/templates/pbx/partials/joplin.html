@@ -1,0 +1,23 @@
+<div class="task-card">
+  <div class="task-card-header">
+    <strong>Joplin</strong>
+    <span class="task-badge state-{{ 'done' if joplin.available else 'blocked' }}">
+      {{ "available" if joplin.available else "unavailable" }}
+    </span>
+  </div>
+  <div class="task-card-body">
+    <p class="task-summary">{{ joplin.notebook or joplin.error or "No status returned." }}</p>
+    <form
+      hx-post="/ui/pbx/joplin/create"
+      hx-target="#joplin-result"
+      hx-swap="innerHTML"
+      style="display:grid; gap:8px;"
+    >
+      <input class="input" name="project" placeholder="Project" value="agent-pbx" />
+      <input class="input" name="title" placeholder="Document title" />
+      <textarea class="input input-textarea" name="body" rows="5" placeholder="Markdown body"></textarea>
+      <button class="icon-btn" type="submit">Create Note</button>
+    </form>
+    <div id="joplin-result"></div>
+  </div>
+</div>

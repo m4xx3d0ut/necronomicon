@@ -1,0 +1,22 @@
+{% set queued = agents|selectattr("queued_command_count")|list %}
+{% if queued|length == 0 %}
+  <div class="tree-placeholder">No queued commands reported.</div>
+{% else %}
+  {% for agent in queued %}
+    <div class="task-card">
+      <div class="task-card-header">
+        <strong>{{ agent.name or agent.agent_id }}</strong>
+        <span class="task-badge state-pending">{{ agent.queued_command_count }}</span>
+      </div>
+      <div class="timestamp">
+        Oldest age: {{ agent.oldest_queued_command_age_seconds or 0 }}s
+      </div>
+      <div class="timestamp">
+        Mode: {{ agent.metadata.pbx_mode if agent.metadata else "report" }}
+      </div>
+    </div>
+  {% endfor %}
+{% endif %}
+<div class="tree-placeholder" style="margin-top:8px;">
+  Web refresh is derived state only. Caller command polling remains explicit nohup behavior.
+</div>

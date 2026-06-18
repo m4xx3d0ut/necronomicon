@@ -1,0 +1,30 @@
+{% if agents|length == 0 %}
+  <div class="tree-placeholder">No PBX agents returned by the server.</div>
+{% else %}
+  {% for agent in agents %}
+    {% set agent_id = agent.agent_id or agent.id %}
+    <button
+      class="list-item agent-card active"
+      type="button"
+      hx-get="/ui/thread/{{ agent_id }}"
+      hx-target="#thread-panel"
+      hx-swap="innerHTML"
+      title="{{ agent.name or agent_id }}"
+      style="width:100%; text-align:left;"
+    >
+      <div>
+        <div class="agent-room">{{ agent.name or agent_id }}</div>
+        <div class="agent-label">
+          {{ agent.project or "project unknown" }} • {{ agent.effective_status or agent.status or "unknown" }}
+        </div>
+      </div>
+      {% if agent.latest_report_action_required %}
+        <div class="agent-badge">Action</div>
+      {% elif agent.queued_command_count %}
+        <div class="agent-badge">Queue {{ agent.queued_command_count }}</div>
+      {% elif agent.starred %}
+        <div class="agent-badge">Starred</div>
+      {% endif %}
+    </button>
+  {% endfor %}
+{% endif %}

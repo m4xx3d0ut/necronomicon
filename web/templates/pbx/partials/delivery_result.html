@@ -1,0 +1,9 @@
+<div class="msg {{ 'msg-status' if result.ok else 'msg-error' }}">
+  <div class="msg-text">
+    <strong>{{ result.channel|upper }}</strong> • {{ result.summary }}
+    {% if result.detail %}
+      <br />{{ result.detail }}
+    {% endif %}
+  </div>
+  <div class="timestamp">{{ "delivered" if result.ok else "failed" }}</div>
+</div>

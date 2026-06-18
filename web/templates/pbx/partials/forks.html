@@ -1,0 +1,41 @@
+{% if forks|length == 0 %}
+  <div class="msg">No operator forks returned.</div>
+{% else %}
+  {% for fork in forks %}
+    <div class="task-card">
+      <div class="task-card-header">
+        <div>
+          <strong>{{ fork.fork_agent_id or fork.operator_fork_id }}</strong>
+          <span class="task-card-title">{{ fork.source_caller_agent_id }}</span>
+        </div>
+        <span class="task-badge state-{{ fork.status }}">{{ fork.status }}</span>
+      </div>
+      <div class="task-card-body">
+        <dl>
+          <div>
+            <dt>tmux</dt>
+            <dd>{{ fork.tmux_pane_id or fork.metadata.tmux_pane_id or "—" }}</dd>
+          </div>
+          <div>
+            <dt>Host</dt>
+            <dd>{{ fork.codex_host_id or fork.metadata.local_codex_host_id or "—" }}</dd>
+          </div>
+          <div>
+            <dt>Campaign</dt>
+            <dd>{{ fork.campaign_id or "—" }}</dd>
+          </div>
+        </dl>
+        {% if fork.edges %}
+          <details class="task-history">
+            <summary>DAG edges ({{ fork.edges|length }})</summary>
+            <ul>
+              {% for edge in fork.edges %}
+                <li>{{ edge.edge_type }} → {{ edge.to_fork_id }}</li>
+              {% endfor %}
+            </ul>
+          </details>
+        {% endif %}
+      </div>
+    </div>
+  {% endfor %}
+{% endif %}

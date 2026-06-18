@@ -1,0 +1,38 @@
+<div class="task-card">
+  <div class="task-card-header">
+    <strong>PR / Issue Context</strong>
+    <span class="task-badge state-pending">read-only</span>
+  </div>
+  <div class="task-card-body">
+    <form
+      hx-post="/ui/pbx/context"
+      hx-target="#pr-issue-panel"
+      hx-swap="innerHTML"
+      style="display:grid; gap:8px;"
+    >
+      <select class="input" name="agent_id">
+        {% for agent in agents %}
+          <option value="{{ agent.agent_id }}">{{ agent.name or agent.agent_id }}</option>
+        {% endfor %}
+      </select>
+      <select class="input" name="kind">
+        <option value="pr">Pull Request</option>
+        <option value="issue">Issue</option>
+      </select>
+      <input class="input" name="number" placeholder="Number" />
+      <button class="icon-btn" type="submit">Fetch Context</button>
+    </form>
+    {% if error %}
+      <div class="msg msg-error"><div class="msg-text">{{ error }}</div></div>
+    {% endif %}
+    {% set context = pr_context or issue_context %}
+    {% if context %}
+      <pre class="diff" style="white-space:pre-wrap;">{{ context|tojson(indent=2) }}</pre>
+    {% else %}
+      <div class="tree-placeholder">
+        Merge, comment, close, and issue-clear actions are deferred until PBX exposes
+        stable web-safe mutation APIs.
+      </div>
+    {% endif %}
+  </div>
+</div>

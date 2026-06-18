@@ -1,0 +1,52 @@
+<!doctype html>
+<html lang="en">
+  <head>
+    <meta charset="utf-8" />
+    <meta name="viewport" content="width=device-width, initial-scale=1" />
+    <title>Necronomicon PBX</title>
+    <link rel="stylesheet" href="/static/styles.css" />
+    <link rel="stylesheet" href="/brand/necronomicon.theme.css" />
+    <link rel="stylesheet" href="/static/brand.css" />
+    <link rel="stylesheet" href="/static/stop.css" />
+    <link
+      rel="icon"
+      type="image/png"
+      sizes="any"
+      href="/brand/necronomicon_icon_1024.png"
+    />
+    <meta name="theme-color" content="#0B1214" />
+    <script src="https://unpkg.com/htmx.org@1.9.12"></script>
+  </head>
+  <body>
+    <header class="app-bar">
+      <div class="brand-logo-frame">
+        <img
+          src="/brand/necronomicon_icon_1024.png"
+          alt="Necronomicon logo"
+          class="brand-logo"
+        />
+      </div>
+      <div class="app-title">Necronomicon PBX</div>
+      <div class="chip"><span class="dot"></span> Agent PBX Web UI</div>
+      {% if health.status == "ok" %}
+        <div class="chip"><span class="dot"></span> PBX: Connected</div>
+      {% else %}
+        <div
+          class="chip"
+          style="border-color:#7f1d1d;color:#fca5a5;background:#1f0f0f"
+        >
+          PBX: Degraded
+        </div>
+      {% endif %}
+      <div class="chip">Token: {{ "server-side" if health.token_configured else "missing" }}</div>
+      <div style="margin-left:auto; display:flex; gap:8px; align-items:center;">
+        <a class="icon-btn" href="/health">Health</a>
+        <form action="/logout" method="post">
+          <button class="icon-btn" type="submit">Logout</button>
+        </form>
+      </div>
+    </header>
+    {% block content %}{% endblock %}
+    <script src="/static/pbx.js"></script>
+  </body>
+</html>

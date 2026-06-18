@@ -1,0 +1,85 @@
+{% if campaigns|length == 0 %}
+  <div class="msg">No PBX campaigns returned.</div>
+{% else %}
+  {% for campaign in campaigns %}
+    <div class="task-card">
+      <div class="task-card-header">
+        <div>
+          <strong>{{ campaign.title or campaign.campaign_id }}</strong>
+          <span class="task-card-title">{{ campaign.operator_agent_id }}</span>
+        </div>
+        <span class="task-badge state-{{ campaign.status }}">{{ campaign.status }}</span>
+      </div>
+      <div class="task-card-body">
+        <p class="task-summary">{{ campaign.objective or campaign.summary }}</p>
+        {% if campaign.criteria %}
+          <details class="task-history">
+            <summary>Criteria ({{ campaign.criteria|length }})</summary>
+            <ul>
+              {% for item in campaign.criteria %}
+                <li>{{ item }}</li>
+              {% endfor %}
+            </ul>
+          </details>
+        {% endif %}
+      </div>
+      {% for assignment in campaign.assignments or [] %}
+        <details class="task-history" open>
+          <summary>
+            {{ assignment.title or assignment.assignment_id }} • {{ assignment.state }}
+          </summary>
+          <div style="display:grid; gap:8px; margin-top:8px;">
+            <div class="timestamp">Target {{ assignment.target_agent_id }}</div>
+            <form
+              hx-post="/ui/pbx/campaigns/{{ campaign.campaign_id }}/followup/{{ assignment.assignment_id }}"
+              hx-target="#campaign-result-{{ assignment.assignment_id }}"
+              hx-swap="innerHTML"
+              style="display:grid; gap:8px;"
+            >
+              <input type="hidden" name="target_agent_id" value="{{ assignment.target_agent_id }}" />
+              <select name="delivery" class="icon-btn">
+                <option value="auto">Auto</option>
+                <option value="tmux">Tmux</option>
+                <option value="queue">Queue</option>
+              </select>
+              <textarea class="input input-textarea" name="message" rows="3" placeholder="Campaign follow-up"></textarea>
+              <button class="icon-btn" type="submit">Send Follow-up</button>
+            </form>
+            <form
+              hx-post="/ui/pbx/campaigns/{{ campaign.campaign_id }}/assignment/{{ assignment.assignment_id }}"
+              hx-target="#campaign-result-{{ assignment.assignment_id }}"
+              hx-swap="innerHTML"
+              style="display:grid; gap:8px;"
+            >
+              <select name="state" class="icon-btn">
+                <option value="needs_followup">Needs Follow-up</option>
+                <option value="complete">Complete</option>
+                <option value="blocked">Blocked</option>
+              </select>
+              <input class="input" name="summary" placeholder="Assignment summary" />
+              <textarea class="input input-textarea" name="detail" rows="3" placeholder="Assignment detail"></textarea>
+              <button class="icon-btn" type="submit">Report Assignment</button>
+            </form>
+            <div id="campaign-result-{{ assignment.assignment_id }}"></div>
+          </div>
+        </details>
+      {% endfor %}
+      <form
+        hx-post="/ui/pbx/campaigns/{{ campaign.campaign_id }}/finish"
+        hx-target="#campaign-finish-{{ campaign.campaign_id }}"
+        hx-swap="innerHTML"
+        style="display:grid; gap:8px; margin-top:10px;"
+      >
+        <select name="status" class="icon-btn">
+          <option value="complete">Complete</option>
+          <option value="blocked">Blocked</option>
+          <option value="canceled">Canceled</option>
+        </select>
+        <input class="input" name="summary" placeholder="Campaign finish summary" />
+        <textarea class="input input-textarea" name="detail" rows="3" placeholder="Campaign finish detail"></textarea>
+        <button class="icon-btn" type="submit">Finish Campaign</button>
+      </form>
+      <div id="campaign-finish-{{ campaign.campaign_id }}"></div>
+    </div>
+  {% endfor %}
+{% endif %}

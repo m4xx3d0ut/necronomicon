@@ -1,0 +1,115 @@
+{% extends "pbx/base.html" %}
+{% block content %}
+<div class="root-grid">
+  <aside class="sidebar">
+    <div class="sidebar-inner">
+      <div class="sidebar-section agents-section">
+        <div class="section-title">Agent PBX Agents</div>
+        <div
+          class="list"
+          id="agents-list"
+          hx-get="/ui/agents"
+          hx-trigger="load"
+          hx-swap="innerHTML"
+        >
+          {% include "pbx/partials/agents.html" %}
+        </div>
+      </div>
+      <div class="sidebar-section">
+        <div class="section-title">Queue / Nohup</div>
+        <div
+          id="queue-panel"
+          hx-get="/ui/queue"
+          hx-trigger="load"
+          hx-swap="innerHTML"
+        >
+          {% include "pbx/partials/queue.html" %}
+        </div>
+      </div>
+      <div class="sidebar-section">
+        <div class="section-title">PBX Health</div>
+        <div
+          id="pbx-health-panel"
+          hx-get="/ui/health"
+          hx-trigger="load"
+          hx-swap="innerHTML"
+        >
+          {% include "pbx/partials/health.html" %}
+        </div>
+      </div>
+    </div>
+  </aside>
+  <main class="content">
+    <div id="pane-left">
+      <section class="pane">
+        <div class="pane-header">
+          <div class="tabs">
+            <div class="tab active">Latest / Thread</div>
+            <div class="tab">Direct tmux + Queue Fallback</div>
+          </div>
+        </div>
+        <div id="thread-panel" class="messages-shell">
+          {% include "pbx/partials/thread.html" %}
+        </div>
+      </section>
+    </div>
+    <div id="pane-right">
+      <section class="pane">
+        <div class="pane-header">
+          <div class="tabs">
+            <div class="tab active">Campaigns</div>
+            <div class="tab">Forks</div>
+          </div>
+        </div>
+        <div class="messages-shell">
+          <details class="collapsible" open>
+            <summary>Campaigns / Assignments</summary>
+            <div
+              id="campaigns-panel"
+              hx-get="/ui/campaigns"
+              hx-trigger="load"
+              hx-swap="innerHTML"
+            >
+              {% include "pbx/partials/campaigns.html" %}
+            </div>
+          </details>
+          <details class="collapsible" open>
+            <summary>Forks / DAG</summary>
+            <div
+              id="forks-panel"
+              hx-get="/ui/forks"
+              hx-trigger="load"
+              hx-swap="innerHTML"
+            >
+              {% include "pbx/partials/forks.html" %}
+            </div>
+          </details>
+          <details class="collapsible">
+            <summary>Joplin</summary>
+            <div
+              id="joplin-panel"
+              hx-get="/ui/joplin"
+              hx-trigger="revealed"
+              hx-swap="innerHTML"
+            >
+              {% include "pbx/partials/joplin.html" %}
+            </div>
+          </details>
+          <details class="collapsible">
+            <summary>PR / Issue Context</summary>
+            <div
+              id="pr-issue-panel"
+              hx-get="/ui/pr-issue"
+              hx-trigger="revealed"
+              hx-swap="innerHTML"
+            >
+              {% include "pbx/partials/pr_issue.html" %}
+            </div>
+          </details>
+        </div>
+      </section>
+    </div>
+    <div id="pane-single"></div>
+  </main>
+</div>
+{% endblock %}

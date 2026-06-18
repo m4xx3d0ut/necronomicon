@@ -1,0 +1,94 @@
+{% set agent_id = (agent.agent_id or agent.id) if agent else "" %}
+<div class="messages-controls">
+  {% if agent %}
+    <div class="pane-status" data-status="{{ agent.effective_status or agent.status or 'idle' }}">
+      <span class="pane-status-dot"></span>
+      <span class="pane-status-label">{{ agent.effective_status or agent.status }}</span>
+    </div>
+    <div class="chip">{{ agent.project or "project" }}</div>
+    <div class="chip">{{ agent.metadata.pbx_mode if agent.metadata else "report" }}</div>
+  {% else %}
+    <div class="chip">No agent selected</div>
+  {% endif %}
+</div>
+<div class="messages" id="pbx-thread-messages">
+  {% if agent %}
+    <div class="msg from-pm msg-status">
+      <div class="msg-text">
+        <strong>{{ agent.name or agent_id }}</strong>
+        <br />
+        Latest: {{ agent.latest_report_status or agent.status or "unknown" }}
+        {% if agent.latest_report_created_at %}
+          • {{ agent.latest_report_created_at }}
+        {% endif %}
+        {% if agent.usage_warning %}
+          <br />Usage warning: {{ agent.usage_warning }}
+        {% endif %}
+      </div>
+      <div class="timestamp">{{ agent_id }}</div>
+    </div>
+    {% if thread.error %}
+      <div class="msg msg-error">
+        <div class="msg-text">Thread unavailable: {{ thread.error }}</div>
+      </div>
+    {% endif %}
+    {% set events = thread.events or thread.reports or thread.result or [] %}
+    {% if events|length == 0 %}
+      <div class="msg msg-log">
+        <div class="msg-text">No thread events returned. Latest report fields are shown above.</div>
+      </div>
+    {% else %}
+      {% for event in events %}
+        <div class="msg from-dev">
+          <div class="msg-text">
+            {{ event.summary or event.message or event.detail or event.command_type or event.event_type or event }}
+          </div>
+          <div class="timestamp">
+            {{ event.status or event.command_type or "event" }} • {{ event.created_at or event.ts or "" }}
+          </div>
+        </div>
+      {% endfor %}
+    {% endif %}
+    {% if agent.latest_report_action_required %}
+      <details class="collapsible" open>
+        <summary>Plan Options / Operator Input</summary>
+        <form
+          hx-post="/ui/pbx/plan/{{ agent_id }}"
+          hx-target="#delivery-result-{{ agent_id }}"
+          hx-swap="innerHTML"
+          style="display:grid; gap:8px; padding:10px;"
+        >
+          <input class="input" name="option" placeholder="Selected plan option text or /plan:N" />
+          <textarea class="input input-textarea" name="notes" rows="3" placeholder="Optional operator notes"></textarea>
+          <button class="btn" type="submit">Send Selection</button>
+        </form>
+      </details>
+    {% endif %}
+  {% else %}
+    <div class="msg">Select a PBX agent to view latest state and thread.</div>
+  {% endif %}
+</div>
+{% if agent %}
+  <div class="input-bar">
+    <form
+      hx-post="/ui/pbx/send/{{ agent_id }}"
+      hx-target="#delivery-result-{{ agent_id }}"
+      hx-swap="innerHTML"
+      style="display:flex; gap:8px; width:100%;"
+    >
+      <select name="delivery" class="icon-btn" title="Delivery mode">
+        <option value="auto">Auto</option>
+        <option value="tmux">Tmux</option>
+        <option value="queue">Queue</option>
+      </select>
+      <textarea
+        class="input input-textarea"
+        rows="3"
+        name="message"
+        placeholder="Follow up through PBX. Auto uses same-host tmux for report-mode forks and queue fallback otherwise."
+      ></textarea>
+      <button class="btn" type="submit">Send</button>
+    </form>
+  </div>
+  <div id="delivery-result-{{ agent_id }}" style="padding:0 14px 14px;"></div>
+{% endif %}
