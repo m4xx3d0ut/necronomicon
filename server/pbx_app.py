@@ -6,6 +6,8 @@ from datetime import datetime, timezone
 import json
 import logging
 import os
+import sys
+from pathlib import Path
 from typing import Any, Mapping
 
 from starlette.applications import Starlette
@@ -60,7 +62,25 @@ DEFERRED_PBX_PANELS: dict[str, str] = {
 }
 
 
-TEMPLATES = Jinja2Templates(directory="web/templates")
+def _asset_root() -> Path:
+    env_root = os.getenv("NECRONOMICON_ASSET_ROOT", "").strip()
+    candidates: list[Path] = []
+    if env_root:
+        candidates.append(Path(env_root).expanduser())
+    candidates.extend(
+        [
+            Path(__file__).resolve().parent.parent,
+            Path(sys.prefix) / "share" / "necronomicon",
+        ]
+    )
+    for candidate in candidates:
+        if (candidate / "web" / "templates").is_dir():
+            return candidate
+    return candidates[0]
+
+
+ASSET_ROOT = _asset_root()
+TEMPLATES = Jinja2Templates(directory=str(ASSET_ROOT / "web" / "templates"))
 
 
 def _time_hm(value: str) -> str:
@@ -722,15 +742,15 @@ def create_app(
         Route("/login", login, methods=["POST"]),
         Route("/logout", logout, methods=["POST"]),
     ]
-    if os.path.isdir("web/static"):
-        routes.append(
-            Mount("/static", StaticFiles(directory="web/static"), name="static")
-        )
-    if os.path.isdir("style/necronomicon_brand_pack"):
+    static_dir = ASSET_ROOT / "web" / "static"
+    if static_dir.is_dir():
+        routes.append(Mount("/static", StaticFiles(directory=static_dir), name="static"))
+    brand_dir = ASSET_ROOT / "style" / "necronomicon_brand_pack"
+    if brand_dir.is_dir():
         routes.append(
             Mount(
                 "/brand",
-                StaticFiles(directory="style/necronomicon_brand_pack"),
+                StaticFiles(directory=brand_dir),
                 name="brand",
             )
         )

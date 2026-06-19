@@ -8,7 +8,7 @@ PRECOMMIT=$(VENV)/bin/pre-commit
 BACKEND_PORT?=8800
 BACKEND_HOST?=0.0.0.0
 
-.PHONY: setup dev dev-backend dev-backend-noreload dev-codex codex-ada test fmt lint smoke-codex smoke-codex-local hooks build clean kill reset-db
+.PHONY: setup dev dev-backend dev-backend-noreload dev-codex codex-ada test fmt lint smoke-codex smoke-codex-local hooks build wheelhouse clean kill reset-db
 .PHONY: smoke-codex-mcp
 .PHONY: smoke-codex-local-done
 .PHONY: mcp-task-registry mcp-task-registry-health mcp-task-registry-supervise
@@ -107,8 +107,10 @@ smoke-tasks:
 hooks:
 	$(PRECOMMIT) run --all-files
 
-build:
-	@echo "Build steps TBD (Docker/compose)"
+build: wheelhouse
+
+wheelhouse:
+	scripts/build_wheelhouse.sh --out dist/necronomicon-wheelhouse --python "$(PY)"
 
 clean:
 	rm -rf $(VENV) .pytest_cache .ruff_cache htmlcov coverage.xml

@@ -3,10 +3,10 @@ requires = ["setuptools>=67", "wheel"]
 build-backend = "setuptools.build_meta"
 
 [project]
-name = "core-dev-pm-chat-htmx"
+name = "necronomicon"
 version = "0.1.0"
-description = "Starlette HTMX chat with SSE and Codex adapter"
-readme = "CONCEPT.md"
+description = "Agent PBX web UI with host-local tmux controls"
+readme = "README.md"
 license = { text = "Apache-2.0" }
 requires-python = ">=3.10"
 dependencies = [
@@ -23,6 +23,10 @@ dependencies = [
   "psycopg[binary]>=3.1",
   "alembic>=1.13",
 ]
+
+[project.urls]
+Homepage = "https://github.com/m4xx3d0ut/necronomicon"
+Repository = "https://github.com/m4xx3d0ut/necronomicon"
 
 [project.optional-dependencies]
 dev = [
@@ -47,3 +51,27 @@ ignore = []
 
 [tool.setuptools.packages.find]
 include = ["server*"]
+
+[tool.setuptools.data-files]
+"share/necronomicon/web/static" = [
+  "web/static/*.css",
+  "web/static/*.js",
+]
+"share/necronomicon/web/templates" = [
+  "web/templates/*.html",
+]
+"share/necronomicon/web/templates/partials" = [
+  "web/templates/partials/*.html",
+]
+"share/necronomicon/web/templates/pbx" = [
+  "web/templates/pbx/*.html",
+]
+"share/necronomicon/web/templates/pbx/partials" = [
+  "web/templates/pbx/partials/*.html",
+]
+"share/necronomicon/style" = [
+  "style/*.ttf",
+]
+"share/necronomicon/style/necronomicon_brand_pack" = [
+  "style/necronomicon_brand_pack/*",
+]

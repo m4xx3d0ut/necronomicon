@@ -20,6 +20,74 @@ the repo for reference, but they are not the primary way to run Necronomicon.
 
 ## Quick Start
 
+### One-line release install
+
+When release artifacts are published, install the latest wheelhouse with:
+
+```bash
+curl -fsSL https://github.com/m4xx3d0ut/necronomicon/releases/latest/download/install-necronomicon.sh | sh
+export AGENT_PBX_URL=http://127.0.0.1:8767
+export AGENT_PBX_TOKEN=<server-side-token>
+necronomicon-pbx-web
+```
+
+Set `NECRONOMICON_INSTALL_BASE_URL` when hosting the same artifacts somewhere
+else.
+
+### Install from downloaded artifacts
+
+Download both release assets into the same directory:
+
+```text
+install-necronomicon.sh
+necronomicon-wheelhouse.tar.gz
+```
+
+Then install from that local artifact directory:
+
+```bash
+chmod +x install-necronomicon.sh
+NECRONOMICON_INSTALL_BASE_URL="file://$(pwd)" ./install-necronomicon.sh
+necronomicon-pbx-web
+```
+
+The installer uses the active virtual environment when `VIRTUAL_ENV` is set.
+Otherwise it creates a standalone venv under
+`${XDG_DATA_HOME:-~/.local/share}/necronomicon` and writes a
+`necronomicon-pbx-web` wrapper to `~/.local/bin`.
+
+### Build and install from a local wheelhouse
+
+```bash
+scripts/build_wheelhouse.sh --out dist/necronomicon-wheelhouse
+python -m venv .venv
+source .venv/bin/activate
+python -m pip install --no-index --find-links dist/necronomicon-wheelhouse necronomicon
+necronomicon-pbx-web
+```
+
+The build script also writes `dist/necronomicon-wheelhouse.tar.gz` and
+`dist/install-necronomicon.sh` for release upload.
+
+Release bundles should include:
+
+```text
+install-necronomicon.sh
+necronomicon-wheelhouse.tar.gz
+```
+
+Versioned GitHub releases are published by pushing a `v*` tag to GitHub after
+updating `pyproject.toml`. The release workflow verifies that the tag matches
+the package version, builds the wheelhouse, and uploads both assets to that
+tag's GitHub release:
+
+```bash
+git tag v0.1.0
+git push github v0.1.0
+```
+
+### Source checkout
+
 Install the Python app dependencies:
 
 ```bash
