@@ -137,3 +137,7 @@ Legacy PM/DEV orchestration, Codex adapters, task-registry MCP routes, local
 chat/task database authority, apply/auth flows, provider settings, and PM
 workspaces are no longer the active runtime path. Use the PBX web UI for current
 operator work.
+
+## License
+
+Apache License 2.0. See [LICENSE](LICENSE).
