@@ -115,6 +115,36 @@ const THREADS = {
   ],
 };
 
+const TMUX_FIXTURE = {
+  panes: [
+    {
+      session_name: "agent-pbx",
+      window_index: "0",
+      pane_index: "2",
+      pane_id: "%12",
+      active: true,
+      current_command: "codex",
+      title: "necronomicon",
+      cwd: "/home/demo/necronomicon",
+      width: 144,
+      height: 42,
+      history_size: 640,
+      window_name: "pbx-web-ui",
+    },
+  ],
+  captures: {
+    "%12": [
+      "codex-necronomicon  report-mode fork",
+      "Agent PBX: direct tmux channel active",
+      "",
+      "> Review the PBX campaign and keep fallback visible.",
+      "",
+      "Stage 6: delivery audit written",
+      "Stage 7: release gate running",
+    ].join("\n"),
+  },
+};
+
 const CAMPAIGNS = [
   {
     campaign_id: "camp-necronomicon-pbx-ui",
@@ -453,6 +483,19 @@ async function replaceFragment(page, selector, url, options = {}) {
   );
 }
 
+async function loadThread(page, agentId) {
+  await replaceFragment(
+    page,
+    "#thread-panel",
+    `/ui/thread/${encodeURIComponent(agentId)}`,
+  );
+  await replaceFragment(
+    page,
+    `#tmux-panel-${agentId}`,
+    `/ui/tmux/${encodeURIComponent(agentId)}`,
+  );
+}
+
 async function runCapture(args) {
   fs.mkdirSync(path.dirname(args.out), { recursive: true });
   fs.mkdirSync(args.framesDir, { recursive: true });
@@ -490,6 +533,8 @@ async function runCapture(args) {
         BASIC_AUTH_PASS: "",
         CORS_ALLOW_ORIGINS: "*",
         PBX_UI_REFRESH_SECONDS: "30",
+        PBX_TMUX_REFRESH_SECONDS: "30",
+        PBX_TMUX_FIXTURE_JSON: JSON.stringify(TMUX_FIXTURE),
       },
       stdio: ["ignore", "pipe", "pipe"],
     },
@@ -551,19 +596,15 @@ async function runCapture(args) {
       { timeout: 5000 },
     );
 
-    await replaceFragment(page, "#thread-panel", "/ui/thread/codex-necronomicon");
+    await loadThread(page, "codex-necronomicon");
     await page.waitForTimeout(250);
     await captureFrame(page, args.framesDir, 1);
 
-    await replaceFragment(
-      page,
-      "#thread-panel",
-      "/ui/thread/operator-2-fork-codex-necronomicon-136990b7",
-    );
+    await loadThread(page, "operator-2-fork-codex-necronomicon-136990b7");
     await page.waitForTimeout(250);
     await captureFrame(page, args.framesDir, 2);
 
-    await replaceFragment(page, "#thread-panel", "/ui/thread/codex-necronomicon");
+    await loadThread(page, "codex-necronomicon");
     await page.locator("#thread-panel textarea[name='message']").fill(
       "Review the PBX campaign, prefer auto delivery, and keep fallback visible.",
     );
@@ -591,7 +632,7 @@ async function runCapture(args) {
     await page.waitForTimeout(250);
     await captureFrame(page, args.framesDir, 4);
 
-    await replaceFragment(page, "#thread-panel", "/ui/thread/nohup-docs-worker");
+    await loadThread(page, "nohup-docs-worker");
     await page.waitForTimeout(250);
     await captureFrame(page, args.framesDir, 5);
 

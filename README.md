@@ -7,7 +7,8 @@
 Necronomicon is now a host-served Agent PBX web UI. The active runtime is a
 Starlette + HTMX backend-for-frontend that serves browser-safe PBX panels from
 `server/app.py` through `server/pbx_app.py`, `server/pbx_client.py`, and
-`server/pbx_delivery.py`.
+`server/pbx_delivery.py`. Local same-host tmux discovery, capture, and key
+helpers live in `server/pbx_tmux.py`.
 
 Agent PBX is the source of truth. The browser never receives `AGENT_PBX_TOKEN`;
 all Agent PBX HTTP calls happen server-side and the UI only receives derived
@@ -48,6 +49,8 @@ export BASIC_AUTH_USER=operator
 export BASIC_AUTH_PASS=<password>
 export CORS_ALLOW_ORIGINS=http://localhost:8800
 export PBX_UI_REFRESH_SECONDS=12
+export PBX_TMUX_REFRESH_SECONDS=4
+export PBX_TMUX_CAPTURE_LINES=200
 ```
 
 ## What The UI Provides
@@ -55,6 +58,8 @@ export PBX_UI_REFRESH_SECONDS=12
 - Agent roster with status, project, action-required, queue, and star badges.
 - Latest/thread panel backed by `GET /v1/agents/{agent_id}/thread`.
 - Delivery composer with `auto`, `tmux`, and `queue` modes.
+- Direct tmux pane discovery, manual pane selection, detach/disable controls,
+  live pane capture, and safe Escape/Ctrl-C helpers.
 - Plan option dispatch when an agent report requests operator input.
 - Campaign and assignment panels for follow-up, report, and finish actions.
 - Forks/DAG visibility, including tmux pane and host metadata.
@@ -63,6 +68,8 @@ export PBX_UI_REFRESH_SECONDS=12
 - Read-only PR and issue context lookup.
 - PBX health/admin panel with token configured state, daemon URL, fetch errors,
   and deferred parity gaps.
+- Delivery audit panel showing sent/queued/fallback results, target pane,
+  fallback reason, and timestamp.
 
 ## Delivery Semantics
 
@@ -70,11 +77,17 @@ export PBX_UI_REFRESH_SECONDS=12
 
 - Same-host, report-mode forks with valid tmux pane metadata receive direct tmux
   input by default.
+- Direct tmux sends use TUI-compatible buffer paste, bracketed paste by default,
+  and a separate Enter submit. `PBX_WEB_TMUX_BRACKETED_PASTE=0` disables
+  bracketed paste if a host needs the escape hatch.
 - Nohup, non-local, missing pane, non-report-mode, or explicit `queue` delivery
   uses the Agent PBX queue.
 - Explicit `tmux` falls back to queue when tmux is not usable.
 - If a tmux command fails, the web UI queues the command and reports the
   fallback status in the action result.
+- Web-originated direct tmux sends are visible in the local Delivery Audit panel
+  and are best-effort recorded to PBX as operator reports. PBX queue and
+  campaign paths keep their normal PBX command/campaign history.
 - The web UI never polls as callers in report mode. `/events/pbx` is only
   browser-side derived snapshot refresh; caller command pickup remains explicit
   nohup behavior owned by Agent PBX sessions.
@@ -110,9 +123,8 @@ and deferred parity gaps.
 Focused PBX validation:
 
 ```bash
-python -m py_compile server/app.py server/pbx_app.py server/pbx_client.py server/pbx_delivery.py
-python -m pytest -q tests/test_pbx_client.py tests/test_pbx_delivery.py
-python -m pytest -q tests/test_pbx_app.py -rs
+python -m py_compile server/app.py server/pbx_app.py server/pbx_client.py server/pbx_delivery.py server/pbx_tmux.py
+PYTHONPATH="$PWD/.venv/lib/python3.10/site-packages" python -m pytest -q tests/test_pbx_client.py tests/test_pbx_delivery.py tests/test_pbx_tmux.py tests/test_pbx_app.py
 git diff --check
 ```
 

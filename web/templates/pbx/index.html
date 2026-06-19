@@ -106,6 +106,17 @@
               {% include "pbx/partials/pr_issue.html" %}
             </div>
           </details>
+          <details class="collapsible" open>
+            <summary>Delivery Audit</summary>
+            <div
+              id="delivery-audit-panel"
+              hx-get="/ui/delivery-audit"
+              hx-trigger="load, every 8s"
+              hx-swap="innerHTML"
+            >
+              {% include "pbx/partials/delivery_audit.html" %}
+            </div>
+          </details>
         </div>
       </section>
     </div>

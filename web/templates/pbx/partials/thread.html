@@ -33,6 +33,14 @@
       </div>
     {% endif %}
     {% set events = thread.events or thread.reports or thread.result or [] %}
+    {% set plan = namespace(options=[]) %}
+    {% for event in events %}
+      {% if plan.options|length == 0 and event.plan_options %}
+        {% set plan.options = event.plan_options %}
+      {% elif plan.options|length == 0 and event.metadata and event.metadata.plan_options %}
+        {% set plan.options = event.metadata.plan_options %}
+      {% endif %}
+    {% endfor %}
     {% if events|length == 0 %}
       <div class="msg msg-log">
         <div class="msg-text">No thread events returned. Latest report fields are shown above.</div>
@@ -52,6 +60,30 @@
     {% if agent.latest_report_action_required %}
       <details class="collapsible" open>
         <summary>Plan Options / Operator Input</summary>
+        {% if plan.options %}
+          <div class="plan-list">
+            {% for option in plan.options %}
+              {% set option_text = option.id ~ ": " ~ option.label if option is mapping else option %}
+              <form
+                class="plan-option-row"
+                hx-post="/ui/pbx/plan/{{ agent_id }}"
+                hx-target="#delivery-result-{{ agent_id }}"
+                hx-swap="innerHTML"
+              >
+                <input type="hidden" name="option" value="{{ option_text }}" />
+                <select name="delivery" class="icon-btn" title="Delivery mode">
+                  <option value="auto">Auto</option>
+                  <option value="tmux">Tmux</option>
+                  <option value="queue">Queue</option>
+                </select>
+                <button class="icon-btn" type="submit">{{ option_text }}</button>
+              </form>
+              {% if option is mapping and option.description %}
+                <div class="timestamp">{{ option.description }}</div>
+              {% endif %}
+            {% endfor %}
+          </div>
+        {% endif %}
         <form
           hx-post="/ui/pbx/plan/{{ agent_id }}"
           hx-target="#delivery-result-{{ agent_id }}"
@@ -60,6 +92,11 @@
         >
           <input class="input" name="option" placeholder="Selected plan option text or /plan:N" />
           <textarea class="input input-textarea" name="notes" rows="3" placeholder="Optional operator notes"></textarea>
+          <select name="delivery" class="icon-btn" title="Delivery mode">
+            <option value="auto">Auto</option>
+            <option value="tmux">Tmux</option>
+            <option value="queue">Queue</option>
+          </select>
           <button class="btn" type="submit">Send Selection</button>
         </form>
       </details>
@@ -69,6 +106,17 @@
   {% endif %}
 </div>
 {% if agent %}
+  <details class="collapsible tmux-collapsible" open>
+    <summary>Direct tmux / Live Pane</summary>
+    <div
+      id="tmux-panel-{{ agent_id }}"
+      hx-get="/ui/tmux/{{ agent_id }}"
+      hx-trigger="load, every {{ tmux_refresh_seconds or 4 }}s"
+      hx-swap="innerHTML"
+    >
+      <div class="tree-placeholder">Loading tmux pane state...</div>
+    </div>
+  </details>
   <div class="input-bar">
     <form
       hx-post="/ui/pbx/send/{{ agent_id }}"

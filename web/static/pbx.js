@@ -6,6 +6,7 @@ function refreshPbxPanels() {
     ["#forks-panel", "/ui/forks"],
     ["#queue-panel", "/ui/queue"],
     ["#pbx-health-panel", "/ui/health"],
+    ["#delivery-audit-panel", "/ui/delivery-audit"],
   ];
   targets.forEach(([selector, url]) => {
     const el = document.querySelector(selector);

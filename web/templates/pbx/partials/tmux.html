@@ -1,0 +1,140 @@
+{% set selected = tmux.selected_pane %}
+{% set capture = tmux.capture %}
+<div class="tmux-card">
+  <div class="task-card-header">
+    <div>
+      <strong>Direct tmux</strong>
+      <span class="task-card-title">{{ agent_id }}</span>
+    </div>
+    <span class="task-badge state-{{ capture.level if capture else tmux.status }}">
+      {{ capture.level if capture else tmux.status }}
+    </span>
+  </div>
+  {% if tmux.action_error %}
+    <div class="msg msg-error">
+      <div class="msg-text">{{ tmux.action_error }}</div>
+    </div>
+  {% endif %}
+  <div class="task-card-body">
+    <dl>
+      <div>
+        <dt>Pane</dt>
+        <dd>
+          {% if selected %}
+            {{ selected.pane_id }} · {{ selected.target_label }}
+          {% else %}
+            —
+          {% endif %}
+        </dd>
+      </div>
+      <div>
+        <dt>Reason</dt>
+        <dd>{{ tmux.reason or "ready" }}</dd>
+      </div>
+      <div>
+        <dt>Direct</dt>
+        <dd>{{ "enabled" if tmux.direct_enabled else "disabled" }}</dd>
+      </div>
+      {% if tmux.delivery %}
+        <div>
+          <dt>Auto delivery</dt>
+          <dd>{{ tmux.delivery.channel }} · {{ tmux.delivery.reason }}</dd>
+        </div>
+      {% endif %}
+    </dl>
+    <div class="tmux-controls">
+      <form
+        hx-post="/ui/tmux/{{ agent_id }}/config"
+        hx-target="#tmux-panel-{{ agent_id }}"
+        hx-swap="innerHTML"
+      >
+        <input type="hidden" name="action" value="auto" />
+        <button class="icon-btn" type="submit">Auto-match</button>
+      </form>
+      <form
+        hx-post="/ui/tmux/{{ agent_id }}/config"
+        hx-target="#tmux-panel-{{ agent_id }}"
+        hx-swap="innerHTML"
+      >
+        <input
+          type="hidden"
+          name="action"
+          value="{{ 'disable' if tmux.direct_enabled else 'enable' }}"
+        />
+        <button class="icon-btn" type="submit">
+          {{ "Disable Direct" if tmux.direct_enabled else "Enable Direct" }}
+        </button>
+      </form>
+      <form
+        hx-post="/ui/tmux/{{ agent_id }}/config"
+        hx-target="#tmux-panel-{{ agent_id }}"
+        hx-swap="innerHTML"
+      >
+        <input type="hidden" name="action" value="detach" />
+        <button class="icon-btn" type="submit">Detach</button>
+      </form>
+    </div>
+    <form
+      class="tmux-select"
+      hx-post="/ui/tmux/{{ agent_id }}/config"
+      hx-target="#tmux-panel-{{ agent_id }}"
+      hx-swap="innerHTML"
+    >
+      <input type="hidden" name="action" value="select" />
+      <select class="input" name="pane_id">
+        {% for pane in tmux.panes %}
+          <option
+            value="{{ pane.pane_id }}"
+            {{ "selected" if selected and selected.pane_id == pane.pane_id else "" }}
+          >
+            {{ pane.pane_id }} · {{ pane.target_label }} · score {{ pane.score }}
+          </option>
+        {% endfor %}
+      </select>
+      <button class="icon-btn" type="submit">Select Pane</button>
+    </form>
+    {% if selected %}
+      <div class="tmux-key-row">
+        <form
+          hx-post="/ui/tmux/{{ agent_id }}/key"
+          hx-target="#delivery-result-{{ agent_id }}"
+          hx-swap="innerHTML"
+        >
+          <input type="hidden" name="key" value="Escape" />
+          <button class="icon-btn" type="submit">Escape</button>
+        </form>
+        <form
+          hx-post="/ui/tmux/{{ agent_id }}/key"
+          hx-target="#delivery-result-{{ agent_id }}"
+          hx-swap="innerHTML"
+        >
+          <input type="hidden" name="key" value="Ctrl-C" />
+          <button class="icon-btn" type="submit">Ctrl-C</button>
+        </form>
+      </div>
+    {% endif %}
+    {% if capture %}
+      <pre class="tmux-stream">{{ capture.text or "(pane is blank)" }}</pre>
+      <div class="timestamp">
+        {{ capture.lines }} lines · pane {{ capture.pane_id }}
+      </div>
+    {% else %}
+      <div class="tree-placeholder">
+        {{ tmux.reason or "No tmux capture available." }}
+      </div>
+    {% endif %}
+    {% if tmux.panes %}
+      <details class="task-history">
+        <summary>Candidate panes ({{ tmux.panes|length }})</summary>
+        <ul>
+          {% for pane in tmux.panes %}
+            <li>
+              {{ pane.pane_id }} · {{ pane.target_label }} · score {{ pane.score }}
+              · {{ pane.current_command }} · {{ pane.cwd }}
+            </li>
+          {% endfor %}
+        </ul>
+      </details>
+    {% endif %}
+  </div>
+</div>

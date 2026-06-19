@@ -38,6 +38,15 @@ class PBXClientProtocol(Protocol):
     ) -> PBXActionResult:
         ...
 
+    async def record_delivery_audit(
+        self,
+        *,
+        target: Any,
+        message: str,
+        delivery: Mapping[str, Any],
+    ) -> PBXActionResult:
+        ...
+
     async def send_campaign_followup(
         self,
         *,
@@ -335,6 +344,48 @@ class PBXHTTPClient:
             ok=True,
             channel="queue",
             summary=f"Queued {command_type} for {agent_id}",
+            data=_result_dict(data),
+        )
+
+    async def record_delivery_audit(
+        self,
+        *,
+        target: Any,
+        message: str,
+        delivery: Mapping[str, Any],
+    ) -> PBXActionResult:
+        project = "agent-pbx"
+        metadata = getattr(target, "metadata", {}) or {}
+        if isinstance(metadata, Mapping):
+            project = str(metadata.get("project") or project)
+        agent_id = getattr(target, "agent_id", "")
+        pane_id = delivery.get("tmux_pane_id") if isinstance(delivery, Mapping) else ""
+        data = await self._first_json(
+            "POST",
+            (
+                f"/v1/agents/{self.operator_agent_id}/reports",
+                f"/api/agents/{self.operator_agent_id}/reports",
+            ),
+            json_payload={
+                "project": project,
+                "status": "sent",
+                "summary": f"Direct tmux send to {agent_id}",
+                "detail": (
+                    "Necronomicon web UI delivered input directly to tmux "
+                    f"pane {pane_id or 'unknown'}."
+                ),
+                "metadata": {
+                    "source": "necronomicon_web_ui",
+                    "target_agent_id": agent_id,
+                    "message_preview": message[:240],
+                    "delivery": dict(delivery),
+                },
+            },
+        )
+        return PBXActionResult(
+            ok=True,
+            channel="pbx",
+            summary=f"Recorded direct tmux audit for {agent_id}",
             data=_result_dict(data),
         )
 

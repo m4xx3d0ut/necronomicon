@@ -1,0 +1,41 @@
+{% if records|length == 0 %}
+  <div class="tree-placeholder">No web delivery actions recorded yet.</div>
+{% else %}
+  {% for record in records %}
+    <div class="task-card compact-card">
+      <div class="task-card-header">
+        <div>
+          <strong>{{ record.channel|upper }}</strong>
+          <span class="task-card-title">{{ record.agent_id }}</span>
+        </div>
+        <span class="task-badge state-{{ 'done' if record.ok else 'blocked' }}">
+          {{ "sent" if record.ok else "failed" }}
+        </span>
+      </div>
+      <div class="task-card-body">
+        <div>{{ record.summary }}</div>
+        <dl>
+          <div>
+            <dt>Time</dt>
+            <dd>{{ record.created_at|epoch_hm }}</dd>
+          </div>
+          <div>
+            <dt>Mode</dt>
+            <dd>{{ record.requested }}</dd>
+          </div>
+          <div>
+            <dt>Pane</dt>
+            <dd>{{ record.tmux_pane_id or "—" }}</dd>
+          </div>
+          <div>
+            <dt>Fallback</dt>
+            <dd>{{ record.fallback_reason or "—" }}</dd>
+          </div>
+        </dl>
+        {% if record.detail %}
+          <div class="timestamp">{{ record.detail }}</div>
+        {% endif %}
+      </div>
+    </div>
+  {% endfor %}
+{% endif %}

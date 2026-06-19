@@ -3,6 +3,7 @@ from typing import Any, Mapping
 import pytest
 
 from server.pbx_client import PBXHTTPClient
+from server.pbx_delivery import DeliveryTarget
 
 
 def test_browser_safe_config_redacts_token_and_userinfo():
@@ -177,3 +178,27 @@ async def test_pr_and_issue_context_prefer_v1_read_only_routes():
     assert issue == {"number": 8}
     assert client.requests[0] == ("GET", "/v1/agents/a/pull-requests/7", None)
     assert client.requests[1] == ("GET", "/v1/agents/a/issues/8", None)
+
+
+@pytest.mark.anyio("asyncio")
+async def test_direct_delivery_audit_uses_operator_report_endpoint():
+    client = RecordingPBXClient(
+        {"/v1/agents/operator-web/reports": {"report_id": "report-1"}}
+    )
+    target = DeliveryTarget(
+        agent_id="a",
+        metadata={"project": "necronomicon"},
+    )
+
+    result = await client.record_delivery_audit(
+        target=target,
+        message="/status",
+        delivery={"tmux_pane_id": "%1", "requested": "auto"},
+    )
+
+    assert result.ok is True
+    assert client.requests[0][0] == "POST"
+    assert client.requests[0][1] == "/v1/agents/operator-web/reports"
+    assert client.requests[0][2]["status"] == "sent"
+    assert client.requests[0][2]["metadata"]["target_agent_id"] == "a"
+    assert client.requests[0][2]["metadata"]["delivery"]["tmux_pane_id"] == "%1"

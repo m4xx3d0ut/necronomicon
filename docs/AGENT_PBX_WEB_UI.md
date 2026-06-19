@@ -12,6 +12,8 @@ Active entrypoint:
   and browser-safe rendering.
 - `server/pbx_client.py` is the server-side Agent PBX HTTP client.
 - `server/pbx_delivery.py` resolves direct tmux versus queue delivery.
+- `server/pbx_tmux.py` owns local same-host tmux discovery, capture, scoring,
+  direct paste, and safe key helpers.
 - `web/templates/pbx/` and `web/static/pbx.js` provide the active browser UI.
 
 Source-of-truth boundaries:
@@ -72,6 +74,12 @@ Web server and browser-safety environment:
 | `CORS_ALLOW_ORIGINS` | Comma-separated CORS allow-list; default `*`. |
 | `RATE_LIMIT_PER_MIN` | Request rate limit used by shared security middleware. |
 | `PBX_UI_REFRESH_SECONDS` | Browser snapshot refresh interval; minimum 5 seconds. |
+| `PBX_TMUX_REFRESH_SECONDS` | Live pane refresh interval; default 4 seconds. |
+| `PBX_TMUX_CAPTURE_LINES` | Lines captured from the selected tmux pane; default 200. |
+| `PBX_TMUX_IDLE_SECONDS` | Age before unchanged capture is shown as idle; default 60. |
+| `PBX_TMUX_STALE_SECONDS` | Age before unchanged capture is shown as stale; default 300. |
+| `PBX_WEB_TMUX_BRACKETED_PASTE` | Set `0` to disable bracketed paste. |
+| `PBX_WEB_TMUX_SUBMIT_DELAY_SECONDS` | Delay before separate Enter submit; default `0.08`. |
 | `DEBUG` | Set `1` for Starlette debug mode. |
 
 Run the active PBX web UI:
@@ -100,6 +108,9 @@ Same-host assumptions for direct tmux:
 - The fork or agent metadata includes a host id matching `PBX_HOST_ID`,
   `AGENT_PBX_HOST_ID`, or `HOSTNAME`, or marks `same_host` as true.
 - The host has `tmux` available and the web UI process can paste into the pane.
+- Manual pane selection and per-agent direct toggles are stored in the running
+  web process. They are not persisted to PBX until PBX exposes a web-safe
+  settings API.
 
 ## UI Panels
 
@@ -125,15 +136,42 @@ are returned, the panel still shows latest report fields from the roster
 snapshot.
 
 When the selected agent reports `latest_report_action_required`, the panel shows
-a Plan Options / Operator Input form. Submitting that form sends a message like:
+Plan Options / Operator Input controls. If PBX returns structured
+`plan_options` on thread/report items, the web UI renders each option as a
+selectable action with `auto`, `tmux`, or `queue` delivery. The manual input
+remains available for `/plan:N` or free-form option text and sends a message
+like:
 
 ```text
 Selected plan option: <option>
 Operator notes: <notes>
 ```
 
-Delivery for plan selections uses the same `auto` resolver as normal follow-up
+Delivery for plan selections uses the same resolver as normal follow-up
 delivery.
+
+### Direct tmux / Live Pane
+
+The selected-agent view includes a Direct tmux / Live Pane panel. It uses local
+host tmux commands only; it does not call PBX as a caller and does not drain
+queues.
+
+The panel provides:
+
+- pane discovery using TUI-style `tmux list-panes` fields,
+- cwd/project/agent scoring,
+- metadata pane preference,
+- exact unavailable reasons for no pane, ambiguous match, disabled direct mode,
+  invalid metadata, or tmux failure,
+- auto-match, manual select, detach, and per-agent direct enable/disable
+  controls,
+- `capture-pane` output with active/idle/stale/unavailable liveness,
+- safe direct key helpers for Escape and Ctrl-C.
+
+Manual pane selection and direct toggles affect the delivery resolver for the
+running web process. `Detach` clears the selected pane and disables direct tmux
+for that agent so subsequent `auto` delivery queues until direct mode is
+re-enabled.
 
 ### Delivery Composer
 
@@ -145,6 +183,10 @@ Each selected agent has a composer with three modes:
 - `queue`: always post to the PBX command queue.
 
 Queued delivery posts to `/v1/commands` with command type `send_input`.
+
+The composer preserves multiline input and slash commands exactly. Direct tmux
+delivery uses TUI-compatible buffer paste, bracketed paste by default, and a
+separate Enter submit.
 
 ### Campaigns / Assignments
 
@@ -215,6 +257,29 @@ GET /v1/agents/{agent_id}/issues/{number}
 Merge, comment, close, and issue-clear actions are intentionally deferred until
 PBX exposes stable web-safe mutation APIs.
 
+The web UI can send safe review/mitigation prompt helpers for fetched context.
+Those prompts use the same `auto`/`tmux`/`queue` delivery resolver as the main
+composer.
+
+### Delivery Audit
+
+The Delivery Audit panel is a local web ledger for operator-visible delivery
+results. It shows queued, tmux-sent, queued-after-fallback, and failed actions
+with target agent, requested mode, selected channel, pane, fallback reason, and
+timestamp.
+
+PBX remains authoritative for queue and campaign history. Web-originated direct
+tmux sends are best-effort recorded to PBX as operator reports through:
+
+```text
+POST /v1/agents/{operator_agent_id}/reports
+```
+
+This is the closest public PBX-supported audit equivalent when Necronomicon, not
+the PBX operator service, owns the local tmux paste. If that report call fails,
+the direct send result remains visible in the local Delivery Audit panel and the
+action result shows the audit failure.
+
 ### PBX Health / Admin
 
 The health panel is derived from snapshot status and `browser_safe_config()`.
@@ -236,6 +301,7 @@ The resolver uses:
 - `metadata.tmux_pane_id` or `fork.tmux_pane_id`,
 - `metadata.pbx_mode`,
 - `metadata.pbx_nohup_explicit`,
+- web-local `metadata.tmux_direct_enabled`,
 - `metadata.same_host`,
 - host metadata keys `local_codex_host_id`, `codex_host_id`, and `host_id`.
 
@@ -243,6 +309,7 @@ The resolver uses:
 
 - the target has a valid tmux pane id,
 - the target is not nohup,
+- direct tmux is not disabled for the selected agent,
 - `pbx_mode` is `report`,
 - the target is same-host.
 
@@ -260,12 +327,20 @@ message through Agent PBX with:
   "type": "send_input",
   "payload": {
     "message": "<message>",
-    "fallback_from": "tmux"
+    "fallback_from": "tmux",
+    "fallback_reason": "<tmux error>",
+    "requested_delivery": "auto",
+    "tmux_pane_id": "%12"
   }
 }
 ```
 
-The UI renders the fallback summary and details in the action result.
+The UI renders the fallback summary, pane, reason, and timestamp in the action
+result and Delivery Audit panel.
+
+Structured delivery logs are emitted server-side with fields for agent id,
+requested mode, selected channel, decision reason, tmux pane, success state, and
+fallback reason.
 
 ## Agent PBX HTTP Routes
 
@@ -335,6 +410,20 @@ Payload:
 
 The versioned endpoint uses the field `type`. The legacy field
 `command_type` is not sent to `/v1/commands`.
+
+### Direct tmux Audit
+
+When a direct tmux paste succeeds from the web host, Necronomicon makes a
+best-effort audit report as the configured operator:
+
+```text
+POST /v1/agents/{operator_agent_id}/reports
+```
+
+The report metadata includes `source: necronomicon_web_ui`,
+`target_agent_id`, a short `message_preview`, and the delivery decision. This
+does not replace PBX command/campaign history; it fills the gap where the web
+host, rather than the PBX operator service, performed the local tmux paste.
 
 ### Campaign Actions
 
@@ -434,16 +523,21 @@ daemon exposes a browser-safe event contract.
 Docs and PBX-focused validation:
 
 ```bash
-rg -n "Agent PBX|/v1/commands|PBX_UI_REFRESH_SECONDS" README.md docs/AGENT_PBX_WEB_UI.md config/.env.example
-python -m py_compile server/app.py server/pbx_app.py server/pbx_client.py server/pbx_delivery.py
-python -m pytest -q tests/test_pbx_client.py tests/test_pbx_delivery.py
+rg -n "Agent PBX|/v1/commands|PBX_TMUX_REFRESH_SECONDS" README.md docs/AGENT_PBX_WEB_UI.md config/.env.example
+python -m py_compile server/app.py server/pbx_app.py server/pbx_client.py server/pbx_delivery.py server/pbx_tmux.py
+PYTHONPATH="$PWD/.venv/lib/python3.10/site-packages" python -m pytest -q tests/test_pbx_client.py tests/test_pbx_delivery.py tests/test_pbx_tmux.py tests/test_pbx_app.py
 git diff --check
 ```
 
-App rendering tests:
+If ambient `python` does not have Jinja2 but `.venv` does, keep using the
+`PYTHONPATH` form above so app rendering tests are not skipped. In the current
+operator environment, ambient `python` resolves to the Agent PBX venv while the
+Necronomicon rendering dependencies are in this repo's `.venv`.
+
+App rendering tests alone:
 
 ```bash
-python -m pytest -q tests/test_pbx_app.py -rs
+PYTHONPATH="$PWD/.venv/lib/python3.10/site-packages" python -m pytest -q tests/test_pbx_app.py -rs
 ```
 
 Those tests require `jinja2`, `python-multipart`, `httpx`, and the Starlette
@@ -479,6 +573,10 @@ health panel:
   comment, close, and issue-clear remain TUI or future PBX API actions.
 - `slash_command_catalog`: custom slash commands need a PBX/TUI catalog endpoint
   before the web UI can render the same shortcut catalog.
+- `joplin_advanced_note_flows`: the web UI creates scoped documents but does
+  not expose browse, edit, log, copy, or sync flows in this pass.
+- `pr_issue_mutations`: PR/issue prompt helpers are available, but mutation
+  actions remain deferred to TUI or future PBX API safety policy.
 - `events_stream_proxy`: `/events/pbx` is derived snapshot polling only; a later
   pass should proxy or subscribe to PBX `/v1/events/stream`.
 
@@ -494,6 +592,9 @@ Direct tmux did not happen:
 
 - Check the target fork is report-mode, same-host, and has a valid
   `tmux_pane_id`.
+- Check the Direct tmux / Live Pane panel for a precise unavailable or ambiguous
+  reason.
+- Confirm direct mode has not been disabled or detached for that agent.
 - Confirm `PBX_HOST_ID`, `AGENT_PBX_HOST_ID`, or `HOSTNAME` matches fork host
   metadata.
 - Inspect the delivery result. Tmux failures are queued with a fallback summary.

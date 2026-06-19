@@ -4,6 +4,25 @@
     {% if result.detail %}
       <br />{{ result.detail }}
     {% endif %}
+    {% set record = result.data.record if result.data else None %}
+    {% if record %}
+      <div class="msg-context">
+        <span>mode {{ record.requested }} · target {{ record.agent_id }}</span>
+        {% if record.tmux_pane_id %}
+          <span>pane {{ record.tmux_pane_id }}</span>
+        {% endif %}
+        {% if record.fallback_reason %}
+          <span>fallback {{ record.fallback_reason }}</span>
+        {% endif %}
+        <span>{{ record.created_at|epoch_hm }}</span>
+      </div>
+    {% endif %}
+    {% set audit = result.data.audit if result.data else None %}
+    {% if audit %}
+      <div class="timestamp">
+        PBX audit: {{ audit.summary }}{{ " (" ~ audit.detail ~ ")" if audit.detail else "" }}
+      </div>
+    {% endif %}
   </div>
   <div class="timestamp">{{ "delivered" if result.ok else "failed" }}</div>
 </div>

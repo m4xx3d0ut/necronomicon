@@ -12,14 +12,23 @@
     >
       <select class="input" name="agent_id">
         {% for agent in agents %}
-          <option value="{{ agent.agent_id }}">{{ agent.name or agent.agent_id }}</option>
+          <option
+            value="{{ agent.agent_id }}"
+            {{ "selected" if selected_agent_id == agent.agent_id else "" }}
+          >
+            {{ agent.name or agent.agent_id }}
+          </option>
         {% endfor %}
       </select>
       <select class="input" name="kind">
-        <option value="pr">Pull Request</option>
-        <option value="issue">Issue</option>
+        <option value="pr" {{ "selected" if selected_kind == "pr" else "" }}>
+          Pull Request
+        </option>
+        <option value="issue" {{ "selected" if selected_kind == "issue" else "" }}>
+          Issue
+        </option>
       </select>
-      <input class="input" name="number" placeholder="Number" />
+      <input class="input" name="number" placeholder="Number" value="{{ selected_number or "" }}" />
       <button class="icon-btn" type="submit">Fetch Context</button>
     </form>
     {% if error %}
@@ -28,6 +37,29 @@
     {% set context = pr_context or issue_context %}
     {% if context %}
       <pre class="diff" style="white-space:pre-wrap;">{{ context|tojson(indent=2) }}</pre>
+      <form
+        hx-post="/ui/pbx/context-prompt/{{ selected_agent_id }}"
+        hx-target="#context-prompt-result"
+        hx-swap="innerHTML"
+        style="display:grid; gap:8px; margin-top:8px;"
+      >
+        <input type="hidden" name="kind" value="{{ selected_kind }}" />
+        <input type="hidden" name="number" value="{{ selected_number }}" />
+        <input
+          type="hidden"
+          name="title"
+          value="{{ context.title or context.name or context.summary or "" }}"
+        />
+        <select name="delivery" class="icon-btn">
+          <option value="auto">Auto</option>
+          <option value="tmux">Tmux</option>
+          <option value="queue">Queue</option>
+        </select>
+        <button class="icon-btn" type="submit">
+          Send {{ "Issue Mitigation" if selected_kind == "issue" else "PR Review" }} Prompt
+        </button>
+      </form>
+      <div id="context-prompt-result"></div>
     {% else %}
       <div class="tree-placeholder">
         Merge, comment, close, and issue-clear actions are deferred until PBX exposes

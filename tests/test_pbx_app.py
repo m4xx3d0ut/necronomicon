@@ -6,12 +6,15 @@ pytest.importorskip("jinja2")
 from server.pbx_app import create_app
 from server.pbx_client import PBXActionResult
 from server.pbx_delivery import DeliveryService
+from server import pbx_tmux
+from server.pbx_tmux import TmuxPane
 
 
 class FakePBXClient:
     def __init__(self):
         self.queued = []
         self.followups = []
+        self.audits = []
 
     def browser_safe_config(self):
         return {
@@ -85,6 +88,13 @@ class FakePBXClient:
                     "summary": "Final report",
                     "status": "done",
                     "created_at": "2026-06-18T00:00:00Z",
+                    "plan_options": [
+                        {
+                            "id": "1",
+                            "label": "Ship",
+                            "description": "Proceed with validation.",
+                        }
+                    ],
                 }
             ],
         }
@@ -92,6 +102,10 @@ class FakePBXClient:
     async def queue_command(self, *, agent_id, command_type, payload=None):
         self.queued.append((agent_id, command_type, payload or {}))
         return PBXActionResult(True, "queue", f"queued {command_type}")
+
+    async def record_delivery_audit(self, *, target, message, delivery):
+        self.audits.append((target.agent_id, message, delivery))
+        return PBXActionResult(True, "pbx", "audit recorded")
 
     async def send_campaign_followup(self, **kwargs):
         self.followups.append(kwargs)
@@ -122,6 +136,23 @@ class FakeTmux:
 
     def send_input(self, pane_id, message):
         self.sent.append((pane_id, message))
+
+
+def fake_pane(pane_id="%12"):
+    return TmuxPane(
+        session_name="agent-pbx",
+        window_index="0",
+        pane_index="1",
+        pane_id=pane_id,
+        active=True,
+        current_command="codex",
+        title="necronomicon",
+        cwd="/home/m4xx3d0ut/git/necronomicon",
+        width=120,
+        height=40,
+        history_size=500,
+        window_name="dev",
+    )
 
 
 def make_test_app(monkeypatch):
@@ -181,6 +212,82 @@ async def test_delivery_composer_uses_direct_tmux(monkeypatch):
     assert "TMUX" in resp.text
     assert tmux.sent == [("%12", "hello")]
     assert client.queued == []
+    assert client.audits[0][0] == "codex-necronomicon"
+
+
+@pytest.mark.anyio("asyncio")
+async def test_delivery_composer_preserves_multiline_slash_input(monkeypatch):
+    app, _client, tmux = make_test_app(monkeypatch)
+    transport = httpx.ASGITransport(app=app)
+    message = "/status\nsecond line"
+    async with httpx.AsyncClient(
+        transport=transport, base_url="http://testserver"
+    ) as ac:
+        resp = await ac.post(
+            "/ui/pbx/send/codex-necronomicon",
+            data={"message": message, "delivery": "tmux"},
+        )
+
+    assert resp.status_code == 200
+    assert tmux.sent == [("%12", message)]
+
+
+@pytest.mark.anyio("asyncio")
+async def test_plan_selection_can_queue(monkeypatch):
+    app, client, tmux = make_test_app(monkeypatch)
+    transport = httpx.ASGITransport(app=app)
+    async with httpx.AsyncClient(
+        transport=transport, base_url="http://testserver"
+    ) as ac:
+        resp = await ac.post(
+            "/ui/pbx/plan/codex-necronomicon",
+            data={"option": "/plan:2", "notes": "ship it", "delivery": "queue"},
+        )
+
+    assert resp.status_code == 200
+    assert client.queued[0][0] == "codex-necronomicon"
+    assert client.queued[0][2]["message"].startswith("Selected plan option: /plan:2")
+    assert tmux.sent == []
+
+
+@pytest.mark.anyio("asyncio")
+async def test_tmux_panel_and_controls_render(monkeypatch):
+    monkeypatch.setattr(pbx_tmux, "list_panes", lambda _tmux_bin: [fake_pane()])
+    monkeypatch.setattr(
+        pbx_tmux,
+        "capture_pane",
+        lambda *_args, **_kwargs: "captured pane output",
+    )
+    app, _client, _tmux = make_test_app(monkeypatch)
+    transport = httpx.ASGITransport(app=app)
+    async with httpx.AsyncClient(
+        transport=transport, base_url="http://testserver"
+    ) as ac:
+        panel = await ac.get("/ui/tmux/codex-necronomicon")
+        detach = await ac.post(
+            "/ui/tmux/codex-necronomicon/config",
+            data={"action": "detach"},
+        )
+
+    assert panel.status_code == 200
+    assert "captured pane output" in panel.text
+    assert "Auto-match" in panel.text
+    assert detach.status_code == 200
+    assert "direct tmux disabled" in detach.text
+
+
+@pytest.mark.anyio("asyncio")
+async def test_thread_renders_structured_plan_options(monkeypatch):
+    app, _client, _tmux = make_test_app(monkeypatch)
+    transport = httpx.ASGITransport(app=app)
+    async with httpx.AsyncClient(
+        transport=transport, base_url="http://testserver"
+    ) as ac:
+        resp = await ac.get("/ui/thread/codex-necronomicon")
+
+    assert resp.status_code == 200
+    assert "1: Ship" in resp.text
+    assert "Proceed with validation." in resp.text
 
 
 @pytest.mark.anyio("asyncio")
